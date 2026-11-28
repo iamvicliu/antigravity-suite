@@ -119,6 +119,7 @@ function loadHotInjectAssets(baseDir) {
     bundle: hotBundleCache.bundle,
     hansOverlay,
     expectedHansFp,
+    hansSig: hansEntry.sig,
     enhancerOverlay,
     expectedEnhancerVer,
     pulseOverlay,
@@ -152,6 +153,7 @@ async function tryHotInject(options = {}) {
       bundle,
       hansOverlay,
       expectedHansFp,
+      hansSig,
       enhancerOverlay,
       expectedEnhancerVer,
       pulseOverlay,
@@ -472,9 +474,14 @@ async function tryHotInject(options = {}) {
         ws.removeEventListener('message', onContextEvent);
         if (hansOverlay) {
           const hansFpExpr = expectedHansFp ? ` && window.__antigravityZhPatchFingerprint === ${JSON.stringify(expectedHansFp)}` : '';
-          const hansCheck = await evalExpr(`Boolean(window.__antigravityZhPatchInstalled === true && window.__observedDocument === document${hansFpExpr} && !document.querySelector('[data-agy-hans-ui]'))`);
+          const hansSigExpr = hansSig ? ` && window.__antigravityZhPatchContentSig === ${JSON.stringify(hansSig)}` : '';
+          const hansCheck = await evalExpr(`Boolean(window.__antigravityZhPatchInstalled === true && window.__observedDocument === document${hansFpExpr}${hansSigExpr} && !document.querySelector('[data-agy-hans-ui]'))`);
           if (hansCheck?.result?.result?.value !== true) {
-            await evalExpr(hansOverlay);
+            await evalExpr(`try { window.__antigravityZhPatchFingerprint = ''; window.__antigravityZhPatchContentSig = ''; } catch {}`);
+            const hansRes = await evalExpr(hansOverlay);
+            if (hansSig && hansRes && !hansRes.error && !hansRes.result?.exceptionDetails) {
+              await evalExpr(`try { window.__antigravityZhPatchContentSig = ${JSON.stringify(hansSig)}; } catch {}`);
+            }
           }
         }
         if (pulseOverlay) {
