@@ -416,23 +416,48 @@ function extractTitleFromLocalTranscript(id, allowEnglish = false) {
   const logPath = fs.existsSync(compactLogPath) ? compactLogPath : (fs.existsSync(fullLogPath) ? fullLogPath : null);
   if (!logPath) return null;
   try {
-    const content = fs.readFileSync(logPath, 'utf8');
-    const lines = content.split(/\r?\n/);
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      let entry;
-      try { entry = JSON.parse(line); } catch { continue; }
-      if (entry && entry.type === 'USER_INPUT' && typeof entry.content === 'string') {
-        const m = entry.content.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
-        const raw = (m ? m[1] : entry.content);
-        const cleaned = cleanTextForTitle(raw);
-        if (!cleaned) return null;
-        const zhMatches = cleaned.match(/[\u4e00-\u9fff]/g) || [];
-        if (zhMatches.length >= 2 || allowEnglish) {
-          return cleaned.slice(0, 18).replace(/[，。！？：；、,.!?:;\-—·\s]+$/g, '').trim();
-        }
-        return null;
+    const stat = fs.statSync(logPath);
+    if (!stat.size) return null;
+    const HEAD_BYTES = 65536;
+    const MAX_FULL_FALLBACK_BYTES = 512 * 1024;
+    let content = '';
+    if (stat.size <= HEAD_BYTES) {
+      content = fs.readFileSync(logPath, 'utf8');
+    } else {
+      const fd = fs.openSync(logPath, 'r');
+      try {
+        const buf = Buffer.allocUnsafe(HEAD_BYTES);
+        const bytesRead = fs.readSync(fd, buf, 0, HEAD_BYTES, 0);
+        content = buf.toString('utf8', 0, bytesRead);
+      } finally {
+        fs.closeSync(fd);
       }
+    }
+    const findTitle = (text) => {
+      const lines = text.split(/\r?\n/);
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let entry;
+        try { entry = JSON.parse(line); } catch { continue; }
+        if (entry && entry.type === 'USER_INPUT' && typeof entry.content === 'string') {
+          const m = entry.content.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+          const raw = (m ? m[1] : entry.content);
+          const cleaned = cleanTextForTitle(raw);
+          if (!cleaned) return null;
+          const zhMatches = cleaned.match(/[\u4e00-\u9fff]/g) || [];
+          if (zhMatches.length >= 2 || allowEnglish) {
+            return cleaned.slice(0, 18).replace(/[，。！？：；、,.!?:;\-—·\s]+$/g, '').trim();
+          }
+          return null;
+        }
+      }
+      return undefined;
+    };
+    const hit = findTitle(content);
+    if (hit !== undefined) return hit;
+    if (stat.size > HEAD_BYTES && stat.size <= MAX_FULL_FALLBACK_BYTES) {
+      const fullHit = findTitle(fs.readFileSync(logPath, 'utf8'));
+      return fullHit === undefined ? null : fullHit;
     }
   } catch {}
   return null;
@@ -460,10 +485,20 @@ function calcDirSizeBytes(dirPath) {
   return total;
 }
 
-function collectBrainStats() {
+const BRAIN_STATS_CACHE_TTL_MS = 60000;
+let brainStatsCache = { at: 0, value: null };
+
+function collectBrainStats(options = {}) {
+  const force = options?.force === true;
+  const now = Date.now();
+  if (!force && brainStatsCache.value && (now - brainStatsCache.at) < BRAIN_STATS_CACHE_TTL_MS) {
+    return brainStatsCache.value;
+  }
   const brainDir = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
   if (!fs.existsSync(brainDir)) {
-    return { ok: true, totalBytes: 0, totalMB: 0, count: 0, topSessions: [] };
+    const emptyRes = { ok: true, totalBytes: 0, totalMB: 0, count: 0, topSessions: [] };
+    brainStatsCache = { at: now, value: emptyRes };
+    return emptyRes;
   }
   let entries = [];
   try {
@@ -493,13 +528,15 @@ function collectBrainStats() {
     });
   }
   sessions.sort((a, b) => b.bytes - a.bytes);
-  return {
+  const res = {
     ok: true,
     totalBytes,
     totalMB: Number((totalBytes / (1024 * 1024)).toFixed(1)),
     count: sessions.length,
     topSessions: sessions.slice(0, 5)
   };
+  brainStatsCache = { at: Date.now(), value: res };
+  return res;
 }
 
 function validateDockStatePayload(payload) {
@@ -926,7 +963,7 @@ async function startEmbeddedLiveBridge(options = {}) {
           return;
         }
         if (req.url === '/brain-stats') {
-          const stats = collectBrainStats();
+          const stats = collectBrainStats({ force: request?.force === true });
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify(stats));
           return;
@@ -1333,8 +1370,14 @@ if (require.main === module) {
       stampPath: stamp,
       embedded: false
     });
+    let checkTimer = null;
+    let stopped = false;
     const shutdownAll = async (code = 0, opts = {}) => {
-      clearInterval(check);
+      stopped = true;
+      if (checkTimer) {
+        clearTimeout(checkTimer);
+        checkTimer = null;
+      }
       try {
         await Promise.race([
           Promise.resolve(bridge.stop(opts)),
@@ -1346,13 +1389,19 @@ if (require.main === module) {
     process.on('SIGTERM', () => shutdownAll(0));
     process.on('SIGINT', () => shutdownAll(0));
     let misses = 0;
+    let stableTicks = 0;
     let checking = false;
-    const check = setInterval(async () => {
-      if (checking) return;
+    const scheduleNextCheck = () => {
+      if (stopped) return;
+      const delayMs = stableTicks >= 3 ? 12000 : 3000;
+      checkTimer = setTimeout(runCheckTick, delayMs);
+    };
+    const runCheckTick = async () => {
+      if (stopped || checking) return;
       checking = true;
       try {
         if (isLiveSessionTakenOver(stamp, process.pid, bridge.token)) {
-          shutdownAll(0, { preserveStamp: true });
+          await shutdownAll(0, { preserveStamp: true });
           return;
         }
         const a = await connect();
@@ -1367,19 +1416,28 @@ if (require.main === module) {
           api = a;
           bridge.setOrigin(a.origin, a.origins);
         }
-        await tryHotInject({ onlyMissing: true });
+        const injectedOk = await tryHotInject({ onlyMissing: true });
+        if (!origChanged && !listChanged && injectedOk) {
+          stableTicks += 1;
+        } else {
+          stableTicks = 0;
+        }
       } catch {
+        stableTicks = 0;
         if (isLiveSessionTakenOver(stamp, process.pid, bridge.token)) {
-          shutdownAll(0, { preserveStamp: true });
+          await shutdownAll(0, { preserveStamp: true });
           return;
         }
         if (++misses >= 40) {
-          shutdownAll(0);
+          await shutdownAll(0);
+          return;
         }
       } finally {
         checking = false;
+        scheduleNextCheck();
       }
-    }, 3000);
+    };
+    scheduleNextCheck();
   })().catch(e => { console.error(e.message); process.exitCode = 1; });
 }
 
@@ -1387,5 +1445,7 @@ module.exports = {
   startEmbeddedLiveBridge,
   resolveSafeExternalUrl,
   resolveSafeEditablePath,
-  resolveSafeLocalPath
+  resolveSafeLocalPath,
+  collectBrainStats,
+  extractTitleFromLocalTranscript
 };
