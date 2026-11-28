@@ -8,7 +8,6 @@ const vm = require('node:vm');
 const core = require('../meter-core');
 const terminals = require('../meter-terminals');
 const collector = require('../meter-collector');
-const modularInstaller = require('../modular-installer');
 
 const ROOT = path.resolve(__dirname, '..');
 const RENDERER_SRC = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8');
@@ -622,7 +621,6 @@ function createDomEnv(options = {}) {
       days: { '2026-11-17': { total: 200, desktop: 200, cli: 0 } }
     }),
     getProxyStatus: () => Promise.resolve({ ok: true, effectiveMode: 'system', tun: false }),
-    getContextUnlockStatus: () => Promise.resolve({ ok: true, patched: true, unlocked: true }),
     getQuotaSummary: () => Promise.resolve(options.quotaSummary || {
       groups: [
         { id: 'gemini_pro', label: 'Gemini 3.1 Pro (High)', remainingPercent: 85, resetAt: new Date(Date.now() + 3600000).toISOString() },
@@ -1046,11 +1044,10 @@ test('需求 4a: 真实 DOM 树下所有配置项迁入 #panel-settings，原面
 // 需求 4b: 终端程序配置跨平台探测、启动器 dryRun、Collector 自动读取与 Preload 校验
 // =========================================================================
 test('需求 4b: macOS 与 Windows 主流终端探测、dryRun 启动参数构造、Collector 透传与 Preload 校验', async () => {
-  // 1. Preload 语法校验与新增 API 暴露
-  const preloadCode = modularInstaller.generateMeterPreloadCode();
-  assert.equal(modularInstaller.validateSyntax(preloadCode), true, 'preload 脚本必须通过语法校验');
-  assert.ok(preloadCode.includes('listTerminals') && preloadCode.includes('pickTerminalPath'),
-    'preload contextMeterAPI 必须暴露 listTerminals 和 pickTerminalPath');
+  // 1. Live Host 桥接接口路由校验（零改包架构不再向 Preload 注入）
+  const liveHostSrc = fs.readFileSync(path.join(ROOT, 'live-host.js'), 'utf8');
+  assert.ok(liveHostSrc.includes("'/list-terminals'") && liveHostSrc.includes("'/pick-terminal-path'"),
+    'live-host 必须暴露 /list-terminals 和 /pick-terminal-path 接口');
 
   // 2. macOS 终端探测（iTerm2, Ghostty, Warp, Rex, Terminal, Custom）
   const macInstalledPaths = new Set([
@@ -3065,9 +3062,9 @@ test('需求 13: 远程浮窗整行热区勾选、CLI 多路复用器指定主�
 });
 
 // =========================================================================
-// 需求 14: Cloudflare Token 直达入口 + ASAR 全组件随宿主自启 + 2.32.1 DOM 兼容
+// 需求 14: Cloudflare Token 直达入口与 2.32.1 DOM 兼容
 // =========================================================================
-test('需求 14: Cloudflare Token 入口、ASAR 全组件打包自注与 Antigravity 2.32.1 DOM 兼容', async () => {
+test('需求 14: Cloudflare Token 入口与 Antigravity 2.32.1 DOM 兼容', async () => {
   // 1. #ag-remote-popover 固定域名表单渲染 #ag-rp-cf-get-token 并跳转 Cloudflare
   const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-req11-cf-'));
   const prevAppData = process.env.APPDATA;
@@ -3186,75 +3183,7 @@ test('需求 14: Cloudflare Token 入口、ASAR 全组件打包自注与 Antigra
     fs.rmSync(tmpState, { recursive: true, force: true });
   }
 
-  // 3. 验证 install() 将全量挂件与桥接脚本打包进目标 ASAR，且 meter-main.ensureMeterInjected 全量注入
-  const tmpInstall = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-req11-asar-'));
-  const prevAppData2 = process.env.APPDATA;
-  const prevStateDir2 = process.env.AG_METER_STATE_DIR;
-  const prevTestMode = process.env.AG_METER_TEST_MODE;
-  try {
-    process.env.APPDATA = tmpInstall;
-    process.env.AG_METER_STATE_DIR = tmpInstall;
-    process.env.AG_METER_TEST_MODE = '1';
-
-    const { builtinAsar } = require('../asar-engine');
-    const { install } = require('../install');
-    const { ensureMeterInjected } = require('../meter-main');
-
-    const mockSrc = path.join(tmpInstall, 'mock-app');
-    fs.mkdirSync(path.join(mockSrc, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(mockSrc, 'package.json'), JSON.stringify({ name: 'antigravity', version: '2.32.1' }));
-    fs.writeFileSync(path.join(mockSrc, 'dist', 'utils.js'), '"use strict";\nfunction setupNodeWrapper(env) {}\nfunction createWindow(url, storageManager, options) {\n    void win.loadURL(url);\n}\n');
-    fs.writeFileSync(path.join(mockSrc, 'dist', 'preload.js'), '"use strict";\n');
-    const mockAsar = path.join(tmpInstall, 'app.asar');
-    await builtinAsar.createPackageWithOptions(mockSrc, mockAsar, {});
-
-    const manifest = await install({ path: mockAsar });
-    for (const file of [
-      'dist/ag-enhancer-overlay.js',
-      'dist/pulse-capsule-overlay.js',
-      'dist/antigravity-hans-overlay.js',
-      'dist/live-host.js',
-      'dist/mobile-remote.js',
-      'dist/meter-enhance.js'
-    ]) {
-      assert.ok(manifest.added.includes(file), `manifest.added 应包含 ${file}`);
-      const buf = builtinAsar.extractFile(mockAsar, file.replace(/^dist\//, 'dist/'));
-      assert.ok(buf && buf.length > 0, `ASAR 内应存在非空文件 ${file}`);
-    }
-
-    const injectedScripts = [];
-    const mockWc = {
-      isDestroyed: () => false,
-      getURL: () => 'https://127.0.0.1:54321/c/test',
-      executeJavaScript: async (expr) => {
-        injectedScripts.push(String(expr));
-        if (String(expr).includes('meterAlive:')) {
-          return { meterAlive: false, liveAlive: true, hansAlive: false, pulseAlive: false, enhancerAlive: false };
-        }
-        return true;
-      }
-    };
-    const mockWin = {
-      isDestroyed: () => false,
-      webContents: mockWc
-    };
-    const ok = await ensureMeterInjected(mockWin, { force: false });
-    assert.equal(ok, true, 'ensureMeterInjected 应成功完成全组件注入');
-    assert.ok(injectedScripts.some(s => s.includes('__AGContextMeter')), '应注入主监控脚本');
-    assert.ok(injectedScripts.some(s => s.includes('__antigravityZhPatchInstalled')), '应注入全量汉化脚本');
-    assert.ok(injectedScripts.some(s => s.includes('__AGY_CTX_CAPSULE_ACTIVE__')), '应注入底部胶囊脚本');
-    assert.ok(injectedScripts.some(s => s.includes('__AGEnhancer')), '应注入增强挂件脚本');
-  } finally {
-    if (prevAppData2 === undefined) delete process.env.APPDATA;
-    else process.env.APPDATA = prevAppData2;
-    if (prevStateDir2 === undefined) delete process.env.AG_METER_STATE_DIR;
-    else process.env.AG_METER_STATE_DIR = prevStateDir2;
-    if (prevTestMode === undefined) delete process.env.AG_METER_TEST_MODE;
-    else process.env.AG_METER_TEST_MODE = prevTestMode;
-    fs.rmSync(tmpInstall, { recursive: true, force: true });
-  }
-
-  // 4. antigravity-hans-overlay 在 2.32.1 agent-response 下保护 Markdown 正文、翻译步骤按钮
+  // 3. antigravity-hans-overlay 在 2.32.1 agent-response 下保护 Markdown 正文、翻译步骤按钮
   const hansSrc = fs.readFileSync(path.join(ROOT, 'antigravity-hans-overlay.js'), 'utf8');
   const envH = createDomEnv();
   envH.sandbox.location.pathname = '/c/test-hans';
@@ -37549,5 +37478,455 @@ test('需求 65: 手机切会话无损加速（隔离缓存/去重/目录索引�
       await mgr.stop();
       fs.rmSync(tmpDockState, { recursive: true, force: true });
     }
+  }
+});
+
+test('Antigravity 2.36 真实 interaction-takeover-card 与后台会话选择卡片端到端回归测试', async () => {
+  const overlaySrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  const {
+    buildMobileAppHtml,
+    extractPendingPromptsFromTrajectorySteps,
+    createConversationHistoryManager
+  } = require('../mobile-remote');
+
+  // 1. 手机端 HTML/CSS 应包含进度徽标、Skip 按钮、禁用态样式、互斥联动与语义校验字段
+  const html = buildMobileAppHtml();
+  assert.ok(html.includes('.ap-btn.skip{'), '应包含轻量 Skip 按钮样式');
+  assert.ok(html.includes('.ap-btn:disabled{'), '应包含操作按钮禁用态样式');
+  assert.ok(html.includes('.prompt-progress-badge'), '应包含多题进度徽标样式与元素');
+  assert.ok(html.includes('syncPromptSubmitState'), '应包含提交按钮按作答状态动态启用逻辑');
+  assert.ok(html.includes('selectedLabels: getSelectedLabels()'), '提交应透传 selectedLabels 防索引偏移');
+  assert.ok(html.includes('promptSource: activePrompt.source'), '提交应透传 promptSource');
+  assert.ok(html.includes('promptMatch: activePrompt.promptMatch'), '提交应透传 promptMatch');
+
+  // 2. 真实 2.36 DOM 结构：含历史只读卡、__write_in__ 隐藏单选、快捷键徽标、顶部图标控制按钮、初始禁用 Submit ↵
+  const env = createDomEnv();
+  env.win.__AGContextMeterLive = { port: 61230, token: 'tok-real-dom' };
+  const mainEl = env.doc.createElement('main');
+
+  // 2a. 历史只读 ask-question-entry-readonly 不得被误采
+  const readonlyWrap = env.doc.createElement('div');
+  readonlyWrap.setAttribute('data-testid', 'ask-question-entry-readonly');
+  const readonlyBtn = env.doc.createElement('button');
+  readonlyBtn.textContent = 'Submit ↵';
+  readonlyWrap.appendChild(readonlyBtn);
+  mainEl.appendChild(readonlyWrap);
+
+  // 2b. 构造真实单选 takeover 卡（第 1/2 题，点击选项后 45ms 才解锁按钮）
+  const buildTakeoverCard = ({ titleText, progressText, multiSelect, optionsList, withWriteIn = true, includePermEditor = false, unsandboxed = false }) => {
+    const frame = env.doc.createElement('div');
+    frame.setAttribute('data-testid', 'interaction-takeover-card');
+    frame.offsetWidth = 420;
+    frame.offsetHeight = 240;
+
+    const headTitle = env.doc.createElement('div');
+    headTitle.setAttribute('data-testid', 'ask-question-header-text');
+    if (includePermEditor) {
+      const pTitle = env.doc.createElement('span');
+      pTitle.setAttribute('data-testid', 'permission-title');
+      pTitle.textContent = titleText;
+      headTitle.appendChild(pTitle);
+    } else {
+      headTitle.textContent = titleText;
+    }
+    frame.appendChild(headTitle);
+
+    if (progressText) {
+      const prog = env.doc.createElement('span');
+      prog.setAttribute('data-testid', 'ask-question-progress');
+      prog.textContent = progressText;
+      frame.appendChild(prog);
+      const prevBtn = env.doc.createElement('button');
+      prevBtn.setAttribute('aria-label', 'Previous question');
+      prevBtn.textContent = '<';
+      const nextBtn = env.doc.createElement('button');
+      nextBtn.setAttribute('aria-label', 'Next question');
+      nextBtn.textContent = '>';
+      frame.appendChild(prevBtn);
+      frame.appendChild(nextBtn);
+    }
+
+    const colBtn = env.doc.createElement('button');
+    colBtn.setAttribute('data-testid', 'ask-question-collapse-button');
+    colBtn.setAttribute('aria-expanded', 'true');
+    colBtn.setAttribute('aria-label', 'Collapse questionnaire');
+    colBtn.textContent = '^';
+    const disBtn = env.doc.createElement('button');
+    disBtn.setAttribute('data-testid', 'ask-question-dismiss-button');
+    disBtn.setAttribute('aria-label', 'Cancel questionnaire');
+    disBtn.textContent = 'x';
+    frame.appendChild(colBtn);
+    frame.appendChild(disBtn);
+
+    if (includePermEditor) {
+      const cmdDesc = env.doc.createElement('div');
+      cmdDesc.setAttribute('data-testid', 'permission-trigger-command');
+      cmdDesc.textContent = 'Command: echo sample-command';
+      frame.appendChild(cmdDesc);
+
+      const ed = env.doc.createElement('textarea');
+      ed.setAttribute('data-testid', 'permission-target-editor');
+      ed.value = 'rm -rf /tmp/sample-dir';
+      frame.appendChild(ed);
+
+      if (unsandboxed) {
+        const warn = env.doc.createElement('div');
+        warn.textContent = 'Confirm the command is safe to run outside of the sandbox with full network and disk access.';
+        frame.appendChild(warn);
+      }
+    }
+
+    const group = env.doc.createElement('div');
+    if (!multiSelect) group.setAttribute('role', 'radiogroup');
+    const optInputs = [];
+    optionsList.forEach((optItem, i) => {
+      const lbl = env.doc.createElement('label');
+      lbl.setAttribute('data-testid', 'ask-question-option');
+      const inp = env.doc.createElement('input');
+      inp.setAttribute('type', multiSelect ? 'checkbox' : 'radio');
+      inp.type = multiSelect ? 'checkbox' : 'radio';
+      inp.setAttribute('id', `ask-opt-id-${i}`);
+      inp.setAttribute('value', optItem.id || String(i + 1));
+      inp.value = optItem.id || String(i + 1);
+      inp.checked = Boolean(optItem.checked);
+      inp.offsetWidth = 0;
+      inp.offsetHeight = 0;
+      const badge = env.doc.createElement('div');
+      badge.setAttribute('data-testid', 'ask-question-shortcut-badge');
+      badge.textContent = String(i + 1);
+      const txtEl = env.doc.createElement('div');
+      txtEl.setAttribute('data-testid', 'ask-question-option-text');
+      txtEl.textContent = optItem.text;
+      lbl.appendChild(inp);
+      lbl.appendChild(badge);
+      lbl.appendChild(txtEl);
+      group.appendChild(lbl);
+      optInputs.push({ inp, lbl, id: optItem.id || String(i + 1), text: optItem.text });
+    });
+    frame.appendChild(group);
+
+    let writeInRadio = null;
+    let writeInArea = null;
+    if (withWriteIn) {
+      const wLbl = env.doc.createElement('label');
+      writeInRadio = env.doc.createElement('input');
+      writeInRadio.setAttribute('type', multiSelect ? 'checkbox' : 'radio');
+      writeInRadio.type = multiSelect ? 'checkbox' : 'radio';
+      writeInRadio.setAttribute('id', 'ask-opt-id-__write_in__');
+      writeInRadio.setAttribute('value', '__write_in__');
+      writeInRadio.value = '__write_in__';
+      writeInRadio.checked = false;
+      writeInRadio.offsetWidth = 0;
+      writeInRadio.offsetHeight = 0;
+      writeInArea = env.doc.createElement('textarea');
+      writeInArea.setAttribute('data-testid', 'ask-question-writein');
+      writeInArea.setAttribute('placeholder', 'Other (write your answer)');
+      writeInArea.value = '';
+      wLbl.appendChild(writeInRadio);
+      wLbl.appendChild(writeInArea);
+      frame.appendChild(wLbl);
+    }
+
+    const skipBtn = env.doc.createElement('button');
+    skipBtn.setAttribute('data-testid', 'interaction-skip-button');
+    skipBtn.textContent = 'Skip';
+    const contBtn = env.doc.createElement('button');
+    contBtn.setAttribute('data-testid', 'interaction-continue-button');
+    contBtn.textContent = (progressText && progressText === '1/2') ? 'Continue ↵' : 'Submit ↵';
+    contBtn.disabled = !optInputs.some((o) => o.inp.checked);
+    frame.appendChild(skipBtn);
+    frame.appendChild(contBtn);
+
+    return { frame, optInputs, writeInRadio, writeInArea, skipBtn, contBtn, headTitle, progEl: progressText ? frame.querySelector('[data-testid="ask-question-progress"]') : null, colBtn };
+  };
+
+  // 单题单选卡片：异步解锁测试 + WriteIn 隔离测试
+  const card1 = buildTakeoverCard({
+    titleText: 'Question Alpha',
+    progressText: '',
+    multiSelect: false,
+    optionsList: [
+      { id: '1', text: 'Option Alpha One' },
+      { id: '2', text: 'Option Alpha Two' }
+    ]
+  });
+  let card1WriteInEvents = 0;
+  let card1Submitted = false;
+  card1.optInputs.forEach(({ inp }) => {
+    inp.addEventListener('click', () => {
+      card1.optInputs.forEach((x) => { x.inp.checked = (x.inp === inp); });
+      card1.writeInRadio.checked = false;
+      setTimeout(() => { card1.contBtn.disabled = false; }, 35);
+    });
+  });
+  card1.writeInArea.addEventListener('input', () => {
+    card1WriteInEvents += 1;
+    if (card1.writeInArea.value !== '') {
+      card1.optInputs.forEach((x) => { x.inp.checked = false; });
+      card1.writeInRadio.checked = true;
+    } else {
+      card1.optInputs.forEach((x) => { x.inp.checked = false; });
+    }
+    card1.contBtn.disabled = false;
+  });
+  card1.contBtn.addEventListener('click', () => { card1Submitted = true; });
+  mainEl.appendChild(card1.frame);
+
+  // 同页附加真实 Awd 权限卡：验证 otherInput 不误抓 permission-target-editor 且高危检出
+  const permCard = buildTakeoverCard({
+    titleText: 'Run command outside sandbox?',
+    progressText: '',
+    multiSelect: false,
+    optionsList: [
+      { id: '1', text: 'Yes, allow this time', checked: true },
+      { id: '2', text: 'Allow for session' }
+    ],
+    includePermEditor: true,
+    unsandboxed: true
+  });
+  mainEl.appendChild(permCard.frame);
+
+  env.doc.body.appendChild(mainEl);
+  vm.runInContext(RENDERER_SRC, env.sandbox);
+  vm.runInContext(overlaySrc, env.sandbox);
+  // 初始化完成后恢复真实 setTimeout/clearTimeout，使异步解锁与 200ms 切题轮询可真实驱动（finally 中销毁实例）
+  env.sandbox.setTimeout = setTimeout;
+  env.sandbox.clearTimeout = clearTimeout;
+  const enhancer = env.sandbox.__AGEnhancer;
+
+  try {
+  const snap1 = enhancer.getMobileSnapshot();
+  assert.equal(snap1.pendingApprovals.length, 0, '已被 interaction-takeover-card 接管的按钮不得重复出现在 pendingApprovals');
+  assert.equal(snap1.pendingPrompts.length, 2, '应只采集问答卡与权限卡，忽略历史只读卡');
+
+  const pAsk = snap1.pendingPrompts[0];
+  assert.equal(pAsk.title, 'Question Alpha');
+  assert.equal(pAsk.multiSelect, false);
+  assert.equal(pAsk.options.length, 2, '隐藏 __write_in__ 单选不得混入 options');
+  assert.deepEqual([...pAsk.options].map((o) => o.label), ['Option Alpha One', 'Option Alpha Two'], '选项文案不得粘带快捷键徽标数字');
+  assert.deepEqual([...pAsk.actions].map((a) => a.label), ['Skip', 'Submit'], '顶部折叠/关闭按钮不得混入 actions，且应清理回车符');
+  assert.equal(pAsk.actions[1].disabled, true);
+
+  const pPerm = snap1.pendingPrompts[1];
+  assert.equal(pPerm.isPermission, true, '应识别 Awd 权限确认卡');
+  assert.equal(pPerm.highRisk, true, 'unsandboxed 警告应标记高危');
+  assert.equal(pPerm.otherPlaceholder, 'Other (write your answer)', 'otherInput 必须绑定到 ask-question-writein 而非 permission-target-editor');
+
+  // 单选选普通项并传入空 otherText：不得清空刚选的普通选项，且应自动等待异步解锁 Submit
+  const res1 = await enhancer.performMobileAction({
+    action: 'respond-prompt',
+    promptKey: pAsk.promptKey,
+    promptIndex: 0,
+    selectedIndices: [1],
+    selectedLabels: ['Option Alpha Two'],
+    otherText: '',
+    actionLabel: 'Submit',
+    _testUnlockMs: 400
+  });
+  assert.equal(res1.ok, true, '异步解锁 Submit 后 respond-prompt 应成功');
+  assert.equal(card1.optInputs[1].inp.checked, true, '应选中第 2 个单选选项');
+  assert.equal(card1WriteInEvents, 0, '空 otherText 不得触发 writein input 事件以免反清普通单选');
+  assert.equal(card1Submitted, true, '应触发 Submit 点击');
+
+  // 重置卡片：测试单选填写自定义 Other
+  card1.optInputs[1].inp.checked = true;
+  card1.contBtn.disabled = true;
+  card1Submitted = false;
+  const res1Other = await enhancer.performMobileAction({
+    action: 'respond-prompt',
+    promptKey: pAsk.promptKey,
+    promptIndex: 0,
+    selectedIndices: [],
+    otherText: 'Custom inline reply',
+    actionLabel: 'Submit',
+    _testUnlockMs: 300
+  });
+  assert.equal(res1Other.ok, true);
+  assert.equal(card1.writeInRadio.checked, true, '单选填写 Other 后应自动激活 writeIn');
+  assert.equal(card1.optInputs[1].inp.checked, false, '单选填写 Other 后应自动取消原普通选项');
+  assert.equal(card1.writeInArea.value, 'Custom inline reply');
+  assert.equal(card1Submitted, true);
+
+  // 3. 多题单选 200ms 自动推进防双跳测试（非末题点击后 20ms 自动变成 2/2，应放弃点击 Continue）
+  card1.frame.remove();
+  permCard.frame.remove();
+  const multiQCard = buildTakeoverCard({
+    titleText: 'Multi Question One',
+    progressText: '1/2',
+    multiSelect: false,
+    optionsList: [
+      { id: '1', text: 'Choice M1' },
+      { id: '2', text: 'Choice M2' }
+    ]
+  });
+  let continueClicks = 0;
+  multiQCard.optInputs.forEach(({ inp }) => {
+    inp.addEventListener('click', () => {
+      multiQCard.optInputs.forEach((x) => { x.inp.checked = (x.inp === inp); });
+      setTimeout(() => {
+        multiQCard.progEl.textContent = '2/2';
+        multiQCard.headTitle.textContent = 'Multi Question Two';
+        multiQCard.contBtn.textContent = 'Submit ↵';
+        multiQCard.contBtn.disabled = false;
+      }, 15);
+    });
+  });
+  multiQCard.contBtn.addEventListener('click', () => { continueClicks += 1; });
+  mainEl.appendChild(multiQCard.frame);
+
+  const snapMulti = enhancer.getMobileSnapshot();
+  assert.equal(snapMulti.pendingPrompts[0].progressText, '1/2');
+  const resMulti = await enhancer.performMobileAction({
+    action: 'respond-prompt',
+    promptKey: snapMulti.pendingPrompts[0].promptKey,
+    selectedIndices: [0],
+    selectedLabels: ['Choice M1'],
+    actionLabel: 'Continue',
+    _testUnlockMs: 250
+  });
+  assert.equal(resMulti.ok, true);
+  assert.equal(continueClicks, 0, '检测到 1/2 已自动推进为 2/2 时不得再点击按钮导致双跳误提交');
+
+  // 4. 后台会话 Trajectory 还原 + Override 抑制/下一题 + 语义 Fail-Closed 匹配
+  const doneSteps = [
+    {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      askQuestion: { questions: [{ question: 'Finished Q', options: [{ id: '1', text: 'A' }, { id: '2', text: 'B' }] }] }
+    }
+  ];
+  assert.equal(extractPendingPromptsFromTrajectorySteps(doneSteps).length, 0, '已结束步骤不得提取待确认卡片');
+
+  const waitingSteps = [
+    {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      metadata: { sourceTrajectoryStepInfo: { trajectoryId: 'traj-1', stepIndex: 7 } },
+      askQuestion: {
+        questions: [
+          {
+            question: 'Background Q1',
+            isMultiSelect: false,
+            options: [{ id: '1', text: 'Alpha Choice' }, { id: '2', text: 'Beta Choice' }]
+          },
+          {
+            question: 'Background Q2',
+            isMultiSelect: true,
+            options: [{ id: '1', text: 'Gamma Choice' }, { id: '2', text: 'Delta Choice' }]
+          }
+        ]
+      }
+    }
+  ];
+  const trajPrompts = extractPendingPromptsFromTrajectorySteps(waitingSteps);
+  assert.equal(trajPrompts.length, 1);
+  assert.equal(trajPrompts[0].source, 'trajectory');
+  assert.equal(trajPrompts[0].progressText, '1/2');
+  assert.equal(trajPrompts[0].title, 'Background Q1');
+  assert.deepEqual(trajPrompts[0].promptMatch.optionLabels, ['Alpha Choice', 'Beta Choice']);
+  assert.equal(trajPrompts[0].actions[1].label, 'Continue');
+
+  // 历史管理器隔离态注入与 override 验证
+  const histMgr = createConversationHistoryManager();
+  const baseIsolatedSnap = {
+    ok: true,
+    sessionId: 'conv-bg-1',
+    isolated: true,
+    status: 'waiting',
+    busy: true,
+    messages: [],
+    pendingPrompts: [],
+    conversations: [{ id: 'conv-bg-1', status: 'waiting' }],
+    _activeTrajSig: 'WAITING|8|1'
+  };
+  const enriched1 = await histMgr.enrichMessages(baseIsolatedSnap, {
+    bypassCache: true,
+    localApiConnect: async () => ({
+      call: async (method) => {
+        if (method === 'GetCascadeTrajectory') {
+          return { trajectory: { steps: waitingSteps }, numTotalSteps: 1 };
+        }
+        return {};
+      }
+    })
+  });
+  assert.equal(enriched1.pendingPrompts.length, 1, '隔离态 waiting 会话应从 Trajectory 自动还原 pendingPrompts');
+  assert.equal(enriched1.pendingPrompts[0].title, 'Background Q1');
+
+  // 设置下一题 override 后，立即切为 Q2；设为 [] 时抑制旧卡闪回
+  histMgr.setPromptOverride('conv-bg-1', [{
+    title: 'Background Q2',
+    multiSelect: true,
+    progressText: '2/2',
+    options: [{ index: 0, label: 'Gamma Choice', selected: false, kind: 'checkbox' }],
+    actions: [{ index: 0, label: 'Submit', kind: 'primary', disabled: true }]
+  }], 'WAITING|8|1');
+  const enriched2 = await histMgr.enrichMessages(baseIsolatedSnap, {
+    localApiConnect: async () => ({ call: async () => ({ trajectory: { steps: waitingSteps }, numTotalSteps: 1 }) })
+  });
+  assert.equal(enriched2.pendingPrompts.length, 1);
+  assert.equal(enriched2.pendingPrompts[0].title, 'Background Q2');
+
+  histMgr.setPromptOverride('conv-bg-1', [], 'WAITING|8|1');
+  const enrichedSuppressed = await histMgr.enrichMessages(baseIsolatedSnap, {
+    localApiConnect: async () => ({ call: async () => ({ trajectory: { steps: waitingSteps }, numTotalSteps: 1 }) })
+  });
+  assert.equal(enrichedSuppressed.pendingPrompts.length, 0, '提交后应短期抑制未落盘的旧轨迹卡片闪回');
+
+  // 桌面端来自 trajectory 的语义匹配 fail-closed 与成功提交验证
+  multiQCard.frame.remove();
+  const bgCard = buildTakeoverCard({
+    titleText: 'Background Q1',
+    progressText: '1/2',
+    multiSelect: true,
+    optionsList: [
+      { id: '1', text: 'Alpha Choice' },
+      { id: '2', text: 'Beta Choice' }
+    ]
+  });
+  bgCard.optInputs.forEach(({ inp }) => {
+    inp.addEventListener('click', () => {
+      inp.checked = !inp.checked;
+      bgCard.contBtn.disabled = !bgCard.optInputs.some((x) => x.inp.checked);
+    });
+  });
+  let bgClicked = false;
+  bgCard.contBtn.addEventListener('click', () => { bgClicked = true; });
+  mainEl.appendChild(bgCard.frame);
+
+  // 题目不匹配必须 fail-closed 拒绝
+  const mismatchTraj = await enhancer.performMobileAction({
+    action: 'respond-prompt',
+    promptKey: 'traj|ask|7|0|Wrong Title',
+    promptSource: 'trajectory',
+    promptMatch: { title: 'Wrong Title', optionLabels: ['Alpha Choice', 'Beta Choice'], multiSelect: true },
+    selectedIndices: [0],
+    selectedLabels: ['Alpha Choice'],
+    actionLabel: 'Continue'
+  });
+  assert.equal(mismatchTraj.ok, false, 'trajectory 语义不匹配时必须 fail-closed 拒绝');
+  assert.equal(bgCard.optInputs[0].inp.checked, false);
+  assert.equal(bgClicked, false);
+
+  const okTraj = await enhancer.performMobileAction({
+    action: 'respond-prompt',
+    promptKey: 'traj|ask|7|0|Background Q1',
+    promptSource: 'trajectory',
+    promptMatch: { title: 'Background Q1', optionLabels: ['Alpha Choice', 'Beta Choice'], multiSelect: true },
+    selectedIndices: [1],
+    selectedLabels: ['Beta Choice'],
+    actionLabel: 'Continue',
+    _isBackgroundSwitch: true,
+    _testWaitMs: 0,
+    _testUnlockMs: 100,
+    _testAfterSubmitMs: 0
+  });
+  assert.equal(okTraj.ok, true, 'trajectory 唯一语义匹配时应成功提交');
+  assert.equal(bgCard.optInputs[1].inp.checked, true);
+  assert.equal(bgClicked, true);
+  assert.equal(okTraj.isBackgroundSwitch, true);
+  assert.ok(Array.isArray([...(okTraj.nextPrompts || [])]));
+  } finally {
+    try { enhancer?.dispose?.(); } catch {}
   }
 });

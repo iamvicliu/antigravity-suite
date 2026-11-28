@@ -92,7 +92,7 @@ ag-context-meter status
 
 ## 🔒 Principios de seguridad
 
-- **Aplicación oficial intacta**: Los comandos antiguos de modificación están bloqueados; todo se ejecuta en memoria sin alterar binarios ni firmas de Apple.
+- **Aplicación oficial intacta**: Todo el código antiguo de modificación de paquetes y parches binarios se ha eliminado por completo; todo se ejecuta en memoria sin alterar binarios ni firmas de Apple.
 - **Control de canales y código aleatorio de 48 caracteres**: Los canales apagados rechazan conexiones, cada solicitud verifica una clave aleatoria renovable en **`⚙️` → `📱 Remote`**, las pestañas se aíslan entre sí y los tokens de túnel propio permanecen solo en tu equipo.
 - **Límites de ruta**: La edición directa y el explorador están estrictamente confinados dentro de `$HOME` y los espacios de trabajo registrados, bloqueando carpetas del sistema y credenciales (`.ssh`, `.gnupg`, `1Password`, `Antigravity.app`).
 

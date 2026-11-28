@@ -94,7 +94,7 @@ ag-context-meter status
 
 ## 🔒 Security Principles
 
-- **Untouched official app**: Legacy bundle-patching commands are gated off; enhancements mount strictly in memory without altering official binaries or Apple signatures.
+- **Untouched official app**: All legacy bundle-patching and binary-patching code has been completely removed; enhancements mount strictly in memory without altering official binaries or Apple signatures.
 - **Channel controls & 48-char random passcode**: Disabled channels refuse connections, every remote request checks a 48-char passcode (rotatable anytime in **`⚙️` → `📱 Remote`**), browser tabs isolate state independently, and custom tunnel tokens stay strictly local.
 - **Path boundaries**: Remote browsing and inline file editing are strictly confined to `$HOME` and registered workspaces, blocking system folders and credential stores (`.ssh`, `.gnupg`, `1Password`, `Antigravity.app`).
 

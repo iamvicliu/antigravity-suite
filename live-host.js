@@ -17,10 +17,7 @@ const {
   savePluginSettings,
   launchCliSession,
   detectAvailableTerminals,
-  pickTerminalExecutableDialog,
-  getContextUnlockStatus,
-  applyContextUnlock,
-  restoreContextUnlock
+  pickTerminalExecutableDialog
 } = require('./meter-collector');
 const { getStateDir } = require('./asar-engine');
 const { safeReadJsonSync, safeWriteJsonSync } = require('./meter-storage');
@@ -39,13 +36,6 @@ const ALLOWED_ROUTES = [
   '/launch-cli',
   '/list-terminals',
   '/pick-terminal-path',
-  '/context-unlock-status',
-  '/context-unlock-apply',
-  '/context-unlock-restore',
-  '/enhance-status',
-  '/enhance-apply',
-  '/enhance-restore',
-  '/restart-language-servers',
   '/modules-status',
   '/toggle-module',
   '/test-proxy',
@@ -747,49 +737,6 @@ async function startEmbeddedLiveBridge(options = {}) {
         }
         if (req.url === '/pick-terminal-path') {
           const result = await pickTerminalExecutableDialog({});
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify(result));
-          return;
-        }
-        if (req.url === '/context-unlock-status') {
-          const result = await getContextUnlockStatus(undefined, request || {});
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ ok: true, data: result }));
-          return;
-        }
-        if (req.url === '/context-unlock-apply') {
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ ok: false, error: '已禁用二进制解锁（保护官方签名与账号合规）' }));
-          return;
-        }
-        if (req.url === '/context-unlock-restore') {
-          const result = restoreContextUnlock();
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify(result));
-          return;
-        }
-        if (req.url === '/enhance-status') {
-          const { getEnhanceStatus } = require('./meter-enhance');
-          const result = getEnhanceStatus(request || {});
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ ok: true, data: result }));
-          return;
-        }
-        if (req.url === '/enhance-apply') {
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ ok: false, error: '已禁用二进制内核补丁（保护 macOS 官方签名与账号安全，中文标题已由免改包桥接接管）' }));
-          return;
-        }
-        if (req.url === '/enhance-restore') {
-          const { restoreAllEnhance } = require('./meter-enhance');
-          const result = restoreAllEnhance(request || {});
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify(result));
-          return;
-        }
-        if (req.url === '/restart-language-servers') {
-          const { restartLanguageServers } = require('./meter-enhance');
-          const result = restartLanguageServers();
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify(result));
           return;
