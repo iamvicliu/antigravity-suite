@@ -530,12 +530,12 @@ test('recordModelCalls calibrates from partial streaming usage to final usage an
   }
 });
 
-test('install script exposes recordCalls in preload and includes local-api in bundled additions', () => {
+test('live-host exposes /record-calls route and binds local-api in zero-patch runtime', () => {
   const fs = require('fs');
   const path = require('path');
-  const installSrc = fs.readFileSync(path.join(__dirname, '..', 'install.js'), 'utf8');
-  assert.ok(installSrc.includes('recordCalls: (calls) => electron_1.ipcRenderer.invoke("context-meter:record-calls", calls)'));
-  assert.ok(installSrc.includes("'local-api.js'"));
+  const liveHostSrc = fs.readFileSync(path.join(__dirname, '..', 'live-host.js'), 'utf8');
+  assert.ok(liveHostSrc.includes("'/record-calls'") || liveHostSrc.includes('"/record-calls"'));
+  assert.ok(liveHostSrc.includes("require('./local-api')"));
 });
 
 test('calculateReferenceModelCost: Gemini 3.8 Flash 2026-11-08 fixture matches $211.64 and enforces cache discount', () => {

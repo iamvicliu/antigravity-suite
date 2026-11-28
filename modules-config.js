@@ -297,155 +297,45 @@ function acquireFileLock(targetPath, timeoutMs = 6000) {
 }
 
 /**
- * 核实磁盘 ASAR 是否真正具备各模块的代码注入、字典资源及配置读取能力
+ * 纯只读探测 Antigravity 安装目录与零改包运行模式说明（绝不读取/拆解/修改 app.asar）
  */
 function inspectDiskModules(customPath = null) {
-  const { findAsarPath, builtinAsar, loadAsarEngine } = require('./asar-engine');
-  const { TAGS } = require('./modular-installer');
+  const { findAsarPath } = require('./asar-engine');
   let asarPath = null;
   try { asarPath = findAsarPath(customPath); } catch {}
   if (!asarPath || !fs.existsSync(asarPath)) {
     return {
       found: false,
       asarPath: null,
+      zeroPatchMode: true,
       meter: false,
       meterReady: false,
       chinese: false,
       chineseReady: false,
-      chineseStatus: 'unknown',
-      chineseReason: '未找到 Antigravity 宿主 app.asar',
+      chineseStatus: 'live_overlay',
+      chineseReason: '未找到 Antigravity 安装目录（当前采用 100% 零改包热挂载模式）',
       proxy: false,
       proxyReady: false,
-      proxyStatus: 'unknown',
-      proxyReason: '未找到 Antigravity 宿主 app.asar'
+      proxyStatus: 'live_only',
+      proxyReason: '未找到 Antigravity 安装目录'
     };
-  }
-
-  let utilsStr = '';
-  let preloadStr = '';
-  let entries = [];
-  try {
-    const asar = loadAsarEngine();
-    try {
-      utilsStr = builtinAsar.extractFile(asarPath, 'dist/utils.js').toString('utf8');
-    } catch {
-      utilsStr = asar.extractFile(asarPath, 'dist/utils.js').toString('utf8');
-    }
-    try {
-      preloadStr = builtinAsar.extractFile(asarPath, 'dist/preload.js').toString('utf8');
-    } catch {
-      preloadStr = asar.extractFile(asarPath, 'dist/preload.js').toString('utf8');
-    }
-    try {
-      entries = builtinAsar.listPackage(asarPath);
-    } catch {
-      entries = asar.listPackage(asarPath);
-    }
-  } catch (e) {
-    return {
-      found: false,
-      asarPath,
-      meter: false,
-      meterReady: false,
-      chinese: false,
-      chineseReady: false,
-      chineseStatus: 'unknown',
-      chineseReason: '读取或解构 ASAR 归档异常: ' + e.message,
-      proxy: false,
-      proxyReady: false,
-      proxyStatus: 'unknown',
-      proxyReason: '读取或解构 ASAR 归档异常: ' + e.message
-    };
-  }
-
-  // 1. 上下文监控模块判定
-  const meterInjected = utilsStr.includes(TAGS.METER_UTILS_START) || utilsStr.includes('installContextMeter');
-  const meterPreload = preloadStr.includes(TAGS.METER_PRELOAD_START) || preloadStr.includes('contextMeterAPI');
-  const meterFilesOk = entries.includes('/dist/meter-main.js') && entries.includes('/dist/meter-core.js');
-  const meterReady = meterInjected && meterPreload && meterFilesOk;
-
-  // 2. 汉化模块深度判定
-  const chineseHasTags = preloadStr.includes(TAGS.CHINESE_START) && preloadStr.includes(TAGS.CHINESE_END);
-  let chineseStatus = 'not_injected';
-  let chineseReady = false;
-  let chineseReason = null;
-
-  if (!chineseHasTags) {
-    chineseStatus = 'not_injected';
-    chineseReady = false;
-    chineseReason = '磁盘尚未注入汉化脚本代码';
-  } else {
-    // 检查字典与运行时代码完整性
-    const hasDictData = preloadStr.includes('__AGY_I18N_DATA__') && preloadStr.includes('_dictData');
-    const hasRuntimeEngine = preloadStr.includes('createI18nEngine') || preloadStr.includes('translateSingleUnit') || preloadStr.includes('MutationObserver');
-    const hasGateLogic = preloadStr.includes('chinese.enabled === false') && preloadStr.includes('modules.json');
-
-    // 检查字典是否包含有效条目（防止仅注入了空字典或空占位）
-    const dictMatch = preloadStr.match(/_dictData\s*=\s*(\{[\s\S]*?\});/);
-    let dictNonEmpty = false;
-    if (dictMatch && dictMatch[1]) {
-      dictNonEmpty = dictMatch[1].length > 500 && dictMatch[1].includes('"');
-    } else if (entries.includes('/dist/i18n/zh-CN.json')) {
-      dictNonEmpty = true;
-    }
-
-    if (!hasDictData || !dictNonEmpty) {
-      chineseStatus = 'missing_resources';
-      chineseReady = false;
-      chineseReason = '磁盘已注入汉化标记，但汉化词库字典数据缺失或为空，无法实际生效';
-    } else if (!hasRuntimeEngine) {
-      chineseStatus = 'missing_resources';
-      chineseReady = false;
-      chineseReason = '磁盘已注入汉化标记，但汉化运行时引擎核心执行逻辑缺失';
-    } else if (!hasGateLogic) {
-      chineseStatus = 'missing_gate';
-      chineseReady = false;
-      chineseReason = '磁盘汉化代码缺少运行时配置门禁或有效配置路径，无法通过配置中心安全动态切换';
-    } else {
-      chineseStatus = 'ready';
-      chineseReady = true;
-      chineseReason = null;
-    }
-  }
-
-  // 3. 免 TUN 代理模块判定
-  const proxyHasTags = utilsStr.includes(TAGS.PROXY_START) && utilsStr.includes(TAGS.PROXY_END);
-  let proxyStatus = 'not_injected';
-  let proxyReady = false;
-  let proxyReason = null;
-
-  if (!proxyHasTags) {
-    proxyStatus = 'not_injected';
-    proxyReady = false;
-    proxyReason = '磁盘尚未注入免 TUN 代理拦截代码';
-  } else {
-    const hasProxyDynamicRead = utilsStr.includes('modules.json') && utilsStr.includes('_cfgCandidates') && utilsStr.includes('_proxyUrl = null');
-    const hasProxySet = utilsStr.includes('setProxy') || utilsStr.includes('HTTP_PROXY');
-    if (hasProxyDynamicRead && hasProxySet) {
-      proxyStatus = 'ready';
-      proxyReady = true;
-      proxyReason = null;
-    } else {
-      proxyStatus = 'unknown';
-      proxyReady = false;
-      proxyReason = '磁盘代理代码不完整，缺少动态配置读取或 Electron session 代理拦截实现';
-    }
   }
 
   return {
     found: true,
     asarPath,
-    meter: meterInjected,
-    meterReady,
-    chinese: chineseHasTags,
-    chineseReady,
-    chineseGate: chineseStatus === 'ready',
-    chineseStatus,
-    chineseReason,
-    proxy: proxyHasTags,
-    proxyReady,
-    proxyStatus,
-    proxyReason
+    zeroPatchMode: true,
+    meter: false,
+    meterReady: false,
+    chinese: false,
+    chineseReady: false,
+    chineseGate: true,
+    chineseStatus: 'live_overlay',
+    chineseReason: '100% 零改包模式：界面增强通过运行态热挂载生效，绝不修改 app.asar',
+    proxy: false,
+    proxyReady: false,
+    proxyStatus: 'live_only',
+    proxyReason: '仅提供只读代理配置探测与 CLI 环境变量透传'
   };
 }
 

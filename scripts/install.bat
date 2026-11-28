@@ -50,7 +50,7 @@ pause
 exit /b 1
 
 :FOUND_NODE
-call "%NODE_EXE%" cli.js install %*
+call "%NODE_EXE%" cli.js live %*
 if errorlevel 1 (
   echo.
   echo [Notice] Installation exited with code %errorlevel%.

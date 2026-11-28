@@ -6,7 +6,7 @@
   `meter-renderer.js` is the generated bundle; include it with renderer changes.
 - Run `npm run test:suite` after source changes. Tests use isolated temporary directories for settings and usage data.
 - Keep local transcripts, installation manifests, backups and capture output outside the repository.
-- The runtime uses Node.js built-ins and the bundled ASAR engine. No `npm install` is needed.
+- The runtime uses Node.js built-ins only. No `npm install` is needed.
 
 ## Zero-Patch Installation & Runtime Control
 
@@ -20,8 +20,16 @@ ag-context-meter status               # verify live components and intact offici
 ```
 
 - `node cli.js live` (default command of `cli.js`, optional `--no-remote` or `AG_DISABLE_MOBILE_REMOTE=1`): inject into the running window without touching `app.asar`.
-- `ag-context-meter stop` / `ag-context-meter auto-off`: cleanly dispose injected UI and stop background bridge.
-- Note: Legacy `install` / `unlock` / `restore` commands in `cli.js` are gated off in normal runs to preserve client integrity (`--allow-asar-patch` / test mode only).
+- `ag-context-meter stop` / `ag-context-meter auto-off` / `node cli.js dispose`: cleanly dispose injected UI and stop background bridge.
+- Note: All historical binary unlock / `app.asar` patching code and bypass flags have been permanently removed from this repository to preserve client integrity and Google Terms of Service compliance.
+
+## Google Terms & Platform Compliance Guardrails（不可逾越红线）
+
+1. **严禁修改官方客户端二进制与 `app.asar`**：禁止写入、解包、重打包 `app.asar` 或修补 Antigravity / `language_server` 可执行文件，禁止破坏或重签官方 Apple/Windows 签名。
+2. **严禁提取或桥接 Google OAuth 凭据**：禁止读取、导出、转发用户的 Google / Antigravity OAuth Token 或 Refresh Token 给任何外部客户端、第三方 Agent 或代理池。
+3. **严禁绕过配额、上下文上限或自动放行交互确认**：禁止通过补丁、多号轮询或篡改请求绕过官方限额/256K 上下文约束；`runAutoAcceptTick` 及任何后台自动化逻辑严禁自动点击交互式提问卡片（`[data-testid="interaction-takeover-card"]`）或高危权限确认框。
+4. **限本人本机官方客户端 UI 辅助**：所有热注入界面增强仅用于本人本机官方桌面窗口辅助，不对外分发篡改客户端或冒用第三方代理接口。
+5. **Automated Compliance Gate**：每次提交或修改代码后，必须确保 `tests/compliance-guard.test.js` 全量通过（禁止红线文件、禁止二进制符号表 / PE 补丁、禁止 `app.asar` 写入与逃生舱、校验自动确认排除交互卡片）。
 
 Keep Antigravity running when using CDP hot injection. Do not terminate the host from an agent session inside Antigravity.
 

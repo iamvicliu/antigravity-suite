@@ -137,7 +137,7 @@
    git clone https://github.com/iamvicliu/antigravity-suite.git ~/.local/share/antigravity-suite
    cd ~/.local/share/antigravity-suite
    ```
-3. **运行安装脚本**（`cli.js` 与 `bin/ag-context-meter` 已默认禁用改包命令；可选 `--no-auto` 不写入 `LaunchAgents`，`--no-remote` 关闭远程端口）：
+3. **运行安装脚本**（已彻底移除所有改包与二进制补丁代码，纯内存无侵入运行；可选 `--no-auto` 不写入 `LaunchAgents`，`--no-remote` 关闭远程端口）：
    ```bash
    ./scripts/setup-macos-cdp.sh
    ```

@@ -50,7 +50,7 @@ pause
 exit /b 1
 
 :FOUND_NODE
-call "%NODE_EXE%" cli.js restore %*
+call "%NODE_EXE%" cli.js dispose %*
 if errorlevel 1 (
   echo.
   echo [Notice] Uninstall exited with code %errorlevel%.

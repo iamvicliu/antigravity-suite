@@ -27,7 +27,8 @@
 | `meter-storage-proxy.test.js` | 本地配置安全读写、调用账本持久化与代理环境检测 |
 | `meter-subscription.test.js` | 订阅地区、自定义套餐设置与面板联动 |
 | `meter-integration.test.js` | 多地区/币种持久化、多轮同步防回退等跨模块集成回归 |
-| `meter-suite-refactor.test.js` | 套件安装器、浮层与核心主流程综合回归 |
+| `meter-suite-refactor.test.js` | 零改包热注入、浮层、远程工作台与核心主流程综合回归 |
+| `compliance-guard.test.js` | Google 规则合规红线静态与行为门禁（禁改包/二进制补丁/自动放行交互卡） |
 | `attachment_scan_test.py` | 附件扫描模块（如表格/文档内容解析与统计）单元测试 |
 
 ## 新增测试约定

@@ -32,18 +32,30 @@ const {
   detectAvailableTerminals,
   pickTerminalExecutableDialog
 } = require('./meter-terminals');
-const {
-  analyzeBinaryAsync: getContextUnlockStatus,
-  analyzeBinary,
-  analyzeBinaryAsync,
-  applyUnlock: applyContextUnlock,
-  applyUnlockAsync: applyContextUnlockAsync,
-  restoreUnlock: restoreContextUnlock,
-  restoreUnlockAsync: restoreContextUnlockAsync,
-  validateContextLimit,
-  DEFAULT_CHECKPOINT_TOKENS,
-  AUTHOR_INFO: CONTEXT_UNLOCK_AUTHOR
-} = require('./meter-context-unlock');
+const DEFAULT_CHECKPOINT_TOKENS = 256000;
+const MIN_CONTEXT_PREF_TOKENS = 16384;
+const MAX_CONTEXT_PREF_TOKENS = 2097152;
+function validateContextLimit(rawInput) {
+  let num = null;
+  if (typeof rawInput === 'number') {
+    if (!Number.isSafeInteger(rawInput) || rawInput <= 0) {
+      return { ok: false, error: '上下文长度必须为正安全整数（tokens）', min: MIN_CONTEXT_PREF_TOKENS, max: MAX_CONTEXT_PREF_TOKENS };
+    }
+    num = rawInput;
+  } else if (typeof rawInput === 'string') {
+    const trimmed = rawInput.trim().replace(/[,\s_]/g, '');
+    if (!/^\d+$/.test(trimmed)) {
+      return { ok: false, error: '上下文长度必须为纯正整数（tokens）', min: MIN_CONTEXT_PREF_TOKENS, max: MAX_CONTEXT_PREF_TOKENS };
+    }
+    num = Number(trimmed);
+  } else {
+    return { ok: false, error: '无效的上下文长度输入类型', min: MIN_CONTEXT_PREF_TOKENS, max: MAX_CONTEXT_PREF_TOKENS };
+  }
+  if (!Number.isSafeInteger(num) || num < MIN_CONTEXT_PREF_TOKENS || num > MAX_CONTEXT_PREF_TOKENS) {
+    return { ok: false, error: `上下文长度超出允许范围 (${MIN_CONTEXT_PREF_TOKENS} ~ ${MAX_CONTEXT_PREF_TOKENS})`, min: MIN_CONTEXT_PREF_TOKENS, max: MAX_CONTEXT_PREF_TOKENS };
+  }
+  return { ok: true, limitTokens: num, warnings: [] };
+}
 const {
   analyzeSteps,
   extractGeneratorMaxStep,
@@ -6655,11 +6667,5 @@ module.exports = {
   OFFICIAL_RELEASES_LATEST,
   OFFICIAL_RELEASES_WEB_BASE,
   resolveNodeRuntime,
-  OFFICIAL_REPO,
-  getContextUnlockStatus,
-  applyContextUnlock,
-  applyContextUnlockAsync,
-  restoreContextUnlock,
-  restoreContextUnlockAsync,
-  CONTEXT_UNLOCK_AUTHOR
+  OFFICIAL_REPO
 };

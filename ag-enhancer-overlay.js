@@ -5056,14 +5056,14 @@
     const now = Date.now();
     const buttons = container.querySelectorAll('button');
     for (const btn of buttons) {
-      if (btn.closest(`#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_CTX_MENU_ID}, .ag-fold-bar, [data-ag-fold-ui="1"], [data-agy-hans-ui], [data-agy-context-capsule]`)) continue;
+      if (btn.closest(`#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_CTX_MENU_ID}, .ag-fold-bar, [data-ag-fold-ui="1"], [data-agy-hans-ui], [data-agy-context-capsule], [data-testid="interaction-takeover-card"], [data-testid="ask-question-entry-readonly"], [data-testid="inline-permission-card"], [data-testid="ask-question-card"], [data-testid="user-question-card"]`)) continue;
       if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
       if (btn.offsetWidth <= 0 || btn.offsetHeight <= 0) continue;
       const rawText = (btn.textContent || '').replace(/\s+/g, ' ').trim();
       if (!rawText || rawText.length > 32) continue;
       if (AUTO_ACCEPT_BLACKLIST.test(rawText)) continue;
       if (!AUTO_ACCEPT_WHITELIST.has(rawText.toLowerCase())) continue;
-      const cardScope = btn.closest('[data-testid="agent-response"], [data-testid="turn-cards-container"], [role="dialog"]');
+      const cardScope = btn.closest('[data-testid="agent-response"], [data-testid="turn-cards-container"], [role="dialog"], [data-testid="interaction-takeover-card"]');
       if (cardScope && cardScope.querySelector('[data-ag-risk-card="high"]')) {
         const lastWarn = autoClickedButtons.get(btn) || 0;
         if (now - lastWarn >= 5000) {
@@ -9102,8 +9102,8 @@
 
   // ==================== 手机端极速遥控面板数据桥接 (v1.6.9) ====================
 
-  const MOBILE_APPROVE_RE = /^(?:proceed|accept(?:\s+all|\s+changes|\s+step)?|allow(?:\s+once|\s+always|\s+all|\s+for\s+(?:this\s+)?session)?|run(?:\s+command)?|approve|confirm|submit|continue|继续|接受|全部接受|接受更改|接受此步骤|允许|允许一次|允许本次|始终允许|本会话允许|运行|批准|确认|提交)(?:\s+\([^)]+\))?$/i;
-  const MOBILE_REJECT_RE = /^(?:reject|deny|cancel|discard|decline|abort|skip|拒绝|取消|丢弃|中止|跳过)(?:\s+\([^)]+\))?$/i;
+  const MOBILE_APPROVE_RE = /^(?:proceed|accept(?:\s+all|\s+changes|\s+step)?|allow(?:\s+once|\s+always|\s+all|\s+for\s+(?:this\s+)?session)?|run(?:\s+command)?|approve|confirm|submit|continue|继续|接受|全部接受|接受更改|接受此步骤|允许|允许一次|允许本次|始终允许|本会话允许|运行|批准|确认|提交)(?:\s*(?:\([^)]+\)|[↵↩⏎]|enter))*$/i;
+  const MOBILE_REJECT_RE = /^(?:reject|deny|cancel|discard|decline|abort|skip|拒绝|取消|丢弃|中止|跳过)(?:\s*(?:\([^)]+\)|[↵↩⏎]|esc))*$/i;
 
   function findApprovalCandidateButtons() {
     const container = document.querySelector('main') || document.body;
@@ -9111,7 +9111,7 @@
     const results = [];
     const buttons = container.querySelectorAll('button');
     for (const btn of buttons) {
-      if (btn.closest(`#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_CTX_MENU_ID}, .surface-composer, .ag-fold-bar, [data-ag-fold-ui="1"], [data-agy-hans-ui], [data-agy-context-capsule], [data-testid="thinking-collapsible-trigger"], [data-testid="conversation-row-sidebar"]`)) {
+      if (btn.closest(`#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_CTX_MENU_ID}, .surface-composer, .ag-fold-bar, [data-ag-fold-ui="1"], [data-agy-hans-ui], [data-agy-context-capsule], [data-testid="thinking-collapsible-trigger"], [data-testid="conversation-row-sidebar"], [data-testid="interaction-takeover-card"], [data-testid="ask-question-entry-readonly"]`)) {
         continue;
       }
       if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
@@ -9175,13 +9175,86 @@
     return true;
   }
 
+  function isReadonlyAskQuestionNode(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    return Boolean(el.closest('[data-testid="ask-question-entry-readonly"]'));
+  }
+
+  function isTakeoverAuxControlButton(btn) {
+    if (!btn) return false;
+    const tid = String(btn.getAttribute?.('data-testid') || '').trim();
+    if (
+      tid === 'ask-question-collapse-button'
+      || tid === 'ask-question-dismiss-button'
+      || tid === 'ask-question-writein-mic'
+      || tid === 'subagent-permission-source'
+    ) {
+      return true;
+    }
+    if (btn.closest?.('[data-testid="ask-question-collapse-button"], [data-testid="ask-question-dismiss-button"], [data-testid="ask-question-writein-mic"], [data-testid="subagent-permission-source"]')) {
+      return true;
+    }
+    const aria = String(btn.getAttribute?.('aria-label') || '').trim().toLowerCase();
+    return aria === 'previous question'
+      || aria === 'next question'
+      || aria === 'collapse questionnaire'
+      || aria === 'expand questionnaire'
+      || aria === 'cancel questionnaire';
+  }
+
+  function isWriteInOptionControl(ctrl) {
+    if (!ctrl) return false;
+    const val = String(ctrl.value ?? ctrl.getAttribute?.('value') ?? '').trim();
+    const id = String(ctrl.id || ctrl.getAttribute?.('id') || '').trim();
+    return val === '__write_in__' || id.endsWith('-__write_in__');
+  }
+
+  function cleanPromptButtonLabel(raw) {
+    return String(raw || '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s*[↵↩⏎]+\s*$/g, '')
+      .trim();
+  }
+
+  function readTakeoverProgressText(root) {
+    if (!root || typeof root.querySelector !== 'function') return '';
+    const el = root.querySelector('[data-testid="ask-question-progress"]');
+    if (!el) return '';
+    const raw = String(el.textContent || '').replace(/\s+/g, '').trim();
+    const m = raw.match(/^(\d+)\/(\d+)$/);
+    return m ? `${m[1]}/${m[2]}` : raw.slice(0, 24);
+  }
+
+  function normPromptText(s) {
+    return String(s || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[1-9]\d*(?:[\.\)\s]+|\s+)/, '')
+      .replace(/(?:\s*(?:\([^)]+\)|[↵↩⏎]))+$/g, '')
+      .trim()
+      .toLowerCase();
+  }
+
+  function normPromptActionLabel(s) {
+    return String(s || '')
+      .replace(/\s+/g, ' ')
+      .replace(/(?:\s*(?:\([^)]+\)|[↵↩⏎]|enter|esc))+$/gi, '')
+      .trim()
+      .toLowerCase();
+  }
+
   function readPromptOptionLabel(ctrl, root) {
     if (!ctrl) return '';
+    const wrapLabel = typeof ctrl.closest === 'function' ? ctrl.closest('label') : null;
+    const optTextEl = wrapLabel?.querySelector?.('[data-testid="ask-question-option-text"]');
+    if (optTextEl) {
+      const optTxt = String(optTextEl.textContent || '').replace(/\s+/g, ' ').trim();
+      if (optTxt) return optTxt;
+    }
     const aria = String(ctrl.getAttribute?.('aria-label') || '').trim();
     if (aria) return aria;
     const tag = String(ctrl.tagName || '').toUpperCase();
     if (tag === 'INPUT') {
-      const wrapLabel = typeof ctrl.closest === 'function' ? ctrl.closest('label') : null;
       if (wrapLabel) {
         const txt = String(wrapLabel.textContent || '').replace(/\s+/g, ' ').trim();
         if (txt) return txt;
@@ -9190,7 +9263,8 @@
       if (id && root && typeof root.querySelectorAll === 'function') {
         const labels = Array.from(root.querySelectorAll('label[for]'));
         const lbl = labels.find((candidate) => candidate.getAttribute?.('for') === id) || null;
-        const txt = String(lbl?.textContent || '').replace(/\s+/g, ' ').trim();
+        const lblOptText = lbl?.querySelector?.('[data-testid="ask-question-option-text"]');
+        const txt = String((lblOptText || lbl)?.textContent || '').replace(/\s+/g, ' ').trim();
         if (txt) return txt;
       }
       const sibTxt = String(ctrl.parentElement?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -9217,10 +9291,17 @@
     const roots = [];
     const seenRoots = new Set();
     const pushRoot = (el) => {
-      if (!el || seenRoots.has(el) || isExcludedSuiteOrNavNode(el)) return;
+      if (!el || seenRoots.has(el) || isExcludedSuiteOrNavNode(el) || isReadonlyAskQuestionNode(el)) return;
       seenRoots.add(el);
       roots.push(el);
     };
+
+    // 0. 优先扫描 Antigravity 2.36+ 接管式交互卡片 ([data-testid="interaction-takeover-card"])
+    const takeovers = document.querySelectorAll('[data-testid="interaction-takeover-card"]');
+    for (const cardEl of takeovers) {
+      if (isReadonlyAskQuestionNode(cardEl) || !isVisiblePromptControl(cardEl)) continue;
+      pushRoot(cardEl);
+    }
 
     // 1. 先扫描系统确认弹窗 ([role="dialog"], [role="alertdialog"])
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
@@ -9234,9 +9315,9 @@
     if (main) {
       const choiceControls = main.querySelectorAll('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="radiogroup"]');
       for (const ctrl of choiceControls) {
-        if (isExcludedSuiteOrNavNode(ctrl)) continue;
+        if (isExcludedSuiteOrNavNode(ctrl) || isReadonlyAskQuestionNode(ctrl) || isWriteInOptionControl(ctrl)) continue;
         if (ctrl.disabled || ctrl.getAttribute?.('aria-disabled') === 'true') continue;
-        const card = ctrl.closest?.('[role="dialog"], [role="alertdialog"], [data-testid="ask-question-card"], [data-testid="user-question-card"], form')
+        const card = ctrl.closest?.('[data-testid="interaction-takeover-card"], [role="dialog"], [role="alertdialog"], [data-testid="ask-question-card"], [data-testid="user-question-card"], form')
           || ctrl.closest?.('[data-testid="turn-cards-container"], [data-testid="agent-response"], [role="radiogroup"]')
           || ctrl.parentElement?.parentElement;
         if (card) pushRoot(card);
@@ -9244,14 +9325,14 @@
       // 2b. 扫描官方编号确认选择卡片（如 "Allow write access to this path?"：含 1..N 编号选项行 + Submit/Skip 等按钮）
       const submitBtns = main.querySelectorAll('button');
       for (const btn of submitBtns) {
-        if (isExcludedSuiteOrNavNode(btn) || !isVisiblePromptControl(btn)) continue;
-        const btnLabel = String(btn.textContent || '').replace(/\s+/g, ' ').trim();
-        if (!btnLabel || btnLabel.length > 28 || !/^(?:submit|confirm|allow|approve|skip|提交|确认|允许|跳过)(?:\s*[↵↩])?$/i.test(btnLabel)) continue;
+        if (isExcludedSuiteOrNavNode(btn) || isReadonlyAskQuestionNode(btn) || isTakeoverAuxControlButton(btn) || !isVisiblePromptControl(btn)) continue;
+        const btnLabel = cleanPromptButtonLabel(btn.textContent || '');
+        if (!btnLabel || btnLabel.length > 28 || !/^(?:submit|confirm|allow|approve|skip|continue|提交|确认|允许|跳过|继续)(?:\s*\([^)]+\))?$/i.test(btnLabel)) continue;
         let cur = btn.parentElement;
         for (let depth = 0; cur && cur !== main && cur !== document.body && depth < 6; depth++, cur = cur.parentElement) {
-          if (isExcludedSuiteOrNavNode(cur)) break;
+          if (isExcludedSuiteOrNavNode(cur) || isReadonlyAskQuestionNode(cur)) break;
           const numberedRows = Array.from(cur.querySelectorAll('button, [role="option"], [role="menuitem"], [tabindex]')).filter((el) => {
-            if (el === btn || isExcludedSuiteOrNavNode(el) || !isVisiblePromptControl(el)) return false;
+            if (el === btn || isExcludedSuiteOrNavNode(el) || isReadonlyAskQuestionNode(el) || !isVisiblePromptControl(el)) return false;
             const txt = String(el.textContent || '').replace(/\s+/g, ' ').trim();
             return /^[1-9]\s+\S/.test(txt) && txt.length <= 160;
           });
@@ -9268,10 +9349,19 @@
 
     const cards = [];
     for (const root of topRoots) {
-      if (isExcludedSuiteOrNavNode(root) || !isVisiblePromptControl(root)) continue;
+      if (isExcludedSuiteOrNavNode(root) || isReadonlyAskQuestionNode(root) || !isVisiblePromptControl(root)) continue;
+      const isTakeoverCard = root.getAttribute?.('data-testid') === 'interaction-takeover-card'
+        || Boolean(root.querySelector?.('[data-testid="ask-question-header-text"], [data-testid="ask-question-option"], [data-testid="inline-permission-card"]'));
+
       const rawControls = Array.from(root.querySelectorAll(
         'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]'
-      )).filter((c) => !isExcludedSuiteOrNavNode(c) && !c.disabled && c.getAttribute?.('aria-disabled') !== 'true');
+      )).filter((c) => (
+        !isExcludedSuiteOrNavNode(c)
+        && !isReadonlyAskQuestionNode(c)
+        && !isWriteInOptionControl(c)
+        && !c.disabled
+        && c.getAttribute?.('aria-disabled') !== 'true'
+      ));
 
       const options = [];
       const seenOptLabels = new Set();
@@ -9287,6 +9377,7 @@
         optionElSet.add(ctrl);
         options.push({
           index: options.length,
+          optionId: String(ctrl.value ?? ctrl.getAttribute?.('value') ?? '').trim(),
           el: ctrl,
           label,
           selected: isPromptControlSelected(ctrl),
@@ -9295,9 +9386,9 @@
       }
 
       // 若未找到标准 radio/checkbox，回退提取编号选项行（1 Yes... / 2 Yes... / 3 ...）
-      if (options.length < 2) {
+      if (options.length < 2 && !isTakeoverCard) {
         const numberedCandidates = Array.from(root.querySelectorAll('button, [role="option"], [role="menuitem"], [tabindex]')).filter((el) => {
-          if (isExcludedSuiteOrNavNode(el) || !isVisiblePromptControl(el)) return false;
+          if (isExcludedSuiteOrNavNode(el) || isReadonlyAskQuestionNode(el) || !isVisiblePromptControl(el)) return false;
           if (el.disabled || el.getAttribute?.('aria-disabled') === 'true') return false;
           const txt = String(el.textContent || '').replace(/\s+/g, ' ').trim();
           return /^[1-9]\s+\S/.test(txt) && txt.length <= 160;
@@ -9314,6 +9405,7 @@
               || el.getAttribute?.('data-active') === 'true';
             options.push({
               index: options.length,
+              optionId: '',
               el,
               label,
               selected,
@@ -9324,11 +9416,11 @@
       }
 
       const rawButtons = Array.from(root.querySelectorAll('button')).filter((b) => {
-        if (optionElSet.has(b) || isExcludedSuiteOrNavNode(b)) return false;
+        if (optionElSet.has(b) || isExcludedSuiteOrNavNode(b) || isReadonlyAskQuestionNode(b) || isTakeoverAuxControlButton(b)) return false;
         if (!isVisiblePromptControl(b)) return false;
         const isBtnDisabled = Boolean(b.disabled || b.getAttribute?.('aria-disabled') === 'true');
         // 若卡片内有可用选项（如待勾选后才启用的 Submit 按钮），保留初始禁用的提交/确认按钮；纯弹窗无选项时仍过滤禁用按钮
-        if (isBtnDisabled && options.length < 2) return false;
+        if (isBtnDisabled && options.length < (isTakeoverCard ? 1 : 2)) return false;
         const r = b.getAttribute?.('role');
         if (r === 'radio' || r === 'checkbox') return false;
         const lbl = String(b.textContent || '').replace(/\s+/g, ' ').trim();
@@ -9338,20 +9430,39 @@
       const actions = [];
       const seenBtnLabels = new Set();
       for (const btn of rawButtons) {
-        const label = String(btn.textContent || '').replace(/\s+/g, ' ').trim();
+        const rawLabel = String(btn.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!rawLabel) continue;
+        const btnTestId = String(btn.getAttribute?.('data-testid') || '').trim();
+        const isContinueBtn = btnTestId === 'interaction-continue-button';
+        const isSkipBtn = btnTestId === 'interaction-skip-button'
+          || btnTestId === 'inline-permission-deny'
+          || /^(?:skip|跳过)(?:\s*(?:\([^)]+\)|esc))?$/i.test(rawLabel);
+        const label = (isTakeoverCard && (isContinueBtn || isSkipBtn))
+          ? (cleanPromptButtonLabel(rawLabel) || rawLabel)
+          : rawLabel;
         if (!label || seenBtnLabels.has(label)) continue;
         seenBtnLabels.add(label);
         let kind = 'secondary';
-        if (MOBILE_REJECT_RE.test(label)) kind = 'reject';
-        else if (MOBILE_APPROVE_RE.test(label) || btn.getAttribute?.('type') === 'submit') kind = 'primary';
+        if (isSkipBtn || MOBILE_REJECT_RE.test(rawLabel)) kind = 'reject';
+        else if (isContinueBtn || MOBILE_APPROVE_RE.test(rawLabel) || btn.getAttribute?.('type') === 'submit') kind = 'primary';
         const btnDisabled = Boolean(btn.disabled || btn.getAttribute?.('aria-disabled') === 'true');
         const isPersistentAllow = kind === 'primary' && PERSISTENT_ALLOW_LABEL_RE.test(label);
-        actions.push({ index: actions.length, el: btn, label, kind, disabled: btnDisabled, isPersistentAllow });
+        actions.push({
+          index: actions.length,
+          el: btn,
+          label,
+          kind,
+          disabled: btnDisabled,
+          isSkip: Boolean(isSkipBtn),
+          testId: btnTestId,
+          isPersistentAllow
+        });
       }
 
       const isDialog = root.getAttribute?.('role') === 'dialog' || root.getAttribute?.('role') === 'alertdialog';
       const isDedicatedPromptContainer = Boolean(
-        root.getAttribute?.('role') === 'radiogroup'
+        isTakeoverCard
+        || root.getAttribute?.('role') === 'radiogroup'
         || String(root.tagName || '').toUpperCase() === 'FORM'
         || root.getAttribute?.('data-testid') === 'ask-question-card'
         || root.getAttribute?.('data-testid') === 'user-question-card'
@@ -9359,30 +9470,45 @@
       const hasConfirmAction = actions.some((a) => a.kind === 'primary' || a.kind === 'reject');
       // 严禁把普通消息内无操作按钮的 Markdown 任务清单/复选框误判为待确认选择框：
       // 1) 系统弹窗：需至少有可见操作按钮；
-      // 2) 对话区内选择卡：至少 2 个启用选项，且（具备明确确认/取消按钮，或属于专用提问/单选容器且含可用操作/单选控件）
+      // 2) Takeover 专用卡片：支持单选项+Other或仅操作按钮的权限卡；
+      // 3) 对话区内传统选择卡：至少 2 个启用选项，且具备确认/取消按钮或属于专用提问/单选容器且含可用单选控件
       if (isDialog) {
         if (actions.length === 0 && options.length < 2) continue;
+      } else if (isTakeoverCard) {
+        if (!((options.length >= 1 && (hasConfirmAction || actions.length > 0)) || actions.length > 0)) continue;
       } else {
         if (options.length < 2) continue;
         if (!hasConfirmAction && !(isDedicatedPromptContainer && !hasCheckbox)) continue;
       }
 
-      const otherInput = Array.from(root.querySelectorAll('input[type="text"], input:not([type]), textarea')).find((inp) => {
-        if (isExcludedSuiteOrNavNode(inp)) return false;
-        if (inp.disabled || inp.readOnly) return false;
-        const t = String(inp.type || 'text').toLowerCase();
-        return t === 'text' || t === 'search' || String(inp.tagName || '').toUpperCase() === 'TEXTAREA';
-      }) || null;
+      const writeInEl = root.querySelector?.('[data-testid="ask-question-writein"]') || null;
+      const otherInput = (writeInEl && !isExcludedSuiteOrNavNode(writeInEl) && !writeInEl.disabled && !writeInEl.readOnly)
+        ? writeInEl
+        : (Array.from(root.querySelectorAll('input, textarea')).find((inp) => {
+          if (isExcludedSuiteOrNavNode(inp)) return false;
+          if (inp.disabled || inp.readOnly) return false;
+          if (inp.getAttribute?.('data-testid') === 'permission-target-editor') return false;
+          const tagU = String(inp.tagName || '').toUpperCase();
+          if (tagU === 'TEXTAREA') return true;
+          const t = String(inp.type || inp.getAttribute?.('type') || 'text').toLowerCase();
+          return t === 'text' || t === 'search';
+        }) || null);
 
-      const headingEl = root.querySelector('h1, h2, h3, h4, legend, [role="heading"], [data-testid="question-title"]');
+      const headingEl = root.querySelector(
+        '[data-testid="ask-question-header-text"], [data-testid="permission-title"], h1, h2, h3, h4, legend, [role="heading"], [data-testid="question-title"]'
+      );
       const title = String(headingEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160)
         || (isDialog ? '系统确认' : '请选择确认项');
+      const progressText = readTakeoverProgressText(root);
+      const isPermission = Boolean(root.querySelector?.(
+        '[data-testid="permission-title"], [data-testid="permission-target-editor"], [data-testid="permission-download-details"], [data-testid="permission-trigger-command"], [data-testid="inline-permission-card"], [data-testid="subagent-permission-source"]'
+      ));
 
       const descParts = [];
       const seenDesc = new Set([title]);
-      const descNodes = Array.from(root.querySelectorAll('p, pre, code, [data-testid="question-description"]'));
+      const descNodes = Array.from(root.querySelectorAll('p, pre, code, [data-testid="question-description"], [data-testid="permission-trigger-command"], [data-testid="permission-download-details"]'));
       for (const dNode of descNodes) {
-        if (dNode.closest?.('button, label, [role="option"], [role="menuitem"], .ag-risk-banner')) continue;
+        if (dNode.closest?.('button, label, [role="option"], [role="menuitem"], .ag-risk-banner, [data-testid="ask-question-option"], [data-testid="ask-question-header-text"]')) continue;
         if (dNode.tagName === 'CODE' && dNode.closest?.('pre')) continue;
         const txt = String(dNode.textContent || '').replace(/\s+/g, ' ').trim();
         if (!txt || seenDesc.has(txt)) continue;
@@ -9392,11 +9518,17 @@
       const description = descParts.join('\n').slice(0, 480);
 
       const codeTexts = Array.from(root.querySelectorAll('pre, code')).map((c) => String(c.textContent || '').trim()).filter(Boolean);
-      const riskScanText = [title, description, ...codeTexts].filter(Boolean).join('\n');
+      const permEditorVal = String(root.querySelector?.('[data-testid="permission-target-editor"]')?.value || '').trim();
+      const unsandboxedWarnEl = root.querySelector?.('[data-testid="inline-permission-unsandboxed-warning"]') || null;
+      const unsandboxedWarnTxt = String(unsandboxedWarnEl?.textContent || '').trim();
+      const rootPlainTxt = String(root.textContent || '').replace(/\s+/g, ' ');
+      const hasOutsideSandboxWarn = Boolean(unsandboxedWarnEl) || /outside of the sandbox/i.test(rootPlainTxt);
+      const riskScanText = [title, description, permEditorVal, unsandboxedWarnTxt, ...codeTexts].filter(Boolean).join('\n');
       const riskHits = detectHighRiskLabels(riskScanText);
       const domRiskBanner = root.querySelector?.('.ag-risk-banner') || root.closest?.('[data-testid="turn-cards-container"]')?.querySelector?.('.ag-risk-banner');
       const hasDomRiskCard = Boolean(
-        root.getAttribute?.('data-ag-risk-card') === 'high'
+        hasOutsideSandboxWarn
+        || root.getAttribute?.('data-ag-risk-card') === 'high'
         || root.closest?.('[data-ag-risk-card="high"]')
         || root.querySelector?.('[data-ag-risk-card="high"], .ag-risk-banner')
       );
@@ -9404,8 +9536,9 @@
       const riskText = String(domRiskBanner?.textContent || '').trim()
         || (riskHits.length ? `🛡️ 高危命令预警：检测到 ${riskHits.slice(0, 3).join('、')}，请人工核对` : (hasDomRiskCard ? '🛡️ 高危操作确认，请人工核对' : ''));
 
-      const kind = options.length >= 2 ? 'choice' : 'dialog';
-      const promptKey = `p${cards.length}|${kind}|${title}|${description}|${options.map((o) => o.label).join('\u001f')}|${actions.map((a) => a.label).join('\u001f')}`;
+      const kind = options.length >= 2 || (isTakeoverCard && options.length >= 1) ? 'choice' : 'dialog';
+      const basePromptKey = `p${cards.length}|${kind}|${title}|${description}|${options.map((o) => o.label).join('\u001f')}|${actions.map((a) => a.label).join('\u001f')}`;
+      const promptKey = progressText ? `${basePromptKey}|${progressText}` : basePromptKey;
 
       cards.push({
         index: cards.length,
@@ -9413,6 +9546,9 @@
         id: promptKey,
         promptKey,
         kind,
+        isTakeoverCard,
+        isPermission,
+        progressText,
         title,
         description,
         highRisk,
@@ -9434,17 +9570,33 @@
       index: card.index,
       id: card.id,
       promptKey: card.promptKey,
+      source: 'dom',
       kind: card.kind,
+      isPermission: Boolean(card.isPermission),
+      progressText: String(card.progressText || ''),
       title: card.title,
       description: card.description,
       highRisk: Boolean(card.highRisk),
       riskText: String(card.riskText || ''),
       multiSelect: card.multiSelect,
-      options: card.options.map(({ index, label, selected, kind }) => ({ index, label, selected, kind })),
+      options: card.options.map(({ index, optionId, label, selected, kind }) => ({
+        index,
+        ...(optionId ? { optionId } : {}),
+        label,
+        selected,
+        kind
+      })),
       hasOtherInput: card.hasOtherInput,
       otherPlaceholder: card.otherPlaceholder,
       otherValue: card.otherValue,
-      actions: card.actions.map(({ index, label, kind, isPersistentAllow }) => ({ index, label, kind, isPersistentAllow: Boolean(isPersistentAllow) }))
+      actions: card.actions.map(({ index, label, kind, disabled, isSkip, isPersistentAllow }) => ({
+        index,
+        label,
+        kind,
+        disabled: Boolean(disabled),
+        isSkip: Boolean(isSkip),
+        isPersistentAllow: Boolean(isPersistentAllow)
+      }))
     }));
   }
 
@@ -12715,82 +12867,300 @@
     }
 
     if (action === 'respond-prompt') {
-      const cards = findInteractivePromptCards();
-      if (!cards.length) return { ok: false, error: '当前没有待确认选择框' };
       const reqKey = String(payload?.promptKey || payload?.promptId || '').trim();
       const pIdx = Number.isInteger(payload?.promptIndex) ? payload.promptIndex : -1;
-      let card = null;
-      if (reqKey) {
-        card = cards.find((c) => c.promptKey === reqKey || c.id === reqKey) || null;
-        if (!card) return { ok: false, error: '目标确认选择框已消失或已变更' };
-      } else if (pIdx >= 0 && pIdx < cards.length) {
-        card = cards[pIdx];
-      } else {
-        return { ok: false, error: '目标确认选择框已消失或索引失效' };
+      const isTrajPrompt = payload?.promptSource === 'trajectory' || reqKey.startsWith('traj|');
+      const reqMatch = (payload?.promptMatch && typeof payload.promptMatch === 'object') ? payload.promptMatch : null;
+
+      const matchPromptTitle = (domTitle, expectedTitle) => {
+        const a = normPromptText(domTitle);
+        const b = normPromptText(expectedTitle);
+        if (!a || !b) return false;
+        if (a === b) return true;
+        const shorter = a.length <= b.length ? a : b;
+        const longer = a.length <= b.length ? b : a;
+        return shorter.length >= 6 && longer.includes(shorter) && (shorter.length / longer.length) >= 0.6;
+      };
+
+      const matchPromptOptions = (domOptions, expectedLabels) => {
+        const expList = Array.isArray(expectedLabels) ? expectedLabels.map(normPromptText).filter(Boolean) : [];
+        if (!expList.length) return true;
+        const domNorms = (domOptions || []).map((o) => normPromptText(o.label)).filter(Boolean);
+        if (domNorms.length < expList.length || domNorms.length > expList.length + 1) return false;
+        return expList.every((exp) => domNorms.some((dn) => dn === exp || dn.startsWith(exp)));
+      };
+
+      const resolveTargetPromptCard = (cardList) => {
+        if (!cardList.length) return null;
+        if (isTrajPrompt) {
+          const expTitle = String(reqMatch?.title || '').trim();
+          const expOpts = Array.isArray(reqMatch?.optionLabels) ? reqMatch.optionLabels : [];
+          if (!expTitle && !expOpts.length) return null;
+          const candidates = cardList.filter((c) => {
+            if (typeof reqMatch?.multiSelect === 'boolean' && Boolean(c.multiSelect) !== Boolean(reqMatch.multiSelect)) {
+              return false;
+            }
+            if (expTitle && !matchPromptTitle(c.title, expTitle)) return false;
+            if (expOpts.length && !matchPromptOptions(c.options, expOpts)) return false;
+            return true;
+          });
+          return candidates.length === 1 ? candidates[0] : null;
+        }
+        if (reqKey) {
+          return cardList.find((c) => c.promptKey === reqKey || c.id === reqKey) || null;
+        }
+        if (pIdx >= 0 && pIdx < cardList.length) {
+          return cardList[pIdx];
+        }
+        return null;
+      };
+
+      let cards = findInteractivePromptCards();
+      let card = resolveTargetPromptCard(cards);
+
+      if (!card && payload?._isBackgroundSwitch === true) {
+        const waitMaxMs = Number(payload?._testWaitMs) >= 0 ? Number(payload._testWaitMs) : 2200;
+        const waitStepMs = 60;
+        const deadline = Date.now() + waitMaxMs;
+        while (!card && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, waitStepMs));
+          cards = findInteractivePromptCards();
+          card = resolveTargetPromptCard(cards);
+        }
       }
+
+      // 若是来自轨迹的后台多题卡片且当前显示的是别的题号，尝试按期望题号对齐并复核标题+选项吻合
+      if (!card && isTrajPrompt && cards.length && Number.isInteger(reqMatch?.questionIndex) && Number(reqMatch?.questionCount) > 1) {
+        const navRoot = cards.find((c) => c.isTakeoverCard)?.root || null;
+        const curProg = navRoot ? readTakeoverProgressText(navRoot) : '';
+        const pm = curProg.match(/^(\d+)\/(\d+)$/);
+        if (pm) {
+          let curIdx = Number(pm[1]) - 1;
+          const totalQ = Number(pm[2]);
+          const targetQ = reqMatch.questionIndex;
+          if (targetQ >= 0 && targetQ < totalQ && curIdx !== targetQ) {
+            const stepsMax = Math.min(totalQ, Math.abs(targetQ - curIdx));
+            for (let step = 0; step < stepsMax; step++) {
+              const btnLabel = targetQ > curIdx ? 'Next question' : 'Previous question';
+              const navBtn = Array.from((cards.find((c) => c.isTakeoverCard)?.root || document).querySelectorAll('button')).find((b) => (
+                String(b.getAttribute?.('aria-label') || '').trim().toLowerCase() === btnLabel.toLowerCase()
+              ));
+              if (!navBtn || navBtn.disabled) break;
+              navBtn.click();
+              await new Promise((r) => setTimeout(r, 60));
+              cards = findInteractivePromptCards();
+              card = resolveTargetPromptCard(cards);
+              if (card) break;
+              const nextProg = readTakeoverProgressText((cards.find((c) => c.isTakeoverCard)?.root) || navRoot);
+              const pm2 = nextProg.match(/^(\d+)\/(\d+)$/);
+              if (!pm2) break;
+              curIdx = Number(pm2[1]) - 1;
+            }
+          }
+        }
+      }
+
+      if (!cards.length) return { ok: false, error: '当前没有待确认选择框' };
+      if (!card) {
+        return {
+          ok: false,
+          error: (reqKey || isTrajPrompt) ? '目标确认选择框已消失或已变更' : '目标确认选择框已消失或索引失效'
+        };
+      }
+
+      // 若桌面卡片处于折叠状态，先自动展开并重新获取最新句柄
+      const collapseBtn = card.root?.querySelector?.('[data-testid="ask-question-collapse-button"]');
+      if (collapseBtn && collapseBtn.getAttribute?.('aria-expanded') === 'false') {
+        collapseBtn.click();
+        await new Promise((r) => setTimeout(r, 60));
+        cards = findInteractivePromptCards();
+        const expandedCard = resolveTargetPromptCard(cards);
+        if (!expandedCard) return { ok: false, error: '展开目标确认选择框后未能匹配到卡片' };
+        card = expandedCard;
+      }
+
+      const resolveTargetActionButton = (targetCard, reqLabel, reqIdx) => {
+        const acts = Array.isArray(targetCard?.actions) ? targetCard.actions : [];
+        if (reqLabel) {
+          const exact = acts.find((a) => a.label === reqLabel);
+          if (exact) return exact;
+          const normReq = normPromptActionLabel(reqLabel);
+          const normMatches = acts.filter((a) => normPromptActionLabel(a.label) === normReq);
+          if (normMatches.length === 1) return normMatches[0];
+          const isSkipWord = /^(?:skip|跳过)$/i.test(normReq);
+          const isContWord = /^(?:submit|continue|提交|继续|confirm|确认)$/i.test(normReq);
+          if (isSkipWord) {
+            const skipMatches = acts.filter((a) => a.testId === 'interaction-skip-button' || a.isSkip);
+            if (skipMatches.length === 1) return skipMatches[0];
+          }
+          if (isContWord) {
+            const contMatches = acts.filter((a) => a.testId === 'interaction-continue-button' || (a.kind === 'primary' && !a.isSkip));
+            if (contMatches.length === 1) return contMatches[0];
+          }
+          return null;
+        }
+        if (reqIdx >= 0 && reqIdx < acts.length) {
+          return acts[reqIdx];
+        }
+        return null;
+      };
 
       // 在修改任何选项/输入前先原子校验目标操作按钮是否存在，防止失败时留下半成品状态
       const reqActionLabel = String(payload?.actionLabel || '').trim();
       const reqActionIdx = Number.isInteger(payload?.actionIndex) ? payload.actionIndex : -1;
-      let targetBtn = null;
-      if (reqActionLabel) {
-        targetBtn = card.actions.find((a) => a.label === reqActionLabel) || null;
-      }
-      if (!targetBtn && reqActionIdx >= 0 && reqActionIdx < card.actions.length) {
-        targetBtn = card.actions[reqActionIdx];
-      }
+      const targetBtn = resolveTargetActionButton(card, reqActionLabel, reqActionIdx);
       if ((reqActionLabel || reqActionIdx >= 0) && !targetBtn?.el) {
         return { ok: false, error: '目标确认按钮已消失或不可用' };
       }
+
+      const isSkipOrReject = Boolean(targetBtn && (targetBtn.isSkip || targetBtn.kind === 'reject'));
+      const beforeProgress = String(card.progressText || readTakeoverProgressText(card.root) || '');
+      const progMatch = beforeProgress.match(/^(\d+)\/(\d+)$/);
+      const isMultiQuestionNonLast = Boolean(progMatch && Number(progMatch[2]) > 1 && Number(progMatch[1]) < Number(progMatch[2]));
 
       const desiredIndices = Array.isArray(payload?.selectedIndices)
         ? new Set(payload.selectedIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0))
         : null;
       const desiredLabels = Array.isArray(payload?.selectedLabels)
-        ? new Set(payload.selectedLabels.map((s) => String(s || '').trim()).filter(Boolean))
+        ? payload.selectedLabels.map((s) => String(s || '').trim()).filter(Boolean)
         : null;
+      const desiredNormLabels = desiredLabels ? desiredLabels.map(normPromptText).filter(Boolean) : null;
 
-      if ((desiredIndices || desiredLabels) && card.options.length > 0) {
-        for (const opt of card.options) {
-          const wantSelected = Boolean(
-            (desiredIndices && desiredIndices.has(opt.index))
-            || (desiredLabels && desiredLabels.has(opt.label))
-          );
-          const curSelected = isPromptControlSelected(opt.el);
-          if (card.multiSelect) {
-            if (wantSelected !== curSelected) {
-              opt.el.click();
+      const hasOtherText = payload?.otherText !== undefined && String(payload.otherText || '').trim() !== '';
+      let didClickSingleRadio = false;
+      let selectedCount = 0;
+
+      if (!isSkipOrReject) {
+        if (!card.multiSelect && card.isTakeoverCard && hasOtherText && card.otherInput) {
+          // 真实单选 takeover 卡填写 Other 时，onChange 会自动切换 __write_in__ 并清空已选普通选项
+          setNativePromptInputValue(card.otherInput, String(payload.otherText));
+        } else {
+          if ((desiredIndices || desiredNormLabels) && card.options.length > 0) {
+            for (const opt of card.options) {
+              const optNorm = normPromptText(opt.label);
+              const matchedByLabel = Boolean(
+                desiredLabels && desiredLabels.includes(opt.label)
+                || (desiredNormLabels && desiredNormLabels.some((dn) => optNorm === dn || optNorm.startsWith(dn)))
+              );
+              const wantSelected = Boolean(
+                (isTrajPrompt && desiredNormLabels?.length)
+                  ? matchedByLabel
+                  : ((desiredIndices && desiredIndices.has(opt.index)) || matchedByLabel)
+              );
+              if (wantSelected) selectedCount += 1;
+              const curSelected = isPromptControlSelected(opt.el);
+              if (card.multiSelect) {
+                if (wantSelected !== curSelected) {
+                  opt.el.click();
+                }
+              } else if (wantSelected && !curSelected) {
+                opt.el.click();
+                didClickSingleRadio = true;
+              }
             }
-          } else if (wantSelected && !curSelected) {
-            opt.el.click();
+          }
+
+          if (payload?.otherText !== undefined && card.otherInput) {
+            // 真实 takeover 单选卡已选择普通选项且 otherText 为空时，不得向 writein 派发空 input 事件，否则 p2c 会反清刚选中的单选项
+            const shouldSkipEmptyWriteIn = Boolean(
+              card.isTakeoverCard
+              && !card.multiSelect
+              && !hasOtherText
+              && String(card.otherInput.value || '') === ''
+            );
+            if (!shouldSkipEmptyWriteIn) {
+              setNativePromptInputValue(card.otherInput, String(payload.otherText || ''));
+            }
           }
         }
-      }
-
-      if (payload?.otherText !== undefined && card.otherInput) {
-        setNativePromptInputValue(card.otherInput, String(payload.otherText || ''));
       }
 
       if (targetBtn?.el) {
-        if (targetBtn.el.disabled || targetBtn.el.getAttribute?.('aria-disabled') === 'true') {
-          return { ok: false, error: '目标确认按钮当前仍处于禁用状态，请先完成必选项' };
+        const findLiveButton = () => {
+          if (targetBtn.el && (!card.root?.contains || card.root.contains(targetBtn.el))) {
+            return targetBtn.el;
+          }
+          const latestCard = findInteractivePromptCards().find((c) => c.root === card.root) || card;
+          const liveAct = resolveTargetActionButton(latestCard, targetBtn.label, targetBtn.index);
+          return liveAct?.el || targetBtn.el;
+        };
+
+        let liveBtn = findLiveButton();
+        const isLiveBtnDisabled = (el) => Boolean(!el || el.disabled || el.getAttribute?.('aria-disabled') === 'true');
+        let autoAdvanced = false;
+        const needGiveReactFrame = Boolean(!isSkipOrReject && !card.multiSelect && didClickSingleRadio && isMultiQuestionNonLast);
+
+        if (isLiveBtnDisabled(liveBtn) || needGiveReactFrame) {
+          if (needGiveReactFrame) {
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          const unlockWaitMs = Number(payload?._testUnlockMs) >= 0 ? Number(payload._testUnlockMs) : 600;
+          const unlockDeadline = Date.now() + unlockWaitMs;
+          while (Date.now() < unlockDeadline) {
+            if (isMultiQuestionNonLast && !isSkipOrReject) {
+              const curProg = readTakeoverProgressText(card.root);
+              if (curProg && curProg !== beforeProgress) {
+                autoAdvanced = true;
+                break;
+              }
+            }
+            liveBtn = findLiveButton();
+            if (!needGiveReactFrame && !isLiveBtnDisabled(liveBtn)) {
+              break;
+            }
+            if (needGiveReactFrame && !isLiveBtnDisabled(liveBtn)) {
+              // 非末题单选按钮可用且题号仍停留在当前题，放行立刻点击 Continue
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          if (isMultiQuestionNonLast && !isSkipOrReject) {
+            const curProgAfter = readTakeoverProgressText(card.root);
+            if (curProgAfter && curProgAfter !== beforeProgress) {
+              autoAdvanced = true;
+            }
+          }
         }
-        if (targetBtn.kind !== 'reject') {
-          const otherReq = Boolean(card.otherInput && (card.otherInput.required || card.otherInput.getAttribute?.('required') !== null));
-          if (otherReq && !String(card.otherInput.value || '').trim()) {
-            return { ok: false, error: String(card.otherInput.validationMessage || '').trim() || '请先填写必填项后再提交' };
+
+        if (!autoAdvanced) {
+          liveBtn = findLiveButton();
+          if (isLiveBtnDisabled(liveBtn)) {
+            return { ok: false, error: '目标确认按钮当前仍处于禁用状态，请先完成必选项' };
           }
-          if (card.otherInput && typeof card.otherInput.checkValidity === 'function' && !card.otherInput.checkValidity()) {
-            return { ok: false, error: String(card.otherInput.validationMessage || '').trim() || '输入内容未通过校验，请修改后重试' };
+          if (targetBtn.kind !== 'reject') {
+            const otherReq = Boolean(card.otherInput && (card.otherInput.required || card.otherInput.getAttribute?.('required') !== null));
+            if (otherReq && !String(card.otherInput.value || '').trim()) {
+              return { ok: false, error: String(card.otherInput.validationMessage || '').trim() || '请先填写必填项后再提交' };
+            }
+            if (card.otherInput && typeof card.otherInput.checkValidity === 'function' && !card.otherInput.checkValidity()) {
+              return { ok: false, error: String(card.otherInput.validationMessage || '').trim() || '输入内容未通过校验，请修改后重试' };
+            }
+            const formEl = String(card.root?.tagName || '').toUpperCase() === 'FORM'
+              ? card.root
+              : card.root?.querySelector?.('form');
+            if (formEl && typeof formEl.checkValidity === 'function' && !formEl.checkValidity()) {
+              return { ok: false, error: '表单存在未通过校验的必填项，请完善后重试' };
+            }
           }
-          const formEl = String(card.root?.tagName || '').toUpperCase() === 'FORM'
-            ? card.root
-            : card.root?.querySelector?.('form');
-          if (formEl && typeof formEl.checkValidity === 'function' && !formEl.checkValidity()) {
-            return { ok: false, error: '表单存在未通过校验的必填项，请完善后重试' };
+          liveBtn.click();
+        }
+      }
+
+      let nextPrompts;
+      if (payload?._isBackgroundSwitch === true) {
+        const afterSubmitMs = Number(payload?._testAfterSubmitMs) >= 0 ? Number(payload._testAfterSubmitMs) : 350;
+        if (afterSubmitMs > 0) {
+          const minWait = Math.min(100, afterSubmitMs);
+          await new Promise((r) => setTimeout(r, minWait));
+          const submitDeadline = Date.now() + Math.max(0, afterSubmitMs - minWait);
+          while (Date.now() < submitDeadline) {
+            const curCards = findInteractivePromptCards();
+            const stillSame = curCards.some((c) => c.promptKey === card.promptKey && c.title === card.title && String(c.progressText || '') === beforeProgress);
+            if (!stillSame) break;
+            await new Promise((r) => setTimeout(r, 40));
           }
         }
-        targetBtn.el.click();
+        nextPrompts = collectPendingPrompts();
       }
 
       return {
@@ -12798,7 +13168,8 @@
         promptId: card.id,
         promptKey: card.promptKey,
         actionLabel: targetBtn?.label || '',
-        selectedCount: desiredIndices ? desiredIndices.size : (desiredLabels ? desiredLabels.size : 0)
+        selectedCount: selectedCount || (desiredIndices ? desiredIndices.size : (desiredLabels ? desiredLabels.length : 0)),
+        ...(payload?._isBackgroundSwitch === true ? { isBackgroundSwitch: true, nextPrompts } : {})
       };
     }
 
@@ -13628,7 +13999,12 @@
     try {
       const sw = await switchToConversationInternal(reqConvId);
       if (!sw?.ok) return sw;
-      await new Promise((r) => setTimeout(r, 150));
+      if (action === 'respond-prompt' && typeof waitForVerifiedNavigationState === 'function') {
+        await waitForVerifiedNavigationState('switch', reqConvId, 1200).catch(() => {});
+        await new Promise((r) => setTimeout(r, 60));
+      } else {
+        await new Promise((r) => setTimeout(r, 150));
+      }
 
       return await executeMobileActionCore(action, { ...payload, _isBackgroundSwitch: true });
     } finally {

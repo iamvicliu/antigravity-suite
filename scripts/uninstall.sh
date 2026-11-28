@@ -10,4 +10,4 @@ else
   exit 1
 fi
 cd "$ROOT_DIR"
-node cli.js restore "$@"
+node cli.js dispose "$@"

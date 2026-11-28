@@ -6237,6 +6237,163 @@ function extractQueuedMessagesFromTrajectorySteps(steps, extraContainer = null) 
   return queued;
 }
 
+function normalizeTrajectoryAskQuestionsList(rawQuestions) {
+  if (!Array.isArray(rawQuestions)) return [];
+  const out = [];
+  for (const item of rawQuestions) {
+    if (!item || typeof item !== 'object') continue;
+    const question = String(item.question ?? item.Question ?? '').trim();
+    if (!question) continue;
+    const isMultiSelect = Boolean(item.isMultiSelect ?? item.is_multi_select ?? item.IsMultiSelect);
+    const rawOpts = Array.isArray(item.options) ? item.options : (Array.isArray(item.Options) ? item.Options : []);
+    const options = [];
+    for (let idx = 0; idx < rawOpts.length; idx++) {
+      const rawOpt = rawOpts[idx];
+      if (typeof rawOpt === 'string') {
+        const txt = rawOpt.trim();
+        if (!txt) continue;
+        options.push({ id: String(options.length + 1), text: txt });
+      } else if (rawOpt && typeof rawOpt === 'object') {
+        const oid = String(rawOpt.id ?? rawOpt.Id ?? (options.length + 1)).trim();
+        const txt = String(rawOpt.text ?? rawOpt.Text ?? oid).trim();
+        if (!txt) continue;
+        options.push({ id: oid || String(options.length + 1), text: txt });
+      }
+    }
+    const selectedIds = Array.isArray(item.selectedOptionIds)
+      ? item.selectedOptionIds
+      : (Array.isArray(item.selected_option_ids) ? item.selected_option_ids : []);
+    const writeInResponse = String(item.writeInResponse ?? item.write_in_response ?? '').trim();
+    const skipped = Boolean(item.skipped ?? item.Skipped);
+    out.push({ question, isMultiSelect, options, selectedIds, writeInResponse, skipped });
+  }
+  return out;
+}
+
+function extractQuestionsFromTrajectoryStep(step) {
+  if (!step || typeof step !== 'object') return [];
+  const direct = normalizeTrajectoryAskQuestionsList(step.askQuestion?.questions);
+  if (direct.length) return direct;
+
+  const req = step.requestedInteraction;
+  if (req && typeof req === 'object') {
+    const reqDirect = normalizeTrajectoryAskQuestionsList(req.askQuestion?.questions || req.ask_question?.questions);
+    if (reqDirect.length) return reqDirect;
+    if (req.interaction?.case === 'askQuestion') {
+      const oneof = normalizeTrajectoryAskQuestionsList(req.interaction.value?.questions);
+      if (oneof.length) return oneof;
+    }
+  }
+
+  const tryParseQuestionsArg = (rawArgs) => {
+    if (!rawArgs) return [];
+    let obj = rawArgs;
+    if (typeof obj === 'string') {
+      try { obj = JSON.parse(obj); } catch { return []; }
+    }
+    if (!obj || typeof obj !== 'object') return [];
+    const cand = obj.questions ?? obj.Questions ?? obj.Arguments ?? obj.ArgumentsJson;
+    if (typeof cand === 'string') {
+      try {
+        const parsed = JSON.parse(cand);
+        return normalizeTrajectoryAskQuestionsList(Array.isArray(parsed) ? parsed : parsed?.questions);
+      } catch {
+        return [];
+      }
+    }
+    return normalizeTrajectoryAskQuestionsList(Array.isArray(cand) ? cand : cand?.questions);
+  };
+
+  if (step.generic?.args) {
+    const gq = tryParseQuestionsArg(step.generic.args);
+    if (gq.length) return gq;
+  }
+
+  const tCall = step.metadata?.toolCall;
+  const tName = String(tCall?.name || tCall?.toolName || '').trim();
+  if (/^(?:default_api:)?ask_question$/i.test(tName)) {
+    const tcQ = tryParseQuestionsArg(tCall.arguments || tCall.argumentsJson);
+    if (tcQ.length) return tcQ;
+  }
+  return [];
+}
+
+function extractPendingPromptsFromTrajectorySteps(steps) {
+  if (!Array.isArray(steps) || !steps.length) return [];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const st = steps[i];
+    if (!st || typeof st !== 'object') continue;
+    const stType = String(st.type || '').toUpperCase();
+    const stStatus = String(st.status || '').toUpperCase();
+    if ((st.userInput || stType.includes('USER_INPUT')) && !isQueuedTrajectoryUserStep(st) && !stStatus.includes('WAITING')) {
+      break;
+    }
+    if (!stStatus.includes('WAITING')) continue;
+
+    const completed = Array.isArray(st.completedInteractions) ? st.completedInteractions : [];
+    const alreadyAnswered = completed.some((ci) => {
+      const resp = ci?.response?.interaction || ci?.response;
+      return Boolean(resp?.case === 'askQuestion' || resp?.askQuestion || resp?.ask_question);
+    });
+    if (alreadyAnswered) continue;
+
+    const questions = extractQuestionsFromTrajectoryStep(st);
+    if (!questions.length) continue;
+
+    let qIdx = questions.findIndex((q) => !q.skipped && q.selectedIds.length === 0 && !q.writeInResponse);
+    if (qIdx < 0) qIdx = 0;
+    const q = questions[qIdx];
+    const optLabels = q.options.map((o) => o.text);
+    const stepIndex = Number.isInteger(st.metadata?.sourceTrajectoryStepInfo?.stepIndex)
+      ? st.metadata.sourceTrajectoryStepInfo.stepIndex
+      : i;
+    const totalQ = questions.length;
+    const progressText = totalQ > 1 ? `${qIdx + 1}/${totalQ}` : '';
+    const isLast = qIdx === totalQ - 1;
+    const primaryLabel = isLast ? 'Submit' : 'Continue';
+    const promptKey = `traj|ask|${stepIndex}|${qIdx}|${q.question}|${optLabels.join('\u001f')}`;
+
+    return [{
+      index: 0,
+      id: promptKey,
+      promptKey,
+      source: 'trajectory',
+      kind: 'choice',
+      isPermission: false,
+      progressText,
+      questionIndex: qIdx,
+      questionCount: totalQ,
+      title: q.question.slice(0, 160),
+      description: '',
+      highRisk: false,
+      riskText: '',
+      multiSelect: Boolean(q.isMultiSelect),
+      options: q.options.map((opt, idx) => ({
+        index: idx,
+        optionId: opt.id,
+        label: opt.text.slice(0, 160),
+        selected: false,
+        kind: q.isMultiSelect ? 'checkbox' : 'radio'
+      })),
+      hasOtherInput: true,
+      otherPlaceholder: '其他（输入自定义回答）',
+      otherValue: '',
+      actions: [
+        { index: 0, label: 'Skip', kind: 'reject', disabled: false, isSkip: true, isPersistentAllow: false },
+        { index: 1, label: primaryLabel, kind: 'primary', disabled: true, isSkip: false, isPersistentAllow: false }
+      ],
+      promptMatch: {
+        title: q.question.slice(0, 160),
+        optionLabels: optLabels.map((s) => s.slice(0, 160)),
+        multiSelect: Boolean(q.isMultiSelect),
+        questionIndex: qIdx,
+        questionCount: totalQ
+      }
+    }];
+  }
+  return [];
+}
+
 function decodeProtoVarint(buf, offset) {
   let val = 0;
   let mult = 1;
@@ -8108,6 +8265,7 @@ function createConversationHistoryManager() {
   const pendingMsgCache = new Map();
   const pendingRawUiCache = new Map();
   const lastUserConfigMap = new Map();
+  const promptOverrideCache = new Map();
   const inflightMap = new Map();
   const pendingInflightMap = new Map();
   const fetchGenMap = new Map();
@@ -8378,12 +8536,13 @@ function createConversationHistoryManager() {
         return {
           messages: extractMessagesFromTrajectorySteps(allSteps, { lazyHtml: true }),
           queuedMessages: extractQueuedMessagesFromTrajectorySteps(allSteps, res?.trajectory || res),
+          pendingPrompts: extractPendingPromptsFromTrajectorySteps(allSteps),
           fetchedSig: reqSig,
           gen,
           startedAt
         };
       } catch {
-        return { messages: null, queuedMessages: null, fetchedSig: reqSig, gen, startedAt };
+        return { messages: null, queuedMessages: null, pendingPrompts: null, fetchedSig: reqSig, gen, startedAt };
       } finally {
         if (inflightMap.get(inflightKey) === entry) {
           inflightMap.delete(inflightKey);
@@ -8399,7 +8558,7 @@ function createConversationHistoryManager() {
     const sid = String(sessionId || '').trim();
     const domTail = Array.isArray(domMessages) ? domMessages : [];
     if (!sid) {
-      return { merged: domTail.map((m, idx) => ({ ...m, msgIndex: idx })), trajMsgs: null, queuedMessages: null };
+      return { merged: domTail.map((m, idx) => ({ ...m, msgIndex: idx })), trajMsgs: null, queuedMessages: null, pendingPrompts: null };
     }
     const existing = cache.get(sid);
     const nowMs = Date.now();
@@ -8433,9 +8592,11 @@ function createConversationHistoryManager() {
       // For unknown-signature warm entries (knownOldSig === ''), record observedSig without promoting it to trajSig.
       const nextObservedSig = knownOldSig ? '' : (observedOldSig || trajSig || '');
       const cachedQueued = Array.isArray(existing.queuedMessages) ? existing.queuedMessages : null;
+      const cachedPrompts = Array.isArray(existing.pendingPrompts) ? existing.pendingPrompts : null;
       touchCache(sid, {
         trajMsgs,
         queuedMessages: cachedQueued,
+        pendingPrompts: cachedPrompts,
         trajSig: knownOldSig,
         observedSig: nextObservedSig,
         domTail: domTail.length ? domTail : (existing?.domTail || []),
@@ -8444,7 +8605,7 @@ function createConversationHistoryManager() {
         at: existing.at || 0,
         gen: existing.gen || 0
       });
-      return { merged, trajMsgs, queuedMessages: cachedQueued };
+      return { merged, trajMsgs, queuedMessages: cachedQueued, pendingPrompts: cachedPrompts };
     }
 
     const commitFetchResult = (fetchRes) => {
@@ -8457,6 +8618,7 @@ function createConversationHistoryManager() {
       );
       const fetchedMsgs = Array.isArray(fetchRes?.messages) ? fetchRes.messages : null;
       const fetchedQueued = Array.isArray(fetchRes?.queuedMessages) ? fetchRes.queuedMessages : null;
+      const fetchedPrompts = Array.isArray(fetchRes?.pendingPrompts) ? fetchRes.pendingPrompts : null;
       const trajFetchedFresh = Boolean(fetchedMsgs && fetchRes.fetchedSig === trajSig);
 
       if (isSuperseded) {
@@ -8468,11 +8630,14 @@ function createConversationHistoryManager() {
         const activeQueued = Array.isArray(latestExisting?.queuedMessages)
           ? latestExisting.queuedMessages
           : (wasInvalidated ? [] : (Array.isArray(fetchedQueued) ? fetchedQueued : (Array.isArray(existing?.queuedMessages) ? existing.queuedMessages : null)));
+        const activePrompts = Array.isArray(latestExisting?.pendingPrompts)
+          ? latestExisting.pendingPrompts
+          : (wasInvalidated ? [] : (Array.isArray(fetchedPrompts) ? fetchedPrompts : (Array.isArray(existing?.pendingPrompts) ? existing.pendingPrompts : null)));
         const merged = mergeTrajectoryAndDomMessages(activeTrajMsgs, domTail, {
           busy: Boolean(options.busy),
           isolated: Boolean(options.isolated)
         });
-        return { merged, trajMsgs: activeTrajMsgs, queuedMessages: activeQueued };
+        return { merged, trajMsgs: activeTrajMsgs, queuedMessages: activeQueued, pendingPrompts: activePrompts };
       }
 
       const baseRec = latestExisting || existing;
@@ -8491,6 +8656,9 @@ function createConversationHistoryManager() {
       const nextQueued = trajFetchedFresh
         ? (Array.isArray(fetchedQueued) ? fetchedQueued : [])
         : (Array.isArray(baseRec?.queuedMessages) ? baseRec.queuedMessages : (isPendingInvalidation ? [] : null));
+      const nextPrompts = trajFetchedFresh
+        ? (Array.isArray(fetchedPrompts) ? fetchedPrompts : [])
+        : (Array.isArray(baseRec?.pendingPrompts) ? baseRec.pendingPrompts : (isPendingInvalidation ? [] : null));
 
       const merged = mergeTrajectoryAndDomMessages(trajMsgs, domTail, {
         busy: Boolean(options.busy),
@@ -8507,6 +8675,7 @@ function createConversationHistoryManager() {
       touchCache(sid, {
         trajMsgs: persistedTrajMsgs,
         queuedMessages: nextQueued,
+        pendingPrompts: nextPrompts,
         trajSig: nextTrajSig,
         observedSig: nextObservedSig,
         domTail: domTail.length ? domTail : (baseRec?.domTail || []),
@@ -8515,7 +8684,7 @@ function createConversationHistoryManager() {
         at: nextAt,
         gen: nextGen
       });
-      return { merged, trajMsgs: persistedTrajMsgs, queuedMessages: nextQueued };
+      return { merged, trajMsgs: persistedTrajMsgs, queuedMessages: nextQueued, pendingPrompts: nextPrompts };
     };
 
     const preExistingInflight = !options.bypassCache ? findInflightBySession(sid) : null;
@@ -8539,6 +8708,9 @@ function createConversationHistoryManager() {
         softWaitMs = 450;
       } else if (domTail.length > 0) {
         softWaitMs = inflightAgeMs >= 250 ? 120 : 500;
+      }
+      if (options.isolated && options.waiting && !Array.isArray(existing?.pendingPrompts) && softWaitMs > 0 && softWaitMs < 1500) {
+        softWaitMs = 1500;
       }
     }
 
@@ -8565,11 +8737,12 @@ function createConversationHistoryManager() {
     const latestFallbackRec = cache.get(sid) || existing;
     const fallbackTrajMsgs = Array.isArray(latestFallbackRec?.trajMsgs) ? latestFallbackRec.trajMsgs : null;
     const fallbackQueued = Array.isArray(latestFallbackRec?.queuedMessages) ? latestFallbackRec.queuedMessages : null;
+    const fallbackPrompts = Array.isArray(latestFallbackRec?.pendingPrompts) ? latestFallbackRec.pendingPrompts : null;
     const merged = mergeTrajectoryAndDomMessages(fallbackTrajMsgs, domTail, {
       busy: Boolean(options.busy),
       isolated: Boolean(options.isolated)
     });
-    return { merged, trajMsgs: fallbackTrajMsgs, queuedMessages: fallbackQueued };
+    return { merged, trajMsgs: fallbackTrajMsgs, queuedMessages: fallbackQueued, pendingPrompts: fallbackPrompts };
   }
 
   async function warmSession(sessionId, options = {}) {
@@ -8603,15 +8776,55 @@ function createConversationHistoryManager() {
     }
   }
 
+  function normalizePromptOverrideItems(rawPrompts, sid) {
+    const list = Array.isArray(rawPrompts) ? rawPrompts : [];
+    return list.map((p, idx) => {
+      if (!p || typeof p !== 'object') return null;
+      const optLabels = Array.isArray(p.options) ? p.options.map((o) => String(o?.label || '').trim()).filter(Boolean) : [];
+      const key = p.promptKey && String(p.promptKey).startsWith('traj|')
+        ? String(p.promptKey)
+        : `traj|ovr|${sid}|${idx}|${String(p.title || '')}|${optLabels.join('\u001f')}`;
+      return {
+        ...p,
+        index: idx,
+        id: key,
+        promptKey: key,
+        source: 'trajectory',
+        promptMatch: p.promptMatch || {
+          title: String(p.title || ''),
+          optionLabels: optLabels,
+          multiSelect: Boolean(p.multiSelect)
+        }
+      };
+    }).filter(Boolean);
+  }
+
+  function setPromptOverride(sessionId, prompts, trajSig = '') {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return;
+    const normalized = normalizePromptOverrideItems(prompts, sid);
+    promptOverrideCache.set(sid, {
+      prompts: normalized,
+      trajSig: String(trajSig || '').trim(),
+      at: Date.now(),
+      isSubmittedSuppression: normalized.length === 0
+    });
+  }
+
   async function enrichMessages(snap, options = {}) {
     if (!snap || typeof snap !== 'object' || snap.ok === false) return snap;
     const { _activeTrajSig, ...cleanSnap } = snap;
     const sid = String(cleanSnap.sessionId || '').trim();
-    const [{ merged: fullMsgs, trajMsgs, queuedMessages }, pendingAgentQueued] = await Promise.all([
+    const convMatch = sid && Array.isArray(cleanSnap.conversations)
+      ? cleanSnap.conversations.find((c) => c && c.id === sid)
+      : null;
+    const isWaitingSession = Boolean(cleanSnap.status === 'waiting' || convMatch?.status === 'waiting');
+    const [{ merged: fullMsgs, trajMsgs, queuedMessages, pendingPrompts: trajPendingPrompts }, pendingAgentQueued] = await Promise.all([
       resolveFullMessages(sid, cleanSnap.messages, {
         ...options,
         trajSig: _activeTrajSig || '',
         busy: Boolean(cleanSnap.busy),
+        waiting: isWaitingSession,
         isolated: Boolean(cleanSnap.isolated)
       }),
       (!cleanSnap.isNewConversation && !cleanSnap.isolatedError)
@@ -8639,6 +8852,25 @@ function createConversationHistoryManager() {
     } else {
       effQueued = Array.isArray(cleanSnap.queuedMessages) ? cleanSnap.queuedMessages : [];
     }
+
+    let effPendingPrompts = Array.isArray(cleanSnap.pendingPrompts) ? cleanSnap.pendingPrompts : [];
+    if (cleanSnap.isolated === true && effPendingPrompts.length === 0 && sid) {
+      const ov = promptOverrideCache.get(sid);
+      if (ov) {
+        const ageMs = Date.now() - Number(ov.at || 0);
+        const expired = ov.isSubmittedSuppression ? ageMs > 3500 : ageMs > 300000;
+        const sigChanged = Boolean(ov.trajSig && _activeTrajSig && ov.trajSig !== _activeTrajSig);
+        if (!isWaitingSession || expired || sigChanged) {
+          promptOverrideCache.delete(sid);
+        } else {
+          effPendingPrompts = ov.prompts;
+        }
+      }
+      if (!promptOverrideCache.has(sid) && isWaitingSession && Array.isArray(trajPendingPrompts) && trajPendingPrompts.length > 0) {
+        effPendingPrompts = trajPendingPrompts;
+      }
+    }
+
     return {
       ...cleanSnap,
       totalMessages: fullMsgs.length,
@@ -8646,7 +8878,8 @@ function createConversationHistoryManager() {
       hasEarlierMessages: startIdx > 0,
       historySource: trajMsgs ? 'trajectory' : (cleanSnap.isolatedError ? 'isolated_error' : 'dom'),
       messages: sliced,
-      queuedMessages: effQueued
+      queuedMessages: effQueued,
+      pendingPrompts: effPendingPrompts
     };
   }
 
@@ -8722,6 +8955,7 @@ function createConversationHistoryManager() {
     getMessagesPage,
     warmSession,
     invalidateSession,
+    setPromptOverride,
     getCachedUserConfig,
     fetchPendingAgentMessages,
     resolvePendingMessageForEdit
@@ -8824,7 +9058,8 @@ async function performActionInTarget(payload, options = {}) {
       }
       return await fn(${serialized});
     })()`;
-    const actionTimeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 6000;
+    const defaultActionTimeoutMs = act === 'respond-prompt' ? 10000 : 6000;
+    const actionTimeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : defaultActionTimeoutMs;
     const { value: actionResult, target } = await evalInPickedTarget(payload?.targetId, expr, actionTimeoutMs, {
       idempotent: false,
       pickTarget: options.pickTarget,
@@ -8841,15 +9076,22 @@ async function performActionInTarget(payload, options = {}) {
         : (act === 'send' && actionResult?.createdConversationId
           ? String(actionResult.createdConversationId)
           : (payload?.conversationId ? String(payload.conversationId) : '')));
-    if (act === 'send' && snapConvId && snapConvId !== '__new__') {
+    const isPromptOrApprovalAct = act === 'respond-prompt' || act === 'click-approval';
+    if ((act === 'send' || (isPromptOrApprovalAct && actionResult?.ok)) && snapConvId && snapConvId !== '__new__') {
       defaultHistoryManager.invalidateSession?.(snapConvId);
+    }
+    if (act === 'respond-prompt' && actionResult?.ok && actionResult?.isBackgroundSwitch && snapConvId && snapConvId !== '__new__') {
+      const curMeta = defaultCatalogStore.getCachedTrajectoryMeta?.(snapConvId);
+      const curSig = String(curMeta?.trajSig || '').trim();
+      const nextList = Array.isArray(actionResult.nextPrompts) ? actionResult.nextPrompts : [];
+      defaultHistoryManager.setPromptOverride?.(snapConvId, nextList, curSig);
     }
     const snapshot = await fetchSnapshotFromTarget(target.id, {
       convLimit: 100,
       conversationId: snapConvId,
       clientId: payload?.clientId ? String(payload.clientId) : '',
-      bypassCache: act === 'send',
-      bypassCatalogCache: act === 'switch-conversation' || act === 'new-conversation'
+      bypassCache: act === 'send' || isPromptOrApprovalAct,
+      bypassCatalogCache: act === 'switch-conversation' || act === 'new-conversation' || isPromptOrApprovalAct
     }).catch(() => null);
     return {
       ok: Boolean(actionResult?.ok),
@@ -9732,8 +9974,10 @@ function buildMobileAppHtml() {
     .ap-btn{
       flex:1 1 110px;min-height:42px;border-radius:8px;border:none;font-size:14px;font-weight:700;cursor:pointer;white-space:nowrap;
     }
+    .ap-btn:disabled{opacity:.48;cursor:not-allowed}
     .ap-btn.approve{background:var(--ap-approve-bg);color:var(--ap-approve-fg);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 1px 2px rgba(0,0,0,.16)}
     .ap-btn.reject{background:var(--ap-reject-bg);color:var(--ap-reject-fg);border:1px solid var(--border)}
+    .ap-btn.skip{flex:0 0 auto;padding:0 14px;background:var(--surface-soft);color:var(--muted);border:1px solid var(--border)}
     .ap-btn.secondary{background:var(--surface-soft);color:var(--fg-strong);border:1px solid var(--border-strong)}
     .prompt-card{
       padding:10px;border-radius:16px;background:var(--card);border:1px solid var(--accent-border);
@@ -9743,10 +9987,12 @@ function buildMobileAppHtml() {
     .ap-btn.is-persistent-risk{border:1px solid var(--risk-border);background:var(--risk-bg);color:var(--risk-fg)}
     .prompt-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
     .prompt-title{font-size:13.5px;font-weight:700;color:var(--fg-strong);line-height:1.35;min-width:0;text-wrap:balance}
+    .prompt-badges{display:inline-flex;align-items:center;gap:5px;flex-shrink:0}
     .prompt-badge{
       flex-shrink:0;font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px;white-space:nowrap;
       background:var(--accent-bg);border:1px solid var(--accent-border);color:var(--accent-strong-fg);
     }
+    .prompt-progress-badge{font-variant-numeric:tabular-nums}
     .prompt-desc{font-size:12px;color:var(--muted);line-height:1.45;white-space:pre-wrap;word-break:break-word;max-height:72px;overflow-y:auto;text-wrap:pretty}
     .prompt-opts{display:flex;flex-direction:column;gap:5px}
     .prompt-opt{
@@ -9755,6 +10001,7 @@ function buildMobileAppHtml() {
       display:flex;align-items:center;gap:8px;font-size:13px;line-height:1.35;cursor:pointer;
       transition:border-color .14s ease,background-color .14s ease;
     }
+    .prompt-opt:disabled{opacity:.55;cursor:not-allowed}
     .prompt-opt.selected{
       border-color:var(--accent);background:var(--accent-bg);color:var(--accent-strong-fg);font-weight:600;
     }
@@ -13168,7 +13415,7 @@ function buildMobileAppHtml() {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(bodyPayload)
-      }, 8000, navCtrl);
+      }, act === 'respond-prompt' ? 12000 : 8000, navCtrl);
       try {
         let res;
         try {
@@ -14364,7 +14611,8 @@ function buildMobileAppHtml() {
           + (activePrompt.options || []).map((o) => o.label).join(',') + '|'
           + (activePrompt.actions || []).map((a) => a.label + (a.isPersistentAllow ? ':pa' : '')).join(',')
           + '|' + (isPromptRisk ? ('risk:' + String(activePrompt.riskText || '')) : '')
-          + '|' + highRiskApprovals.map((a) => String(a.index) + ':' + String(a.label || '')).join(',');
+          + '|' + highRiskApprovals.map((a) => String(a.index) + ':' + String(a.label || '')).join(',')
+          + '|' + String(activePrompt.progressText || '');
         if (!promptDraftState.has(promptSig)) {
           const initSelected = new Set(
             (activePrompt.options || []).filter((o) => o.selected).map((o) => Number(o.index))
@@ -14383,6 +14631,9 @@ function buildMobileAppHtml() {
           const modeLabel = activePrompt.options?.length
             ? (activePrompt.multiSelect ? '多选确认' : '单选确认')
             : '系统确认';
+          const progressBadgeHtml = activePrompt.progressText
+            ? '<span class="prompt-badge prompt-progress-badge">' + esc(activePrompt.progressText) + '</span>'
+            : '';
           const optsHtml = (activePrompt.options || []).length
             ? ('<div class="prompt-opts">' + activePrompt.options.map((opt) => {
                 const isSel = draft.selected.has(Number(opt.index));
@@ -14400,8 +14651,8 @@ function buildMobileAppHtml() {
           const actsHtml = actionsList.length
             ? ('<div class="approval-btns">' + actionsList.map((act) => {
                 const isPersistRisk = Boolean(act.isPersistentAllow && isPromptRisk);
-                const cls = (act.kind === 'reject' ? 'reject' : (act.kind === 'primary' ? 'approve' : 'secondary')) + (isPersistRisk ? ' is-persistent-risk' : '');
-                return '<button class="ap-btn ' + cls + ' prompt-act-btn" data-act-idx="' + act.index + '" data-act-label="' + esc(act.label) + '"'
+                const cls = (act.isSkip ? 'skip' : (act.kind === 'reject' ? 'reject' : (act.kind === 'primary' ? 'approve' : 'secondary'))) + (isPersistRisk ? ' is-persistent-risk' : '');
+                return '<button class="ap-btn ' + cls + ' prompt-act-btn" data-act-idx="' + act.index + '" data-act-label="' + esc(act.label) + '" data-orig-label="' + esc(act.label) + '" data-act-kind="' + esc(act.kind || '') + '" data-act-skip="' + (act.isSkip ? '1' : '') + '" data-init-disabled="' + (act.disabled ? '1' : '') + '"'
                   + (isPersistRisk ? ' data-persistent-risk="1"' : '') + ' type="button">'
                   + esc(act.label) + '</button>';
               }).join('') + '</div>')
@@ -14420,13 +14671,41 @@ function buildMobileAppHtml() {
             : '';
           dock.innerHTML = (isPromptRisk ? '<div class="prompt-card is-risk">' : '<div class="prompt-card">')
             + '<div class="prompt-head"><span class="prompt-title">' + esc(activePrompt.title || '需要你的确认') + '</span>'
-            + '<span class="prompt-badge">' + esc(modeLabel) + '</span></div>'
+            + '<span class="prompt-badges">' + progressBadgeHtml + '<span class="prompt-badge">' + esc(modeLabel) + '</span></span></div>'
             + riskTagHtml
             + (activePrompt.description ? '<div class="prompt-desc">' + esc(activePrompt.description) + '</div>' : '')
             + optsHtml + otherHtml + actsHtml + '</div>' + coexistRiskHtml;
 
+          const otherInp = dock.querySelector('.prompt-other-input');
+          const syncPromptOptDom = () => {
+            dock.querySelectorAll('.prompt-opt').forEach((b) => {
+              const bIdx = Number(b.dataset.optIdx);
+              const sel = draft.selected.has(bIdx);
+              b.classList.toggle('selected', sel);
+              const mk = b.querySelector('.prompt-opt-mark');
+              if (mk) mk.textContent = activePrompt.multiSelect ? (sel ? '☑' : '☐') : (sel ? '●' : '○');
+            });
+          };
+          const getSelectedLabels = () => (activePrompt.options || [])
+            .filter((o) => draft.selected.has(Number(o.index)))
+            .map((o) => o.label);
+          const hasSkipAct = actionsList.some((a) => a && a.isSkip);
+          const syncPromptSubmitState = () => {
+            if (promptSubmittingSig === promptSig) return;
+            const hasAnswer = draft.selected.size > 0 || Boolean(String(draft.otherText || '').trim());
+            const hasOpts = Boolean((activePrompt.options || []).length);
+            dock.querySelectorAll('.prompt-act-btn').forEach((btn) => {
+              if (btn.dataset.actKind === 'primary' && btn.dataset.actSkip !== '1' && btn.dataset.confirmArmed !== '1') {
+                const needAnswer = hasOpts && (btn.dataset.initDisabled === '1' || activePrompt.source === 'trajectory' || hasSkipAct);
+                if (needAnswer) btn.disabled = !hasAnswer;
+              }
+            });
+          };
+          syncPromptSubmitState();
+
           dock.querySelectorAll('.prompt-opt').forEach((optBtn) => {
             optBtn.onclick = async () => {
+              if (promptSubmittingSig === promptSig) return;
               const idx = Number(optBtn.dataset.optIdx);
               if (!Number.isInteger(idx)) return;
               if (activePrompt.multiSelect) {
@@ -14435,14 +14714,13 @@ function buildMobileAppHtml() {
               } else {
                 draft.selected.clear();
                 draft.selected.add(idx);
+                if (draft.otherText) {
+                  draft.otherText = '';
+                  if (otherInp) otherInp.value = '';
+                }
               }
-              dock.querySelectorAll('.prompt-opt').forEach((b) => {
-                const bIdx = Number(b.dataset.optIdx);
-                const sel = draft.selected.has(bIdx);
-                b.classList.toggle('selected', sel);
-                const mk = b.querySelector('.prompt-opt-mark');
-                if (mk) mk.textContent = activePrompt.multiSelect ? (sel ? '☑' : '☐') : (sel ? '●' : '○');
-              });
+              syncPromptOptDom();
+              syncPromptSubmitState();
               if (!actionsList.length && !activePrompt.multiSelect) {
                 optBtn.disabled = true;
                 try {
@@ -14450,7 +14728,10 @@ function buildMobileAppHtml() {
                     action: 'respond-prompt',
                     promptKey: activePromptKey,
                     promptIndex: Number(activePrompt.index) || 0,
-                    selectedIndices: Array.from(draft.selected)
+                    selectedIndices: Array.from(draft.selected),
+                    selectedLabels: getSelectedLabels(),
+                    promptSource: activePrompt.source || 'dom',
+                    ...(activePrompt.promptMatch ? { promptMatch: activePrompt.promptMatch } : {})
                   });
                   if (res?.ok) showToast('已选择确认项');
                   else showToast(res?.error || res?.actionResult?.error || '选择未生效，请重试或检查电脑端窗口');
@@ -14463,9 +14744,15 @@ function buildMobileAppHtml() {
             };
           });
 
-          const otherInp = dock.querySelector('.prompt-other-input');
           if (otherInp) {
-            otherInp.oninput = () => { draft.otherText = String(otherInp.value || ''); };
+            otherInp.oninput = () => {
+              draft.otherText = String(otherInp.value || '');
+              if (!activePrompt.multiSelect && draft.otherText.trim() && draft.selected.size > 0) {
+                draft.selected.clear();
+                syncPromptOptDom();
+              }
+              syncPromptSubmitState();
+            };
           }
 
           dock.querySelectorAll('.prompt-act-btn').forEach((actBtn) => {
@@ -14473,21 +14760,27 @@ function buildMobileAppHtml() {
               if (promptSubmittingSig === promptSig) return;
               if (actBtn.dataset.persistentRisk === '1' && actBtn.dataset.confirmArmed !== '1') {
                 actBtn.dataset.confirmArmed = '1';
-                actBtn.textContent = '⚠️ 再次点击确认: ' + (actBtn.dataset.actLabel || '');
+                actBtn.textContent = '⚠️ 再次点击确认: ' + (actBtn.dataset.origLabel || actBtn.dataset.actLabel || '');
                 showToast('高危持久放行：请再次点击确认');
                 return;
               }
               promptSubmittingSig = promptSig;
               dock.querySelectorAll('.prompt-act-btn').forEach((b) => { b.disabled = true; });
+              dock.querySelectorAll('.prompt-opt').forEach((b) => { b.disabled = true; });
+              if (otherInp) otherInp.disabled = true;
+              actBtn.textContent = '提交中…';
               try {
                 const res = await apiAction({
                   action: 'respond-prompt',
                   promptKey: activePromptKey,
                   promptIndex: Number(activePrompt.index) || 0,
                   selectedIndices: Array.from(draft.selected),
+                  selectedLabels: getSelectedLabels(),
                   otherText: activePrompt.hasOtherInput ? draft.otherText : undefined,
                   actionIndex: Number(actBtn.dataset.actIdx),
-                  actionLabel: actBtn.dataset.actLabel
+                  actionLabel: actBtn.dataset.actLabel,
+                  promptSource: activePrompt.source || 'dom',
+                  ...(activePrompt.promptMatch ? { promptMatch: activePrompt.promptMatch } : {})
                 });
                 if (res?.ok) {
                   showToast('已提交: ' + actBtn.dataset.actLabel);
@@ -14503,6 +14796,16 @@ function buildMobileAppHtml() {
                 }
                 if (dock.dataset.promptSig === promptSig) {
                   dock.querySelectorAll('.prompt-act-btn').forEach((b) => { b.disabled = false; });
+                }
+                if (dock.dataset.promptSig === promptSig) {
+                  dock.querySelectorAll('.prompt-act-btn').forEach((b) => {
+                    if (b.dataset.confirmArmed !== '1') {
+                      b.textContent = b.dataset.origLabel || b.dataset.actLabel || '';
+                    }
+                  });
+                  dock.querySelectorAll('.prompt-opt').forEach((b) => { b.disabled = false; });
+                  if (otherInp) otherInp.disabled = false;
+                  syncPromptSubmitState();
                 }
               }
             };
@@ -26000,6 +26303,7 @@ module.exports = {
   renderSafeMarkdownToHtml,
   extractMessagesFromTrajectorySteps,
   extractQueuedMessagesFromTrajectorySteps,
+  extractPendingPromptsFromTrajectorySteps,
   extractPendingAgentMessagesFromUpdate,
   extractTrajectoryUserAttachments,
   extractRawMediaEntriesFromUserInput,
