@@ -14,6 +14,34 @@ const RENDERER_SRC = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8
 const ENHANCER_SRC = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
 const CAPSULE_SRC = fs.readFileSync(path.join(ROOT, 'pulse-capsule-overlay.js'), 'utf8');
 
+async function gracefulCloseHeadlessChrome(chromeProc, cdpWs) {
+  if (cdpWs && cdpWs.readyState === 1) {
+    try {
+      cdpWs.send(JSON.stringify({ id: 999999, method: 'Browser.close', params: {} }));
+    } catch {}
+  }
+  if (chromeProc && chromeProc.exitCode === null && chromeProc.signalCode === null) {
+    let exited = false;
+    const exitWait = new Promise((resolve) => {
+      chromeProc.once('exit', () => {
+        exited = true;
+        resolve();
+      });
+    });
+    const waitAtMost = (ms) => Promise.race([exitWait, new Promise((resolve) => setTimeout(resolve, ms))]);
+    await waitAtMost(500);
+    if (!exited && chromeProc.exitCode === null && chromeProc.signalCode === null) {
+      try { chromeProc.kill('SIGTERM'); } catch {}
+      await waitAtMost(1800);
+    }
+    if (!exited && chromeProc.exitCode === null && chromeProc.signalCode === null) {
+      try { chromeProc.kill('SIGKILL'); } catch {}
+      await waitAtMost(500);
+    }
+  }
+  try { cdpWs?.close(); } catch {}
+}
+
 const VOID_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
   'link', 'meta', 'param', 'source', 'track', 'wbr'
@@ -9571,9 +9599,7 @@ test('PR #5 / 远程需求 29: 融合回归——隔离会话后跨项目新建�
           '真实 Chrome 原生鼠标左键单击 #btn-send 只能触发 1 次 /api/action'
         );
       } finally {
-        try { cdpWs?.close(); } catch {}
-        try { chromeProc?.kill('SIGKILL'); } catch {}
-        await sleep(150);
+        await gracefulCloseHeadlessChrome(chromeProc, cdpWs);
         chromeServer.closeAllConnections?.();
         await new Promise((resolve) => chromeServer.close(resolve));
         fs.rmSync(chromeUserDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
@@ -35503,12 +35529,7 @@ test('需求 #30: 远程工作台常驻右侧预览边栏、多目录切换、�
         assert.match(probeResult.probe.cookie, /^BLOCKED:/, 'opaque null origin 访问 document.cookie 必须被拦截');
         assert.equal(JSON.stringify(probeResult).includes(realSecretToken), false, '沙盒内外任何可读属性严禁出现配对口令');
       } finally {
-        try { cdpWs?.close(); } catch {}
-        if (chromeProc) {
-          const exitWait = new Promise((r) => chromeProc.once('exit', r));
-          try { chromeProc.kill('SIGKILL'); } catch {}
-          await Promise.race([exitWait, new Promise((r) => setTimeout(r, 500))]);
-        }
+        await gracefulCloseHeadlessChrome(chromeProc, cdpWs);
         await new Promise((resolve) => server.close(resolve));
         try {
           fs.rmSync(chromeUserDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 80 });
@@ -37929,4 +37950,481 @@ test('Antigravity 2.36 真实 interaction-takeover-card 与后台会话选择卡
   } finally {
     try { enhancer?.dispose?.(); } catch {}
   }
+});
+
+test('Antigravity 2.36 系统原生右键菜单纯内存汉化与回退保护回归测试', async () => {
+  const vm = require('node:vm');
+  const hansSrc = fs.readFileSync(path.join(ROOT, 'antigravity-hans-overlay.js'), 'utf8');
+
+  const docListeners = new Map();
+  const htmlListeners = new Map();
+  const bodyListeners = new Map();
+  const storageMap = new Map([['antigravityHansLang', 'zh']]);
+  let enhancerFileMenuHits = 0;
+  let reactCaptureHits = 0;
+  let blockBodyOnEnhancer = false;
+
+  docListeners.set('contextmenu:1', [(e) => {
+    if (blockBodyOnEnhancer) {
+      enhancerFileMenuHits++;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }]);
+  bodyListeners.set('contextmenu:1', [(e) => {
+    reactCaptureHits++;
+    e.stopPropagation();
+  }]);
+
+  const mkNode = (tag) => {
+    const attrs = new Map();
+    const n = {
+      tagName: tag.toUpperCase(),
+      nodeType: tag === '#text' ? 3 : 1,
+      nodeValue: '',
+      children: [],
+      childNodes: [],
+      parentElement: null,
+      style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' },
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      contains(target) {
+        if (!target) return false;
+        let cur = target;
+        while (cur) {
+          if (cur === n) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(ch) { if (ch) { ch.parentElement = n; n.children.push(ch); n.childNodes.push(ch); } return ch; },
+      remove() {},
+      closest(sel) {
+        const parts = String(sel).split(',').map(s => s.trim()).filter(Boolean);
+        let cur = n;
+        while (cur) {
+          for (const p of parts) {
+            const attrEq = p.match(/^\[([^=\]]+)="([^"]+)"\]$/);
+            if (attrEq && cur.getAttribute?.(attrEq[1]) === attrEq[2]) return cur;
+            const attrOnly = p.match(/^\[([^=\]]+)\]$/);
+            if (attrOnly && cur.hasAttribute?.(attrOnly[1])) return cur;
+            if (p.startsWith('#') && cur.id === p.slice(1)) return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      matches() { return false; },
+      querySelectorAll() { return []; },
+      querySelector() { return null; }
+    };
+    return n;
+  };
+
+  const htmlEl = mkNode('html');
+  htmlEl.lang = 'en';
+  htmlEl.addEventListener = (t, fn, cap) => {
+    const k = `${t}:${cap ? 1 : 0}`;
+    if (!htmlListeners.has(k)) htmlListeners.set(k, []);
+    htmlListeners.get(k).push(fn);
+  };
+  htmlEl.removeEventListener = (t, fn, cap) => {
+    const k = `${t}:${cap ? 1 : 0}`;
+    const arr = htmlListeners.get(k);
+    if (arr) htmlListeners.set(k, arr.filter(x => x !== fn));
+  };
+  const headEl = mkNode('head');
+  const bodyEl = mkNode('body');
+  htmlEl.appendChild(headEl);
+  htmlEl.appendChild(bodyEl);
+  bodyEl.addEventListener = (t, fn, cap) => {
+    const k = `${t}:${cap ? 1 : 0}`;
+    if (!bodyListeners.has(k)) bodyListeners.set(k, []);
+    bodyListeners.get(k).push(fn);
+  };
+  bodyEl.removeEventListener = (t, fn, cap) => {
+    const k = `${t}:${cap ? 1 : 0}`;
+    const arr = bodyListeners.get(k);
+    if (arr) bodyListeners.set(k, arr.filter(x => x !== fn));
+  };
+
+  // 构建 6 处模拟组件与 Fiber 树
+  // 1) 左侧项目标题
+  const projBtn = mkNode('button');
+  projBtn.setAttribute('data-testid', 'project-header');
+  bodyEl.appendChild(projBtn);
+  const clickedIds = [];
+  const projDkFiber = {
+    type: function DKStub() {},
+    memoizedProps: {
+      disabled: false,
+      items: [
+        { id: 'copy', label: 'Copy Project Name', onClick: () => clickedIds.push('proj-copy') },
+        { id: 'settings', label: 'Project Settings', onClick: () => clickedIds.push('proj-settings') },
+        { id: 'delete', label: 'Delete Project', onClick: () => clickedIds.push('proj-delete') }
+      ]
+    },
+    return: null
+  };
+  const projHostFiber = { type: 'div', stateNode: projBtn, memoizedProps: { onContextMenu: () => {} }, return: projDkFiber };
+  projBtn.__reactFiberDemo = { type: 'button', stateNode: projBtn, memoizedProps: {}, return: projHostFiber };
+
+  // 2) 左侧会话行（含函数型 items、多级子菜单与自定义分组名保护）
+  const convoRow = mkNode('div');
+  convoRow.setAttribute('data-testid', 'conversation-row-sidebar');
+  bodyEl.appendChild(convoRow);
+  const convoOpenStates = [];
+  const convoDkFiber = {
+    type: function DKStub() {},
+    memoizedProps: {
+      disabled: false,
+      onOpenChange: (open) => convoOpenStates.push(open),
+      items: () => [
+        { id: 'rename', label: 'Rename', onClick: () => clickedIds.push('convo-rename') },
+        { id: 'pin', label: 'Pin This Conversation', accelerator: '⇧⌘P', onClick: () => clickedIds.push('convo-pin') },
+        {
+          id: 'move-to-group',
+          type: 'submenu',
+          label: 'Move to Group',
+          items: [
+            { id: 'group-demo-1', type: 'checkbox', label: 'Alpha Team', checked: true, onClick: () => {} },
+            { id: 'group-new', label: 'New Group', onClick: () => clickedIds.push('convo-new-group') }
+          ]
+        },
+        {
+          id: 'copy',
+          type: 'submenu',
+          label: 'Copy',
+          items: [
+            { id: 'copy-0', label: 'Conversation Name', onClick: () => {} },
+            { id: 'copy-1', label: 'Conversation ID', onClick: () => {} }
+          ]
+        },
+        {
+          id: 'fork',
+          type: 'submenu',
+          label: 'Fork',
+          items: [{ id: 'fork-0', label: 'Fork in Current Workspace', onClick: () => {} }]
+        },
+        {
+          id: 'split',
+          type: 'submenu',
+          label: 'Split',
+          items: [{ id: 'split-0', label: 'Split Right', onClick: () => {} }]
+        },
+        { type: 'separator' },
+        { id: 'archive', label: 'Archive', onClick: () => {} },
+        { id: 'delete', label: 'Delete', onClick: () => {} }
+      ]
+    },
+    return: null
+  };
+  convoRow.__reactFiberDemo = { type: 'div', stateNode: convoRow, memoizedProps: { onContextMenu: () => {} }, return: convoDkFiber };
+
+  // 3) 会话窗口内：用户消息气泡（含嵌套空白内层 DK 向上冒泡 + 相对时间翻译/绝对时间保留）
+  const msgEl = mkNode('div');
+  msgEl.setAttribute('data-testid', 'user-message-content');
+  bodyEl.appendChild(msgEl);
+  let msgTimestampText = '20m ago';
+  const outerMsgDk = {
+    type: function DKStub() {},
+    memoizedProps: {
+      items: () => [
+        { id: 'copy-message', label: 'Copy Message', onClick: () => clickedIds.push('copy-msg') },
+        { id: 'undo-to-here', label: 'Undo to Here', disabled: true, onClick: () => {} },
+        { type: 'separator' },
+        { id: 'message-timestamp', type: 'label', label: msgTimestampText }
+      ]
+    },
+    return: null
+  };
+  const outerMsgHost = { type: 'div', stateNode: msgEl, memoizedProps: { onContextMenu: () => {} }, return: outerMsgDk };
+  const innerEmptyDk = { type: function DKStub() {}, memoizedProps: { items: () => [] }, return: outerMsgHost };
+  msgEl.__reactFiberDemo = { type: 'div', stateNode: msgEl, memoizedProps: { onContextMenu: () => {} }, return: innerEmptyDk };
+
+  // 4) 会话窗口 AI 回复气泡 + 链接菜单
+  const aiEl = mkNode('div');
+  aiEl.setAttribute('data-testid', 'agent-message-bubble');
+  bodyEl.appendChild(aiEl);
+  const aiDk = {
+    type: function DKStub() {},
+    memoizedProps: {
+      items: () => [
+        { id: 'reply-agent-message', label: 'Reply', onClick: () => {} },
+        { id: 'copy-agent-message', label: 'Copy', onClick: () => {} },
+        { id: 'feedback-good', label: 'Good Response', onClick: () => {} },
+        { id: 'open-side', label: 'Side Panel (Default)', onClick: () => {} },
+        { id: 'open-browser', label: 'Open in Browser', onClick: () => {} }
+      ]
+    },
+    return: null
+  };
+  aiEl.__reactFiberDemo = { type: 'div', stateNode: aiEl, memoizedProps: { onContextMenu: () => {} }, return: aiDk };
+
+  // 5) 含普通 onContextMenu 屏障的容器（不得穿透触发外层菜单）
+  const mediaBtn = mkNode('button');
+  mediaBtn.setAttribute('data-testid', 'media-overflow-menu');
+  aiEl.appendChild(mediaBtn);
+  mediaBtn.__reactFiberDemo = { type: 'div', stateNode: mediaBtn, memoizedProps: { onContextMenu: () => {} }, return: aiEl.__reactFiberDemo };
+
+  // 6) 本地文件超链接（已被 ag-enhancer 提前 preventDefault）
+  const fileLink = mkNode('a');
+  fileLink.setAttribute('href', 'file:///Users/demo/sample.md');
+  aiEl.appendChild(fileLink);
+
+  let lastMenuCall = null;
+  let nextReturnId = 'settings';
+  const electronNative = Object.freeze({
+    showContextMenu: Object.freeze((items) => {
+      lastMenuCall = items;
+      return Promise.resolve(nextReturnId);
+    })
+  });
+
+  const sandbox = {
+    window: {
+      localStorage: {
+        getItem: (k) => storageMap.get(k) ?? null,
+        setItem: (k, v) => storageMap.set(k, String(v))
+      },
+      location: { pathname: '/c/demo-id', href: 'https://127.0.0.1:62392/c/demo-id', protocol: 'https:', hostname: '127.0.0.1' },
+      addEventListener(t, fn, cap) {
+        const k = `${t}:${cap ? 1 : 0}`;
+        if (!docListeners.has(k)) docListeners.set(k, []);
+        docListeners.get(k).push(fn);
+      },
+      removeEventListener() {}
+    },
+    document: {
+      readyState: 'complete',
+      documentElement: htmlEl,
+      head: headEl,
+      body: bodyEl,
+      addEventListener(t, fn, cap) {
+        const k = `${t}:${cap ? 1 : 0}`;
+        if (!docListeners.has(k)) docListeners.set(k, []);
+        docListeners.get(k).push(fn);
+      },
+      removeEventListener() {},
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      createElement: mkNode
+    },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    WeakMap,
+    Map,
+    Set,
+    URL,
+    CustomEvent: class { constructor(t, i) { this.type = t; this.detail = i?.detail; } },
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    console
+  };
+  Object.defineProperty(sandbox.window, 'electronNative', { value: electronNative, writable: false, configurable: false, enumerable: true });
+  sandbox.electronNative = electronNative;
+  sandbox.location = sandbox.window.location;
+  sandbox.localStorage = sandbox.window.localStorage;
+  sandbox.self = sandbox.window;
+  sandbox.globalThis = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(hansSrc, sandbox);
+
+  const fireCtxMenu = async (target, opts = {}) => {
+    lastMenuCall = null;
+    blockBodyOnEnhancer = !!opts.enhancerFileMenu;
+    let prevented = !!opts.defaultPrevented;
+    let stopped = false;
+    const ev = {
+      type: 'contextmenu',
+      target,
+      defaultPrevented: prevented,
+      preventDefault() { prevented = true; ev.defaultPrevented = true; },
+      stopPropagation() { stopped = true; }
+    };
+    // 严格按真实 DOM 捕获顺序依次分发：document -> documentElement (html) -> body (React 18)
+    for (const listeners of [docListeners, htmlListeners, bodyListeners]) {
+      const handlers = [...(listeners.get('contextmenu:1') || [])];
+      for (const h of handlers) {
+        h(ev);
+        if (stopped) break;
+      }
+      if (stopped) break;
+    }
+    blockBodyOnEnhancer = false;
+    await new Promise(r => setImmediate(r));
+    return { prevented, stopped, menu: lastMenuCall };
+  };
+
+  // 场景 1: 项目标题右键（必须抢在 body 上预注册的 React 捕获处理器之前截获）
+  nextReturnId = 'settings';
+  const rProj = await fireCtxMenu(projBtn);
+  assert.equal(rProj.prevented, true);
+  assert.equal(rProj.stopped, true);
+  assert.equal(reactCaptureHits, 0, 'documentElement 捕获阶段必须抢在 React 18 的 body 捕获监听器之前截获');
+  assert.deepEqual([...rProj.menu].map(x => x.label), ['复制项目名称', '项目设置', '删除项目']);
+  assert.deepEqual([...clickedIds], ['proj-settings']);
+
+  // 场景 2: 会话行函数型 items、多级子菜单、快捷键规范化与自定义分组名保护
+  nextReturnId = 'group-new';
+  const rConvo = await fireCtxMenu(convoRow);
+  assert.equal(rConvo.prevented, true);
+  assert.equal(reactCaptureHits, 0);
+  const convoLabels = [...rConvo.menu].map(x => x.label || x.type);
+  assert.ok(convoLabels.includes('重命名') && convoLabels.includes('固定此对话') && convoLabels.includes('移至分组'));
+  assert.ok(convoLabels.includes('归档') && convoLabels.includes('删除'));
+  const pinItem = [...rConvo.menu].find(x => x.id === 'pin');
+  assert.equal(pinItem.accelerator, 'Shift+CmdOrCtrl+P');
+  const groupSub = [...rConvo.menu].find(x => x.id === 'move-to-group');
+  assert.deepEqual([...groupSub.submenu].map(x => x.label), ['Alpha Team', '新建分组']);
+  const copySub = [...rConvo.menu].find(x => x.id === 'copy');
+  assert.deepEqual([...copySub.submenu].map(x => x.label), ['对话名称', '对话 ID']);
+  const forkSub = [...rConvo.menu].find(x => x.id === 'fork');
+  assert.deepEqual([...forkSub.submenu].map(x => x.label), ['在当前工作区派生']);
+  const splitSub = [...rConvo.menu].find(x => x.id === 'split');
+  assert.deepEqual([...splitSub.submenu].map(x => x.label), ['向右拆分']);
+  assert.ok(clickedIds.includes('convo-new-group'));
+  assert.deepEqual(convoOpenStates, [true, false]);
+
+  // 场景 3: 消息气泡嵌套空菜单冒泡 + 相对时间翻为中文 / 绝对时间保留原文
+  nextReturnId = 'copy-message';
+  msgTimestampText = '20m ago';
+  const rMsgRel = await fireCtxMenu(msgEl);
+  assert.equal(rMsgRel.prevented, true);
+  assert.deepEqual([...rMsgRel.menu].map(x => x.label || x.type), ['复制消息', '撤销到此处', 'separator', '20 分钟前']);
+  assert.ok(clickedIds.includes('copy-msg'));
+
+  nextReturnId = null;
+  msgTimestampText = 'Nov 29, 04:00';
+  const rMsgAbs = await fireCtxMenu(msgEl);
+  assert.deepEqual([...rMsgAbs.menu].map(x => x.label || x.type), ['复制消息', '撤销到此处', 'separator', 'Nov 29, 04:00']);
+
+  // 场景 4: AI 回复与打开方式默认后缀翻译
+  nextReturnId = null;
+  const rAi = await fireCtxMenu(aiEl);
+  assert.deepEqual([...rAi.menu].map(x => x.label), ['回复', '复制', '回复有帮助', '侧面板（默认）', '在浏览器中打开']);
+
+  // 场景 5: 普通 onContextMenu 屏障放行至 React，以及 document 层本地文件链接菜单必须绝对优先
+  const reactHitsBeforeBarrier = reactCaptureHits;
+  const rBarrier = await fireCtxMenu(mediaBtn);
+  assert.equal(rBarrier.prevented, false);
+  assert.equal(rBarrier.menu, null);
+  assert.equal(reactCaptureHits, reactHitsBeforeBarrier + 1);
+
+  const rFileLink = await fireCtxMenu(fileLink, { enhancerFileMenu: true });
+  assert.equal(enhancerFileMenuHits, 1);
+  assert.equal(rFileLink.menu, null);
+
+  // 场景 6: 切换为英文后不得拦截任何右键菜单
+  sandbox.window.__antigravityZhSetLang('en');
+  const reactHitsBeforeEn = reactCaptureHits;
+  const rEn = await fireCtxMenu(projBtn);
+  assert.equal(rEn.prevented, false);
+  assert.equal(rEn.menu, null);
+  assert.equal(reactCaptureHits, reactHitsBeforeEn + 1);
+});
+
+test('Antigravity 2.36 user-message-actions 底部相对时间汉化与用户输入正文严格保护', () => {
+  const vm = require('node:vm');
+  const hansSrc = fs.readFileSync(path.join(ROOT, 'antigravity-hans-overlay.js'), 'utf8');
+  const env = createDomEnv({
+    pathname: '/c/demo-user-actions',
+    initialStorage: { antigravityHansLang: 'zh' }
+  });
+  env.sandbox.location.pathname = '/c/demo-user-actions';
+  env.sandbox.location.href = 'https://127.0.0.1:62392/c/demo-user-actions';
+  env.win.location = env.sandbox.location;
+  env.win.top = env.win;
+  env.sandbox.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_NODE: 9 };
+  env.sandbox.NodeFilter = { SHOW_TEXT: 4, SHOW_ELEMENT: 1 };
+  const mkText = (val, parentElement) => {
+    const t = {
+      nodeType: 3,
+      nodeValue: val,
+      get textContent() { return this.nodeValue; },
+      set textContent(v) { this.nodeValue = String(v); },
+      parentElement,
+      parentNode: parentElement
+    };
+    parentElement.childNodes.push(t);
+    return t;
+  };
+  env.doc.createTreeWalker = (rootNode, whatToShow) => {
+    const flat = [];
+    const walk = (n) => {
+      if (!n) return;
+      const children = n.childNodes || n.children || [];
+      for (const ch of children) {
+        if ((ch.nodeType === 1 && (whatToShow & 1)) || (ch.nodeType === 3 && (whatToShow & 4))) {
+          flat.push(ch);
+        }
+        walk(ch);
+      }
+    };
+    walk(rootNode);
+    let idx = 0;
+    return { nextNode: () => (idx < flat.length ? flat[idx++] : null) };
+  };
+  env.sandbox.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+
+  const step = env.doc.createElement('div');
+  step.setAttribute('data-testid', 'user-input-step');
+  const bubble = env.doc.createElement('div');
+  bubble.setAttribute('data-testid', 'user-message-bubble');
+  const bubbleP = env.doc.createElement('p');
+  const bubbleText = mkText('Settings 6h ago Copy', bubbleP);
+  bubble.appendChild(bubbleP);
+  step.appendChild(bubble);
+
+  const actions = env.doc.createElement('div');
+  actions.setAttribute('data-testid', 'user-message-actions');
+  const samples = [
+    ['timestamp-:r1:', '6h ago', '6 小时前'],
+    ['timestamp-:r2:', '20m ago', '20 分钟前'],
+    ['timestamp-:r3:', '3d ago', '3 天前'],
+    ['timestamp-:r4:', 'just now', '刚刚'],
+    ['timestamp-:r5:', '2w ago', '2 周前'],
+    ['timestamp-:r6:', '3mo ago', '3 个月前'],
+    ['timestamp-:r7:', '1y ago', '1 年前']
+  ];
+  const spanTexts = samples.map(([tipId, raw]) => {
+    const sp = env.doc.createElement('span');
+    sp.setAttribute('data-tooltip-id', tipId);
+    const tx = mkText(raw, sp);
+    actions.appendChild(sp);
+    return { raw, tx };
+  });
+  const copyBtn = env.doc.createElement('button');
+  copyBtn.setAttribute('aria-label', 'Copy');
+  actions.appendChild(copyBtn);
+  step.appendChild(actions);
+  env.doc.body.appendChild(step);
+
+  vm.runInContext(hansSrc, env.sandbox);
+
+  assert.equal(bubbleText.nodeValue, 'Settings 6h ago Copy', '用户气泡正文必须原封不动保留');
+  for (let i = 0; i < samples.length; i++) {
+    assert.equal(spanTexts[i].tx.nodeValue, samples[i][2], `${samples[i][1]} 应译为 ${samples[i][2]}`);
+  }
+  assert.equal(copyBtn.getAttribute('aria-label'), '复制');
+
+  env.sandbox.window.__antigravityZhSetLang('en');
+  assert.equal(bubbleText.nodeValue, 'Settings 6h ago Copy');
+  for (let i = 0; i < samples.length; i++) {
+    assert.equal(spanTexts[i].tx.nodeValue, samples[i][1], '切回英文应精准还原相对时间');
+  }
+  assert.equal(copyBtn.getAttribute('aria-label'), 'Copy');
 });

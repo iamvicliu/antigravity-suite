@@ -3930,7 +3930,52 @@
     "Connect to Google Workspace, including Docs, Sheets, Slides, Drive, Calendar, and Gmail.": "连接 Google Workspace，可使用文档、表格、演示文稿、云端硬盘、日历和 Gmail。",
     "See more in Google Workspace": "在 Google Workspace 中查看更多",
     "See less in Google Workspace": "在 Google Workspace 中收起",
-    "Agent skills, databases, and interactive viewers for scientific research.": "面向科研的智能体技能、数据库和交互式查看器。"
+    "Agent skills, databases, and interactive viewers for scientific research.": "面向科研的智能体技能、数据库和交互式查看器。",
+    "Copy Workspace Name": "复制工作区名称",
+    "Pin Project": "置顶项目",
+    "Unpin Project": "取消置顶项目",
+    "Pin Workspace": "置顶工作区",
+    "Unpin Workspace": "取消置顶工作区",
+    "Pin Entire Project": "置顶整个项目",
+    "Pin Entire Workspace": "置顶整个工作区",
+    "Archive Project": "归档项目",
+    "Unarchive Project": "取消归档项目",
+    "Unarchive Workspace": "取消归档工作区",
+    "Open in Cider": "在 Cider 中打开",
+    "Resolve": "标记已处理",
+    "Return to Inbox": "退回收件箱",
+    "Move to Project": "移动到项目",
+    "Move to Workspace": "移动到工作区",
+    "New Project...": "新建项目...",
+    "New Workspace...": "新建工作区...",
+    "Remove from Project": "移出项目",
+    "Remove from Workspace": "移出工作区",
+    "Worktree Name": "工作树名称",
+    "Fork in Current Workspace": "在当前工作区派生",
+    "Fork in Shared Workspace": "在共享工作区派生",
+    "Fork in New Workspace": "在新工作区派生",
+    "Undo to Here": "撤销到此处",
+    "Queue Message": "排队发送",
+    "Open In": "打开方式",
+    "Open in Side Panel": "在侧面板中打开",
+    "Copy Link Address": "复制链接地址",
+    "Link Settings": "链接设置",
+    "Open Image in New Tab": "在新标签页中打开图片",
+    "Copy Image Address": "复制图片地址",
+    "Keep Open": "保持打开",
+    "Pin Tab": "固定标签页",
+    "Unpin Tab": "取消固定标签页",
+    "Close Other Tabs": "关闭其他标签页",
+    "Close Tabs to the Left": "关闭左侧标签页",
+    "Close Tabs to the Right": "关闭右侧标签页",
+    "Edit Shortcut": "编辑快捷键",
+    "Add Shortcut": "添加快捷键",
+    "Remove Shortcut": "移除快捷键",
+    "Reset to Default": "恢复默认",
+    "Unarchive": "取消归档",
+    "Built-in Browser": "内置浏览器",
+    "External Browser": "外部浏览器",
+    "Side Panel": "侧边面板"
   },
   "patterns": [
     {
@@ -5300,6 +5345,34 @@
     {
       "regex": "^See (\\d+) more plugins$",
       "replacement": "再查看 $1 个插件"
+    },
+    {
+      "regex": "^(\\d+)\\s*[mM]\\s+ago$",
+      "replacement": "$1 分钟前"
+    },
+    {
+      "regex": "^(\\d+)\\s*[hH]\\s+ago$",
+      "replacement": "$1 小时前"
+    },
+    {
+      "regex": "^(\\d+)\\s*[dD]\\s+ago$",
+      "replacement": "$1 天前"
+    },
+    {
+      "regex": "^(\\d+)\\s*[wW]\\s+ago$",
+      "replacement": "$1 周前"
+    },
+    {
+      "regex": "^(\\d+)\\s*mo\\s+ago$",
+      "replacement": "$1 个月前"
+    },
+    {
+      "regex": "^(\\d+)\\s*[yY]\\s+ago$",
+      "replacement": "$1 年前"
+    },
+    {
+      "regex": "^less\\s+than\\s+(?:a|1)\\s*m(?:in(?:ute)?)?\\s+ago$",
+      "replacement": "不到 1 分钟前"
     }
   ]
 }

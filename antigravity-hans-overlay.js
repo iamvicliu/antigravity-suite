@@ -1,6 +1,6 @@
 (() => {
   if (typeof window === 'undefined') return;
-  const PATCH_FINGERPRINT = 'app-2.35.1-20261125-r38';
+  const PATCH_FINGERPRINT = 'app-2.36.0-20261129-r41';
   const fingerprint = window.__antigravityZhPatchRequestedFingerprint || PATCH_FINGERPRINT;
   if (window.__antigravityZhPatchInstalled === true && window.__observedDocument === document && window.__antigravityZhPatchFingerprint === fingerprint) return;
   const updating = window.__antigravityZhPatchInstalled === true && window.__observedDocument === document;
@@ -19,6 +19,7 @@
   let removeToggleUI = null;
   let removePreferenceSync = null;
   let removeSuitePrefsListener = null;
+  let removeNativeContextMenuInterceptor = null;
   let ideNlsChanges = [];
   const cleanupRegistry = Array.isArray(window.__antigravityZhPatchCleanups)
     ? window.__antigravityZhPatchCleanups
@@ -31,6 +32,7 @@
     restoreIdeNlsMessages();
     removePreferenceSync?.();
     removeSuitePrefsListener?.();
+    removeNativeContextMenuInterceptor?.();
     removeToggleUI?.();
     if (window.__antigravityZhSetLang === setLang) delete window.__antigravityZhSetLang;
     if (window.__antigravityZhGetLang) delete window.__antigravityZhGetLang;
@@ -3967,6 +3969,105 @@
     if (!lowerPhrases.has(low)) lowerPhrases.set(low, v);
   }
 
+  // v3.3.65 (Antigravity 2.36.0) 系统原生右键菜单增量精确词典：覆写项目、会话与聊天窗口右键菜单
+  const nativeContextMenuPhrases = [
+    ['Copy Project Name', '复制项目名称'],
+    ['Copy Workspace Name', '复制工作区名称'],
+    ['Project Settings', '项目设置'],
+    ['Workspace Settings', '工作区设置'],
+    ['Pin Project', '置顶项目'],
+    ['Unpin Project', '取消置顶项目'],
+    ['Pin Workspace', '置顶工作区'],
+    ['Unpin Workspace', '取消置顶工作区'],
+    ['Pin Entire Project', '置顶整个项目'],
+    ['Pin Entire Workspace', '置顶整个工作区'],
+    ['Archive Project', '归档项目'],
+    ['Unarchive Project', '取消归档项目'],
+    ['Archive Workspace', '归档工作区'],
+    ['Unarchive Workspace', '取消归档工作区'],
+    ['Delete Project', '删除项目'],
+    ['Delete Workspace', '删除工作区'],
+    ['Open in Cider', '在 Cider 中打开'],
+    ['Rename Group', '重命名分组'],
+    ['Delete Group', '删除分组'],
+    ['Sort By', '排序方式'],
+    ['Last Updated', '最近更新'],
+    ['Last Prompt', '最近提问'],
+    ['Custom Order', '自定义顺序'],
+    ['Manual Order', '手动排序'],
+    ['Resolve', '标记已处理'],
+    ['Return to Inbox', '退回收件箱'],
+    ['Mark Read', '标为已读'],
+    ['Mark Unread', '标为未读'],
+    ['Pin This Conversation', '置顶此会话'],
+    ['Unpin This Conversation', '取消置顶此会话'],
+    ['View Debug', '查看调试信息'],
+    ['Move to Group', '移动到分组'],
+    ['New Group', '新建分组'],
+    ['Remove from Group', '移出分组'],
+    ['Move to Project', '移动到项目'],
+    ['Move to Workspace', '移动到工作区'],
+    ['New Project...', '新建项目...'],
+    ['New Workspace...', '新建工作区...'],
+    ['Remove from Project', '移出项目'],
+    ['Remove from Workspace', '移出工作区'],
+    ['Conversation Name', '对话名称'],
+    ['Conversation ID', '对话 ID'],
+    ['Workspace Name', '工作区名称'],
+    ['Worktree Name', '工作树名称'],
+    ['Project Name', '项目名称'],
+    ['Fork in Current Workspace', '在当前工作区派生'],
+    ['Fork in Shared Workspace', '在共享工作区派生'],
+    ['Fork in New Workspace', '在新工作区派生'],
+    ['Split Right', '向右分屏'],
+    ['Split Down', '向下分屏'],
+    ['Replace with New', '替换为新会话'],
+    ['Remove from Split', '关闭此分屏'],
+    ['Delete Permanently', '永久删除'],
+    ['Telemetry', '遥测'],
+    ['Copy Message', '复制消息'],
+    ['Undo to Here', '撤销到此处'],
+    ['Reply', '回复'],
+    ['Good Response', '回复有帮助'],
+    ['Bad Response', '回复不佳'],
+    ['Cut', '剪切'],
+    ['Copy', '复制'],
+    ['Paste', '粘贴'],
+    ['Select All', '全选'],
+    ['Send Message', '发送消息'],
+    ['Queue Message', '排队发送'],
+    ['Send Immediately', '立即发送'],
+    ['Open In', '打开方式'],
+    ['Open in Side Panel', '在侧面板中打开'],
+    ['Open in Browser', '在浏览器中打开'],
+    ['Copy Link', '复制链接'],
+    ['Copy Link Address', '复制链接地址'],
+    ['Link Settings', '链接设置'],
+    ['Open in Tab', '在标签页中打开'],
+    ['Open in New Tab', '在新标签页中打开'],
+    ['Open Image in New Tab', '在新标签页中打开图片'],
+    ['Copy Image', '复制图片'],
+    ['Copy Image Address', '复制图片地址'],
+    ['Save Image', '保存图片'],
+    ['Save Video', '保存视频'],
+    ['Keep Open', '保持打开'],
+    ['Pin Tab', '固定标签页'],
+    ['Unpin Tab', '取消固定标签页'],
+    ['Close Tab', '关闭标签页'],
+    ['Close Other Tabs', '关闭其他标签页'],
+    ['Close Tabs to the Left', '关闭左侧标签页'],
+    ['Close Tabs to the Right', '关闭右侧标签页'],
+    ['Edit Shortcut', '编辑快捷键'],
+    ['Add Shortcut', '添加快捷键'],
+    ['Remove Shortcut', '移除快捷键'],
+    ['Reset to Default', '恢复默认']
+  ];
+  for (const [k, v] of nativeContextMenuPhrases) {
+    if (!phrases.has(k)) phrases.set(k, v);
+    const low = k.toLowerCase();
+    if (!lowerPhrases.has(low)) lowerPhrases.set(low, v);
+  }
+
   // v3.3.49 (Antigravity 2.32.1) Swarm 面板增量精确词典：安全提取自 scoped/swarm.json（剔除单字符 '.'），仅写入 O(1) 精确查找表
   const swarmExactPhrases = [
     ["Looking for this conversation's swarm…", "正在查找此会话的 Swarm…"],
@@ -5176,6 +5277,13 @@
     [new RegExp("^(\\d+)\\s+subagents?$", "i"), "$1 个子智能体"],
     [new RegExp("^(\\d+)\\s+seconds?\\s+ago$", "i"), "$1 秒前"],
     [new RegExp("^(\\d+)[sS]\\s+ago$", "i"), "$1 秒前"],
+    [new RegExp("^(\\d+)\\s*[mM]\\s+ago$", "i"), "$1 分钟前"],
+    [new RegExp("^(\\d+)\\s*[hH]\\s+ago$", "i"), "$1 小时前"],
+    [new RegExp("^(\\d+)\\s*[dD]\\s+ago$", "i"), "$1 天前"],
+    [new RegExp("^(\\d+)\\s*[wW]\\s+ago$", "i"), "$1 周前"],
+    [new RegExp("^(\\d+)\\s*mo\\s+ago$", "i"), "$1 个月前"],
+    [new RegExp("^(\\d+)\\s*[yY]\\s+ago$", "i"), "$1 年前"],
+    [new RegExp("^less\\s+than\\s+(?:a|1)\\s*m(?:in(?:ute)?)?\\s+ago$", "i"), "不到 1 分钟前"],
     [new RegExp("^([\\d\\.]+)% of the customization budget is available\\.$", "i"), "$1% 的自定义扩展预算可用。"],
     [new RegExp("^Show (\\d+) breakdowns?$", "i"), "显示 $1 项明细"],
     [new RegExp("^Hide (\\d+) breakdowns?$", "i"), "隐藏 $1 项明细"],
@@ -6055,8 +6163,8 @@
       return true;
     }
 
-    // 跳过用户输入
-    if (element.closest('[data-testid="user-input-step"], [data-testid="user-message-content"], [aria-label="User message"], [aria-label="用户消息"]')) {
+    // 跳过用户消息正文子树（保留同级的 user-message-actions 底部操作栏，避免被整树剪枝）
+    if (element.closest('[data-testid="user-message-bubble"], [data-testid="user-message-content"], [aria-label="User message"], [aria-label="用户消息"]')) {
       return true;
     }
 
@@ -6067,6 +6175,11 @@
     if (shouldSkipSubtree(node)) return true;
     const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
     if (!element) return false;
+
+    // 用户输入步骤容器：保护用户输入正文与附件区，仅放行消息底部 UI 操作栏（相对时间与复制/撤销按钮）
+    if (element.closest('[data-testid="user-input-step"]') && !element.closest('[data-testid="user-message-actions"]')) {
+      return true;
+    }
 
     // 自定义项列表的名称及未核验插件卡片元数据保持原文；经校验的官方插件简介由专用通道处理。
     if (element.matches?.('span[data-tooltip-id].text-sm.font-medium.truncate') &&
@@ -7109,6 +7222,255 @@
     };
   }
 
+  // ===== Antigravity 2.36+ 系统原生右键菜单纯内存实时汉化拦截器 =====
+  function translateNativeContextMenuLabel(label, itemId) {
+    if (typeof label !== 'string' || !label || !/[A-Za-z]/.test(label)) return label;
+    const idStr = typeof itemId === 'string' ? itemId : '';
+    // 动态用户分组名与项目名保留原文，绝不误译
+    if (/^group-(?!new$|remove$)/.test(idStr) || /^project-(?!new$|remove$)/.test(idStr)) {
+      return label;
+    }
+    const trimmed = label.trim();
+    if (idStr === 'message-timestamp') {
+      if (/^just now$/i.test(trimmed)) return '刚刚';
+      const relRules = [
+        [/^less\s+than\s+(?:a|1)\s*m(?:in(?:ute)?)?\s+ago$/i, '不到 1 分钟前'],
+        [/^about\s+(\d+)\s*h(?:ours?)?\s+ago$/i, '约 $1 小时前'],
+        [/^(\d+)\s*s(?:ec(?:onds?)?)?\s+ago$/i, '$1 秒前'],
+        [/^(\d+)\s*m(?:in(?:utes?)?)?\s+ago$/i, '$1 分钟前'],
+        [/^(\d+)\s*h(?:ours?)?\s+ago$/i, '$1 小时前'],
+        [/^(\d+)\s*d(?:ays?)?\s+ago$/i, '$1 天前'],
+        [/^(\d+)\s*w(?:eeks?)?\s+ago$/i, '$1 周前'],
+        [/^(\d+)\s*mo(?:nths?)?\s+ago$/i, '$1 个月前'],
+        [/^(\d+)\s*y(?:ears?)?\s+ago$/i, '$1 年前']
+      ];
+      for (const [re, rep] of relRules) {
+        if (re.test(trimmed)) return trimmed.replace(re, rep);
+      }
+      return label;
+    }
+    const defaultMatch = trimmed.match(/^(.+?)\s*\(Default\)$/i);
+    if (defaultMatch) {
+      const rawBase = defaultMatch[1].trim();
+      const baseLower = rawBase.toLowerCase();
+      const presetBase = baseLower === 'side panel' ? '侧面板' : (baseLower === 'browser' ? '浏览器' : translate(rawBase));
+      return `${presetBase}（默认）`;
+    }
+    const direct = translate(trimmed);
+    if (direct && direct !== trimmed) return label.replace(trimmed, () => direct);
+    const openInMatch = trimmed.match(/^Open in (.+)$/i);
+    if (openInMatch) {
+      const target = openInMatch[1].trim();
+      const tl = target.toLowerCase();
+      const localized = tl === 'side panel' ? '侧面板' : (tl === 'browser' ? '浏览器' : (tl === 'tab' ? '标签页' : (tl === 'new tab' ? '新标签页' : translate(target))));
+      return label.replace(trimmed, () => `在${localized}中打开`);
+    }
+    return label;
+  }
+
+  function isDkMenuComponentProps(props) {
+    if (!props || typeof props !== 'object' || !('items' in props)) return false;
+    if ('scrollElementRef' in props || 'scrollMargin' in props || 'subtitleContext' in props || 'onToggleCollapseSection' in props) {
+      return false;
+    }
+    if (typeof props.items === 'function') return true;
+    if (!Array.isArray(props.items) || props.items.length === 0) return false;
+    for (const item of props.items) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.type === 'section-header' || item.type === 'header' || item.type === 'row' || item.type === 'spacer') return false;
+    }
+    return props.items.some((item) => item && typeof item === 'object' && (
+      typeof item.onClick === 'function' ||
+      typeof item.click === 'function' ||
+      typeof item.label === 'string' ||
+      item.type === 'separator' ||
+      item.type === 'submenu'
+    ));
+  }
+
+  function normalizeNativeMenuItems(itemsProp, nativeEvent) {
+    let raw;
+    try {
+      raw = typeof itemsProp === 'function' ? itemsProp(nativeEvent) : itemsProp;
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.type !== 'separator' && typeof item.label !== 'string' && !Array.isArray(item.items || item.submenu)) continue;
+      const subRaw = item.items || item.submenu;
+      const subNormalized = Array.isArray(subRaw) ? normalizeNativeMenuItems(subRaw, nativeEvent) : undefined;
+      out.push({
+        id: item.id,
+        label: item.label,
+        type: item.type,
+        checked: item.checked,
+        disabled: item.disabled ?? (item.enabled !== undefined ? !item.enabled : false),
+        accelerator: item.accelerator,
+        onClick: item.onClick ?? item.click,
+        items: subNormalized && subNormalized.length > 0 ? subNormalized : undefined,
+      });
+    }
+    return out;
+  }
+
+  function hasExecutableNativeMenuContent(items) {
+    if (!Array.isArray(items) || items.length === 0) return false;
+    return items.some((item) => {
+      if (!item || item.type === 'separator') return false;
+      if (typeof item.onClick === 'function' || item.type === 'label') return true;
+      if (Array.isArray(item.items) && hasExecutableNativeMenuContent(item.items)) return true;
+      return false;
+    });
+  }
+
+  function normalizeMenuAccelerator(acc) {
+    if (typeof acc !== 'string' || !acc) return acc;
+    return acc
+      .replace(/\u2303/g, 'Control+')
+      .replace(/\u2325/g, 'Alt+')
+      .replace(/\u21e7/g, 'Shift+')
+      .replace(/\u2318/g, 'CmdOrCtrl+')
+      .replace(/\u23ce/g, 'Enter');
+  }
+
+  function buildTranslatedElectronMenu(items, clickMap, prefix = 'cmi') {
+    const out = [];
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      if (!item) continue;
+      const id = item.id || `${prefix}-${idx}`;
+      if (item.type === 'separator') {
+        out.push({ id, type: 'separator' });
+        continue;
+      }
+      if (typeof item.onClick === 'function') {
+        clickMap.set(id, item.onClick);
+      }
+      const entry = {
+        id,
+        label: translateNativeContextMenuLabel(item.label, id),
+        type: item.type && item.type !== 'item' && item.type !== 'label' ? item.type : 'normal',
+        checked: item.checked,
+        disabled: item.type === 'label' ? true : !!item.disabled,
+        accelerator: normalizeMenuAccelerator(item.accelerator),
+      };
+      if (Array.isArray(item.items) && item.items.length > 0) {
+        entry.submenu = buildTranslatedElectronMenu(item.items, clickMap, `${id}-sub`);
+      }
+      out.push(entry);
+    }
+    return out;
+  }
+
+  function findReactFiberForNode(node) {
+    let cur = node && node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    while (cur) {
+      let fk = null;
+      try {
+        for (const k of Object.keys(cur)) {
+          if (k.startsWith('__reactFiber')) { fk = k; break; }
+        }
+      } catch {}
+      if (fk && cur[fk]) return cur[fk];
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function findNativeContextMenuCandidate(target, nativeEvent) {
+    let f = findReactFiberForNode(target);
+    let steps = 0;
+    while (f && steps < 300) {
+      steps++;
+      if (typeof f.type === 'string' && typeof f.memoizedProps?.onContextMenu === 'function') {
+        let p = f.return;
+        let dkProps = null;
+        for (let up = 0; p && up < 10; up++) {
+          if (typeof p.type === 'function' && isDkMenuComponentProps(p.memoizedProps)) {
+            dkProps = p.memoizedProps;
+            break;
+          }
+          if (typeof p.type === 'string' && typeof p.memoizedProps?.onContextMenu === 'function') {
+            break;
+          }
+          p = p.return;
+        }
+        if (!dkProps) {
+          // 遇到普通组件的 onContextMenu 屏障，停止向上并交还官方处理器
+          return null;
+        }
+        if (!dkProps.disabled) {
+          const checkNestedHoverCard = !dkProps.nativeOnly && (!dkProps.allowNativeBrowserMenu || dkProps.disableLegacyFallback);
+          const hostEl = f.stateNode;
+          const blockedByHoverCard = checkNestedHoverCard && hostEl && typeof hostEl.contains === 'function' && !hostEl.contains(target) && !!target?.closest?.('[data-hover-card-popup]');
+          if (!blockedByHoverCard) {
+            const normalized = normalizeNativeMenuItems(dkProps.items, nativeEvent);
+            if (hasExecutableNativeMenuContent(normalized)) {
+              return { items: normalized, onOpenChange: dkProps.onOpenChange };
+            }
+          }
+        }
+      }
+      f = f.return;
+    }
+    return null;
+  }
+
+  function mountNativeContextMenuInterceptor() {
+    removeNativeContextMenuInterceptor?.();
+    const host = document.documentElement || document.body || document;
+    if (!host || typeof host.addEventListener !== 'function') return;
+    const onNativeContextMenuCapture = (e) => {
+      try {
+        if (cancelled || lang !== 'zh' || !e || e.defaultPrevented) return;
+        if (typeof window.electronNative?.showContextMenu !== 'function') return;
+        const rawTarget = e.target;
+        const target = rawTarget && rawTarget.nodeType === Node.TEXT_NODE ? rawTarget.parentElement : rawTarget;
+        if (!target) return;
+        if (target.closest?.('#ag-context-meter, #ag-suite-capsule, #ag-suite-settings-panel, #ag-file-context-menu, [data-ag-enhancer], [data-agy-hans-ui], [data-testid="context-menu-popup"]')) {
+          return;
+        }
+        const candidate = findNativeContextMenuCandidate(target, e);
+        if (!candidate) return;
+        const clickMap = new Map();
+        const template = buildTranslatedElectronMenu(candidate.items, clickMap);
+        if (!Array.isArray(template) || template.length === 0) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        try { candidate.onOpenChange?.(true); } catch {}
+        const cleanupMenuState = () => {
+          try { candidate.onOpenChange?.(false); } catch {}
+        };
+        const res = window.electronNative.showContextMenu(template);
+        if (res && typeof res.then === 'function') {
+          res.then((selectedId) => {
+            try {
+              if (selectedId && clickMap.has(selectedId)) {
+                clickMap.get(selectedId)();
+              }
+            } finally {
+              cleanupMenuState();
+            }
+          }, () => {
+            cleanupMenuState();
+          });
+        } else {
+          cleanupMenuState();
+        }
+      } catch {
+        // fail-open：任何异常均回退给官方原生处理器
+      }
+    };
+    host.addEventListener('contextmenu', onNativeContextMenuCapture, true);
+    removeNativeContextMenuInterceptor = () => {
+      try { host.removeEventListener('contextmenu', onNativeContextMenuCapture, true); } catch {}
+    };
+  }
+
   function run() {
     if (cancelled) return;
     if (updating) restoreOriginals();
@@ -7127,6 +7489,7 @@
     window.__antigravityZhSetEnglishLabels = setEnglishLabels;
     window.__antigravityZhGetEnglishLabels = () => englishLabels;
     startPreferenceSync();
+    mountNativeContextMenuInterceptor();
 
     const onSuitePrefsChanged = (ev) => {
       const detail = ev?.detail;
