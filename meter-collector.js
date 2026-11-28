@@ -1088,7 +1088,13 @@ async function collect(origin, id, options = {}) {
   const previous = conversations.get(key);
   if (previous?.pending) return previous.pending;
   if (options.force) filesCache.clear();
-  if (!options.force && previous?.result && Date.now() - previous.at < 12000) return previous.result;
+  const prevStepCount = Number(previous?.result?.latest?.stepCount ?? previous?.result?.session?.steps ?? 0);
+  const isLongConversation = prevStepCount >= 120 || Boolean(previous?.result?.session?.skippedLargeArchive);
+  const defaultShortTtlMs = isLongConversation ? 25000 : 12000;
+  const shortCacheTtlMs = (typeof options.shortCacheTtlMs === 'number' && Number.isFinite(options.shortCacheTtlMs) && options.shortCacheTtlMs >= 0)
+    ? options.shortCacheTtlMs
+    : defaultShortTtlMs;
+  if (!options.force && previous?.result && Date.now() - previous.at < shortCacheTtlMs) return previous.result;
   const task = (async () => {
     const signal = abortController?.signal || null;
     try {
@@ -1113,6 +1119,55 @@ async function collect(origin, id, options = {}) {
           throw err;
         }
       };
+
+      const prevResult = previous?.result;
+      const prevGenCount = Number(prevResult?.generatorCount || 0);
+      const canProbeReuse = Boolean(
+        !options.force &&
+        prevResult &&
+        !prevResult.abortedStale &&
+        !prevResult.latest?.error &&
+        prevGenCount > 0 &&
+        (Date.now() - Number(previous?.at || 0)) < 120000
+      );
+      if (canProbeReuse) {
+        try {
+          const probe = await call('GetCascadeTrajectoryGeneratorMetadata', {
+            cascadeId: id,
+            generatorMetadataOffset: Math.max(0, prevGenCount - 1),
+            includeMessages: false
+          });
+          if (isSuperseded()) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
+          const probeRows = Array.isArray(probe?.generatorMetadata) ? probe.generatorMetadata : null;
+          if (probeRows && probeRows.length <= 1) {
+            const latestRow = probeRows[probeRows.length - 1] || null;
+            const probeCallMeta = latestRow
+              ? parseGeneratorCall(latestRow, id, 'desktop', { cascadeModelConfigs: prevResult.cascadeModelConfigs || [] })
+              : null;
+            const probeCallId = probeCallMeta?.callId || null;
+            const prevCallId = prevResult.latestCallId || null;
+            let usageMatches = false;
+            if (probeCallId && prevCallId) {
+              usageMatches = probeCallId === prevCallId;
+            } else if (!probeCallId && !prevCallId && latestRow && prevResult.latest) {
+              const probeSum = summarize(latestRow, { cascadeModelConfigs: prevResult.cascadeModelConfigs || [] });
+              usageMatches = Boolean(
+                probeSum &&
+                Number(probeSum.actual ?? probeSum.used ?? 0) === Number(prevResult.latest.actual ?? prevResult.latest.used ?? 0) &&
+                Number(probeSum.input ?? 0) === Number(prevResult.latest.input ?? 0) &&
+                Number(probeSum.output ?? 0) === Number(prevResult.latest.output ?? 0)
+              );
+            }
+            if (usageMatches) {
+              const refreshed = { ...prevResult, scannedAt: Date.now() };
+              setBoundedMap(conversations, key, { result: refreshed, at: Date.now() }, CONVERSATIONS_CACHE_MAX_ENTRIES);
+              return refreshed;
+            }
+          }
+        } catch {
+          // 轻量探针失败或测试 mock 未实现该调用时，静默回落至完整扫描路径
+        }
+      }
       let full = null;
       let largeTrajectoryFallbackReason = '';
       try {
@@ -1477,8 +1532,12 @@ async function collect(origin, id, options = {}) {
     };
     if (isSuperseded()) {
       conversations.delete(key);
+      steps = null;
+      full = null;
       return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
     }
+    steps = null;
+    full = null;
     setBoundedMap(conversations, key, { result, at: Date.now() }, CONVERSATIONS_CACHE_MAX_ENTRIES);
     return result;
     } catch (err) {

@@ -257,3 +257,149 @@ test('渲染层顶部 CLI 按钮解耦按压反馈与启动加载态，松开即
   assert.ok(css.includes('#badge-cli:active') || css.includes('[data-pressed="true"]'), '样式必须包含轻量按压缩放与高亮反馈');
   assert.ok(!css.includes('#badge-cli[data-busy="true"]{\n      opacity:0.65;'), '不能仅将整个按钮变灰代替启动过程');
 });
+
+test('性能优化回归 1: live-host collectBrainStats 缓存复用与大日志头部截取标题读取', async () => {
+  const { collectBrainStats, extractTitleFromLocalTranscript } = require('../live-host');
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-brain-perf-'));
+  const origHomedir = os.homedir;
+  os.homedir = () => fakeHome;
+  try {
+    const convA = '11111111-2222-4333-8444-555555555555';
+    const logsDir = path.join(fakeHome, '.gemini', 'antigravity', 'brain', convA, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const firstLine = JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>测试会话标题优化回归</USER_REQUEST>' });
+    const padLine = JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'A'.repeat(4096) });
+    const chunks = [firstLine];
+    for (let i = 0; i < 200; i++) chunks.push(padLine); // > 800KB 大日志，超过 512KB 阈值
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), chunks.join('\n') + '\n', 'utf8');
+
+    const title = extractTitleFromLocalTranscript(convA, true);
+    assert.equal(title, '测试会话标题优化回归');
+
+    const firstStats = collectBrainStats({ force: true });
+    assert.equal(firstStats.ok, true);
+    assert.equal(firstStats.count, 1);
+
+    const convB = '22222222-3333-4444-8555-666666666666';
+    fs.mkdirSync(path.join(fakeHome, '.gemini', 'antigravity', 'brain', convB), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, '.gemini', 'antigravity', 'brain', convB, 'note.md'), 'sample note', 'utf8');
+
+    const cachedStats = collectBrainStats();
+    assert.equal(cachedStats.count, 1, '60 秒 TTL 内非 force 应直接复用缓存');
+
+    const forcedStats = collectBrainStats({ force: true });
+    assert.equal(forcedStats.count, 2, 'force: true 时必须立即刷新统计');
+  } finally {
+    os.homedir = origHomedir;
+    collectBrainStats({ force: true });
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('性能优化回归 2: collect 非 force 轻量元数据未变时跳过全量 GetCascadeTrajectory 拉取', async () => {
+  const https = require('node:https');
+  const { execFileSync } = require('node:child_process');
+  const collector = require('../meter-collector');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-collect-probe-'));
+  const keyPath = path.join(tmpDir, 'key.pem');
+  const certPath = path.join(tmpDir, 'cert.pem');
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-keyout', keyPath, '-out', certPath,
+    '-days', '1', '-subj', '/CN=127.0.0.1'
+  ], { stdio: 'pipe' });
+
+  const steps = [
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'hello probe test' }] } },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: 'world' }, metadata: { generatorModel: 'Gemini 4 Neon (High)' } }
+  ];
+  const metaRows = [
+    {
+      chatModel: {
+        modelDisplayName: 'Gemini 4 Neon (High)',
+        usage: { inputTokens: '1000', cacheReadTokens: '20000', outputTokens: '200' },
+        chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+      }
+    },
+    {
+      chatModel: {
+        modelDisplayName: 'Gemini 4 Neon (High)',
+        usage: { inputTokens: '1200', cacheReadTokens: '30000', outputTokens: '300' },
+        chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+      }
+    }
+  ];
+  let trajCalls = 0;
+  let metaProbeCalls = 0;
+
+  const srv = https.createServer(
+    { key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) },
+    (req, res) => {
+      if (req.method === 'GET' && req.url === '/') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<html><script>window.__APP_CONFIG__ = {"csrfToken":"mock-probe-csrf"};</script></html>');
+        return;
+      }
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch {}
+        if (req.url.endsWith('/GetCascadeTrajectory')) {
+          trajCalls += 1;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            numTotalSteps: steps.length,
+            numTotalGeneratorMetadata: metaRows.length,
+            trajectory: { steps, generatorMetadata: metaRows }
+          }));
+          return;
+        }
+        if (req.url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+          metaProbeCalls += 1;
+          const offset = Number(body.generatorMetadataOffset || 0);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ generatorMetadata: metaRows.slice(offset) }));
+          return;
+        }
+        res.writeHead(404);
+        res.end('{}');
+      });
+    }
+  );
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const origin = `https://127.0.0.1:${srv.address().port}`;
+    const convId = '33333333-4444-4555-8666-777777777777';
+
+    const r1 = await collector.collect(origin, convId, { force: true });
+    assert.equal(trajCalls, 1);
+    assert.equal(r1.generatorCount, 2);
+
+    // 超过短缓存窗口但未新增生成轮次：仅走轻量探针并复用缓存，绝不再调 GetCascadeTrajectory
+    const r2 = await collector.collect(origin, convId, { shortCacheTtlMs: 0 });
+    assert.equal(trajCalls, 1, '轻量探针确认未变动后应跳过全量 GetCascadeTrajectory');
+    assert.ok(metaProbeCalls >= 2);
+    assert.equal(r2.generatorCount, 2);
+
+    // 新增一轮生成元数据后，轻量探针捕获增量并立即触发全量重扫
+    metaRows.push({
+      chatModel: {
+        modelDisplayName: 'Gemini 4 Neon (High)',
+        usage: { inputTokens: '1500', cacheReadTokens: '40000', outputTokens: '400' },
+        chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+      }
+    });
+    const r3 = await collector.collect(origin, convId, { shortCacheTtlMs: 0 });
+    assert.equal(trajCalls, 2, 'generatorCount 增长后必须立即触发全量重扫');
+    assert.equal(r3.generatorCount, 3);
+
+    // force: true 始终跳过探针复用
+    await collector.collect(origin, convId, { force: true });
+    assert.equal(trajCalls, 3);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -49,6 +49,85 @@ async function tryHotDispose() {
 
 // findAsarPath 由 ./asar-engine 纯路径共享模块提供并导出
 
+const hotAssetFileCache = new Map();
+let hotBundleCache = { sig: '', bundle: '' };
+let hotExactCache = { sig: '', latestExact: {}, latestExactJson: '{}' };
+
+function readCachedAssetText(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    const sig = `${st.mtimeMs}:${st.size}`;
+    const cached = hotAssetFileCache.get(filePath);
+    if (cached && cached.sig === sig) {
+      return { sig, content: cached.content, exists: true };
+    }
+    const content = fs.readFileSync(filePath, 'utf8');
+    hotAssetFileCache.set(filePath, { sig, content });
+    return { sig, content, exists: true };
+  } catch {
+    hotAssetFileCache.delete(filePath);
+    return { sig: 'missing', content: '', exists: false };
+  }
+}
+
+function loadHotInjectAssets(baseDir) {
+  const coreEntry = readCachedAssetText(path.join(baseDir, 'meter-core.js'));
+  const rendererEntry = readCachedAssetText(path.join(baseDir, 'meter-renderer.js'));
+  const bundleSig = `${coreEntry.sig}|${rendererEntry.sig}`;
+  if (hotBundleCache.sig !== bundleSig) {
+    hotBundleCache = {
+      sig: bundleSig,
+      bundle: [coreEntry.content, rendererEntry.content].join('\n')
+    };
+  }
+
+  const hansEntry = readCachedAssetText(path.join(baseDir, 'antigravity-hans-overlay.js'));
+  const hansOverlay = hansEntry.content;
+  const hansFpMatch = hansOverlay.match(/const\s+PATCH_FINGERPRINT\s*=\s*['"]([^'"]+)['"]/);
+  const expectedHansFp = hansFpMatch ? hansFpMatch[1] : '';
+
+  const enhancerEntry = readCachedAssetText(path.join(baseDir, 'ag-enhancer-overlay.js'));
+  const enhancerOverlay = enhancerEntry.content;
+  const enhancerVerMatch = enhancerOverlay.match(/globalThis\.__AGEnhancer\s*=\s*\{[\s\S]*?version\s*:\s*['"]([^'"]+)['"]/);
+  const expectedEnhancerVer = enhancerVerMatch ? enhancerVerMatch[1] : '';
+
+  const pulseEntry = readCachedAssetText(path.join(baseDir, 'pulse-capsule-overlay.js'));
+  const pulseOverlay = pulseEntry.content;
+  const pulseVerMatch = pulseOverlay.match(/const\s+CAPSULE_VERSION\s*=\s*['"]([^'"]+)['"]/);
+  const expectedPulseVer = pulseVerMatch ? pulseVerMatch[1] : '';
+
+  const i18nExactPath = path.join(baseDir, 'i18n', 'zh-CN.json');
+  const exactEntry = readCachedAssetText(i18nExactPath);
+  if (hotExactCache.sig !== exactEntry.sig) {
+    let latestExact = {};
+    if (exactEntry.exists && exactEntry.content) {
+      try {
+        const parsedExact = JSON.parse(exactEntry.content);
+        if (parsedExact && parsedExact.exact && typeof parsedExact.exact === 'object') {
+          latestExact = parsedExact.exact;
+        }
+      } catch {}
+    }
+    const latestExactJson = JSON.stringify(latestExact)
+      .replace(/</g, '\\u003c')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+    hotExactCache = { sig: exactEntry.sig, latestExact, latestExactJson };
+  }
+
+  return {
+    bundle: hotBundleCache.bundle,
+    hansOverlay,
+    expectedHansFp,
+    enhancerOverlay,
+    expectedEnhancerVer,
+    pulseOverlay,
+    expectedPulseVer,
+    exactSig: hotExactCache.sig,
+    latestExactJson: hotExactCache.latestExactJson
+  };
+}
+
 async function tryHotInject(options = {}) {
   try {
     const appData = process.env.APPDATA || (process.platform === 'darwin'
@@ -69,39 +148,22 @@ async function tryHotInject(options = {}) {
       ? path.join(stateDir, '.live-session.json')
       : path.join(__dirname, '.live-session.json');
     const liveInfo = fs.existsSync(livePath) ? JSON.parse(fs.readFileSync(livePath, 'utf8')) : null;
-    const bundle = ['meter-core.js', 'meter-renderer.js']
-      .map(f => fs.readFileSync(path.join(__dirname, f), 'utf8'))
-      .join('\n');
-    const hansPath = path.join(__dirname, 'antigravity-hans-overlay.js');
-    const hansOverlay = fs.existsSync(hansPath) ? fs.readFileSync(hansPath, 'utf8') : '';
-    const hansFpMatch = hansOverlay.match(/const\s+PATCH_FINGERPRINT\s*=\s*['"]([^'"]+)['"]/);
-    const expectedHansFp = hansFpMatch ? hansFpMatch[1] : '';
-    const enhancerPath = path.join(__dirname, 'ag-enhancer-overlay.js');
-    const enhancerOverlay = fs.existsSync(enhancerPath) ? fs.readFileSync(enhancerPath, 'utf8') : '';
-    const enhancerVerMatch = enhancerOverlay.match(/globalThis\.__AGEnhancer\s*=\s*\{[\s\S]*?version\s*:\s*['"]([^'"]+)['"]/);
-    const expectedEnhancerVer = enhancerVerMatch ? enhancerVerMatch[1] : '';
-    const pulsePath = path.join(__dirname, 'pulse-capsule-overlay.js');
-    const pulseOverlay = fs.existsSync(pulsePath) ? fs.readFileSync(pulsePath, 'utf8') : '';
-    const pulseVerMatch = pulseOverlay.match(/const\s+CAPSULE_VERSION\s*=\s*['"]([^'"]+)['"]/);
-    const expectedPulseVer = pulseVerMatch ? pulseVerMatch[1] : '';
-    const i18nExactPath = path.join(__dirname, 'i18n', 'zh-CN.json');
-    let latestExact = {};
-    try {
-      if (fs.existsSync(i18nExactPath)) {
-        const parsedExact = JSON.parse(fs.readFileSync(i18nExactPath, 'utf8'));
-        if (parsedExact && parsedExact.exact && typeof parsedExact.exact === 'object') {
-          latestExact = parsedExact.exact;
-        }
-      }
-    } catch {}
-    const latestExactJson = JSON.stringify(latestExact)
-      .replace(/</g, '\\u003c')
-      .replace(/\u2028/g, '\\u2028')
-      .replace(/\u2029/g, '\\u2029');
+    const {
+      bundle,
+      hansOverlay,
+      expectedHansFp,
+      enhancerOverlay,
+      expectedEnhancerVer,
+      pulseOverlay,
+      expectedPulseVer,
+      exactSig,
+      latestExactJson
+    } = loadHotInjectAssets(__dirname);
 
     const isolatedBridgeExpr = `(function() {
       if (!window.__AGY_I18N_DATA__) return false;
       var latestExact = ${latestExactJson};
+      window.__AGY_ISOLATED_EXACT_SIG__ = ${JSON.stringify(exactSig)};
       if (window.__AGY_I18N_DATA__.exact && latestExact) {
         try { Object.assign(window.__AGY_I18N_DATA__.exact, latestExact); } catch (e) {}
       }
@@ -394,10 +456,14 @@ async function tryHotInject(options = {}) {
         try {
           await sendCdp('Runtime.enable');
           const targetOrigin = new URL(target.url).origin;
+          const exactSigJson = JSON.stringify(exactSig);
+          const preloadCheckExpr = options?.onlyMissing
+            ? `Boolean(window.__AGY_I18N_DATA__ && !(window.__AGY_ISOLATED_LIVE_BRIDGE__ === '2.2.0' && window.__AGY_ISOLATED_EXACT_SIG__ === ${exactSigJson}))`
+            : 'Boolean(window.__AGY_I18N_DATA__)';
           for (const ctx of execContexts) {
             if (ctx?.auxData?.type === 'isolated' && ctx.origin === targetOrigin) {
-              const hasPreload = await evalExpr('Boolean(window.__AGY_I18N_DATA__)', ctx.id).catch(() => null);
-              if (hasPreload?.result?.result?.value === true) {
+              const shouldInjectPreload = await evalExpr(preloadCheckExpr, ctx.id).catch(() => null);
+              if (shouldInjectPreload?.result?.result?.value === true) {
                 await evalExpr(isolatedBridgeExpr, ctx.id).catch(() => null);
               }
             }
