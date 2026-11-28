@@ -1,7 +1,7 @@
 {
   "name": "antigravity-context-viewer",
   "version": "0.8.5",
-  "description": "Google Antigravity（macOS 零改包）增强与远程遥控套件：全中文界面与思考中译、极速手机/电脑跨网遥控（比官方快得多）、快捷口令与一键润色、配额与防卡死自动压缩、高危命令红框拦截。",
+  "description": "专为 macOS 版 Google Antigravity 打造的实用增强套件（不改官方原软件）：全中文界面与思考中译、Dock 图标实时提醒、手机极速遥控与点选问答/权限卡片、快捷提示词与长对话防卡死、高危操作红框拦停。",
   "repository": {
     "type": "git",
     "url": "https://github.com/iamvicliu/antigravity-suite.git"

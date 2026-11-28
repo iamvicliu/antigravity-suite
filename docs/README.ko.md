@@ -2,50 +2,98 @@
 
 [简体中文](../README.md) · [English](README.en.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md)
 
-> **Google Antigravity 데스크톱(macOS)을 위한 100% 무변조 확장 및 원격 제어 스위트입니다. 공식 앱이나 Apple 서명을 전혀 수정하지 않으며, 공식 업데이트와 충돌 없이 언제든 켜고 끌 수 있습니다.**
+> **macOS용 Google Antigravity를 더 편하게: 한국어 사용자도 바로 쓸 수 있는 중국어/영어 즉시 전환 UI, 자리 비움 중 Dock 알림, 초고속 모바일 원격 제어 및 질문·권한 카드 터치 응답, 긴 대화 멈춤 방지.**
+> **메모리 상에서만 실행되며 공식 앱 바이너리나 Apple 서명을 절대 변경하지 않습니다. 공식 업데이트에 영향이 없고 언제든 끌 수 있습니다.**
 
 <p align="center">
-  <img src="../assets/mac-preview.png" alt="Antigravity Suite macOS 데스크톱 미리보기" width="100%">
+  <img src="../assets/mac-preview.png" alt="Antigravity Suite macOS 데스크톱 전체 화면 미리보기" width="100%">
 </p>
+<p align="center"><sub>화면 구성: 대화 빠른 전환, 상단 컨텍스트·할당량 표시, 입력창 빠른 명령 및 우측 하단 내비게이션</sub></p>
 
-## 핵심 기능
-
-1. **🇨🇳 중국어/영어 즉시 전환 (제로 토큰 사고 번역)**
-   - **`⚙️` → `🌐 Language & Appearance`** 에서 재시작 없이 간체 중국어 UI(사고 과정 및 제목 로컬 번역 포함, 토큰 소모 없음)와 영어 원판을 즉시 전환할 수 있습니다(사용자 정의 단축 프롬프트는 한국어로 자유롭게 작성 가능).
-2. **🔔 macOS Dock 읽지 않음 및 상태 알림 (배지 + 반투명 캡슐)**
-   - **다른 창에서 작업해도 한눈에 확인**: 여러 창의 읽지 않음 카운트를 중복 없이 모아 Dock 아이콘에 **우측 상단 파란·빨간 숫자 배지**와 **하단 상태 캡슐(생성 중 / 새 답장 / 승인 대기 / 고위험)**을 표시합니다. **`⚙️` → `🌐 Language & Appearance`** 에서「숫자 배지만 보기」로 전환할 수 있습니다.
-   - **호버 확대 추적 & 자동 정리**: Dock 아이콘 확대 애니메이션에 매끄럽게 따라가며, 창으로 돌아오면 일반 파란 읽지 않음은 자동 해제되고 빨간 승인 대기는 처리 완료 전까지 유지됩니다. 최초 사용 시 **Grant Access** 로 macOS 손쉬운 사용 권한을 허용(Xcode Command Line Tools 필요)하고 **Test Alert** 로 바로 확인하세요.
-
-   <p align="center">
-     <img src="../assets/dock-preview.jpg" alt="macOS Dock 읽지 않음 배지 및 반투명 상태 캡슐 미리보기" width="84%">
-   </p>
-
-3. **📱 초고속 모바일·PC 원격 제어 (공식 대비 압도적 속도)**
-   - **로컬 직결 & 자동 최적 경로**: **`📱 Remote`** QR 코드를 스캔해 홈 화면에 추가하면 전체 화면 PWA 앱처럼 바로 실행됩니다(PC 브라우저는 와이드 화면 자동 지원). 동일 Wi-Fi **LAN** 직결, **Tailscale** 자동 HTTPS, 로컬 탐색, **기본 로그인 없는 Cloudflare 임시 터널(고정 도메인 지원)** 중 가장 빠른 경로를 선택하며 **`⚙️` → `📱 Remote`** 에서 채널별로 제어할 수 있습니다.
-   - **완전한 원격 워크스페이스**: 프로젝트별 기록 탐색(순서 자동 점프 방지 잠금 및 데스크톱 드래그·모바일 전용 정렬 모드 지원), `$HOME` 안전 범위 내 **다중 폴더 프로젝트 생성 및 프로젝트 설정 편집**(이름 변경·연결 폴더 추가/제거, 최소 1개 폴더 유지·안전상 프로젝트 삭제 미제공), PC 와이드 화면 **우측 상시 리사이즈 미리보기 사이드바**(모바일은 우측 전체 높이 드로어, 다중 워크스페이스 전환·안전한 GFM Markdown 렌더링 및 `#L109` 줄 이동「미리보기/소스」전환·강력 격리 샌드박스 HTML/SVG 미리보기 지원), 일반 모델 2단계 및 **`Orchestrator` 3단계(후보 플래너 모델 + `Low / Medium / High / Extra High` 추론 강도, `Gemini 4 Neon` 포함) 캐스케이드 선택**(데스크톱 다중 열·모바일 3단계 슬라이드), 파일·이미지 업로드, 대기열 메시지 관리(즉시 전송/편집/취소), 대화형 승인 카드, 단축 명령 바(**`⚡Send / ✎Insert`**), 긴 메시지·코드 자동 접기(데스크톱 설정 연동) 및 오른쪽 점 배열 내비게이션 레일(탭·스크럽 이동, 좌측 스와이프 방해 없음), 백그라운드 **Web Push 알림(대화 제목·최신 응답/승인 요약·다회차 알림 누적 및 요약 프라이버시 토글 지원) & 아이콘 읽지 않음 배지**, 오입력 방지 `Cmd/Ctrl + Enter` 전송을 지원합니다.
-
-   <p align="center">
-     <img src="../assets/mobile-preview.jpg" alt="모바일 PWA 원격 제어 미리보기" width="82%">
-   </p>
-
-4. **⚡ 입력창 단축 명령 & 프롬프트 최적화 (`⚙️` → `⚡ Chat & Efficiency`)**
-   - **14종 추천 단축 명령** + **인기 템플릿 10종**을 제공하며, 로그를 이어 붙이는 **`Insert`** 와 클릭 즉시 전송하는 **`⚡Send`**(`↵`)를 초안 보호 및 **`⌘/Ctrl + 클릭`** 반전과 함께 지원합니다. **`✨ Optimize` / `↩ Undo`** 다듬기와 **`Tab / →`** 다음 단계 추천도 지원합니다.
-5. **🧰 데스크톱 편의 도구**
-   - **`⌘1`~`⌘9`**(`⌘` 길게 눌러 번호 표시), **`⌘⇧[` / `⌘⇧]`**, **`⌃Tab`** 대화 즉시 전환, 플로팅 내비게이션, **긴 메시지·코드 블록 접기**(긴 코드와 이전 답변을 앞부분 미리보기만 남기고 자동 접기, 스트리밍/최신 답변은 펼침 유지, 모바일 연동·**`⚙️` → `⚡ Chat & Efficiency`** 전환), 미리보기 창 **`Edit` + `⌘S`** 직접 편집, 채팅 내 파일/폴더 링크 **우클릭 메뉴**(디코딩된 로컬 경로·상위 폴더 경로·줄 번호 포함 경로 원클릭 복사 및 Finder 열기) 지원.
-   - **`>_ CLI`** 버튼으로 주요 macOS 터미널에서 `agy` 를 원클릭 실행(CLI 및 업데이트 확인용 로컬 프록시 설정도 **`⚙️` → `🧰 Terminal & Network`** 에서 관리). Antigravity **`2.32.x–2.34.0`** 및 주요 Node 버전 매니저와 호환됩니다.
-6. **📊 컨텍스트 모니터, 240K 자동 압축 & 듀얼 할당량 캡슐**
-   - 우측 상단 컨텍스트 링(512K 자동 압축 기준), 52주 히트맵, **Gemini 4 / Claude** 5시간 및 주간 한도(`G4` / `C`)와 함께 실시간 속도(`tok/s`), API 참고 비용(`$`), 하단 펄스 캡슐을 기본으로 표시해 유용한 지표를 한눈에 보여줍니다. 미니멀 UI를 원하면 **`⚙️` → `🌐 Language & Appearance`** 에서 항목별 끄기 및 위치 전환(**우측 상단만 / 입력창 캡슐 / 동시 표시(기본)**)이 가능하며, 요금제·통화는 **`⚙️` → `📊 Plan & Subscription`** 에서 설정합니다.
-   - 하단 캡슐은 캐시 적중률과 생성 속도를 실시간 표시하며 **240K / 328K 고수위**나 캐시 만료 시 경고와 원클릭 **`⚡ /compact`** 버튼을 강조합니다(상단 전용 모드에서는 평상시 숨김·경고 시 자동 부상). 기본 활성화된 **240K 자동 압축**은 유휴 시 `/compact` 를 자동 실행합니다(**`⚙️` → `⚡ Chat & Efficiency`** 에서 전환).
-7. **🛡️ 위험 명령 빨간 테두리 차단**
-   - `rm -rf`, `git reset --hard`, `git clean -f`, `git push`, `sudo`, `kill -9`, `DROP/DELETE`, `op item` 등 고위험 명령 전에는 자동 승인이 켜져 있어도 빨간 테두리로 멈추고 수동 확인을 받습니다.
-8. **🔄 업데이트 자동 감지 & 원클릭 즉시 적용**
-   - GitHub 새 버전을 자동 확인해 **`⚙️`** 에 빨간 점을 띄우며, **Update Now** 를 누르면 재시작 없이 즉시 반영됩니다(`git clone` 설치 기준).
+바로가기: [핵심 기능](#핵심-기능) · [1분 설치](#1분-설치macos) · [일상 명령 및 제거](#일상-명령-및-제거) · [보안 원칙](#보안-원칙) · [고급 및 개발자 안내](#고급-및-개발자-안내)
 
 ---
 
-## 🚀 무변조 설치 방법 (macOS)
+## 핵심 기능
 
-필요 환경: **macOS**, **Google Antigravity**(`2.32.x–2.34.0`), **Node.js `22.4.0+`**
+### 1. 🇨🇳 간체 중국어 / 영어 UI 즉시 전환 (토큰 소모 없음)
+
+- 메뉴와 설정 창뿐만 아니라 AI의 영어 Thinking 과정과 사이드바 대화 제목도 로컬 캐시로 번역하여 **모델 할당량을 소모하지 않습니다**.
+- 펼쳐서 읽는 중인 사고 과정은 새 메시지 수신 시 접히지 않으며, 직접 이름을 바꾼 대화 제목은 그대로 유지됩니다.
+- **`⚙️` → `🌐 Language & Appearance`** 에서 재시작 없이 언제든 원래 영어 UI로 전환할 수 있습니다.
+
+### 2. 🔔 macOS Dock 미확인 및 상태 알림
+
+> **웹 서핑이나 메신저 확인 중에도 화면을 오가지 않고 Dock 아이콘만 봐도 진행 상태와 승인 대기를 바로 파악할 수 있습니다.**
+
+<p align="center">
+  <img src="../assets/dock-preview.jpg" alt="macOS Dock 미확인 배지 및 상태 캡슐 실제 화면" width="86%">
+</p>
+
+| 현재 상태 | 우측 상단 배지 | 하단 캡슐(실제 UI 표기) | 설명 |
+| :--- | :--- | :--- | :--- |
+| 답변 생성 중(미확인 없음) | — | 🔵 `Working` / `生成中` | 백그라운드에서 작업 진행 중 |
+| 완료된 새 답변 있음 | 🔵 파란 숫자 | 🔵 `Unread` / `新回复` | 여러 창 중복 제거 후 개수 합산 표시 |
+| 작업 또는 카드 승인 대기 | 🔴 빨간 숫자 | 🔴 `Approve` / `待审批` | 사용자 확인 필요 |
+| 고위험 명령 경고 대기 | 🔴 빨간 경고 | 🚨 `High Risk` / `高危待批` | 처리할 때까지 최우선 상주 |
+
+- **창으로 돌아오면 자동 해제, 승인 알림은 유지**: 창으로 복귀하면 파란 미확인 배지는 자동 해제되며 빨간 승인 배지는 처리 전까지 유지됩니다(**`⚙️` → `🌐 Language & Appearance`** 에서 숫자 배지만 표시 모드로 전환 가능).
+- **독립 서명 헬퍼(`macOS 13.0+`)**: 전용 서명 앱인 **`AntigravityDockOverlay.app`** 을 통해 재시작이나 앱 업데이트 후에도 손쉬운 사용 권한이 풀리지 않습니다. 최초 사용 시 **Grant Access** 를 눌러 시스템 설정의 손쉬운 사용에서 **`AntigravityDockOverlay`** (또는 `Antigravity`)를 허용하고 **Test Alert** 로 바로 미리 볼 수 있습니다.
+
+### 3. 📱 모바일 / PC 초고속 원격 제어 (공식보다 훨씬 빠름)
+
+> **PC 앞을 떠나 있어도 진행 상황 확인, 메시지 전송, 선택 카드 응답까지 모두 가능하며 같은 Wi-Fi에서는 즉시 연결, 외출 시에는 암호화 터널로 자동 전환됩니다.**
+
+<p align="center">
+  <img src="../assets/mobile-preview.jpg" alt="모바일 PWA 원격 제어 화면 미리보기" width="88%">
+</p>
+
+- **QR 스캔 후 네이티브 앱처럼 사용**: 우측 상단 **`📱 Remote`** 에서 QR을 스캔해 홈 화면에 추가하면 전체 화면으로 동작하며, 좌우 스와이프 대화 전환, 이미지/파일 첨부, 웹 푸시 알림 및 홈 아이콘 배지(내용 숨김 옵션 포함)를 지원합니다.
+- **수백 턴 대화도 끊김 없이 즉시 전환**: LAN 직접 연결과 고성능 캐싱으로 여러 대화를 오가도 지연 없이 열리며 데스크톱의 백그라운드 작업을 방해하지 않습니다.
+- **모바일에서 질문·권한 카드 직접 터치**: 단일/다중 선택, 직접 입력 질문 카드와 권한 확인 카드를 폰에서 바로 눌러 제출할 수 있으며, **데스크톱이 다른 대화에 머물러 있어도 백그라운드 대기 중인 대화의 카드를 불러와 안전하게 처리합니다.**
+- **완벽한 워크스페이스 및 대기열 제어**: 프로젝트 순서 고정·재정렬, 다중 폴더 프로젝트 생성/수정, 파일/코드/웹 미리보기, 모델 및 추론 깊이 변경, 대기 중인 메시지 즉시 전송/수정/취소 지원(PC 브라우저에서는 2단 와이드 화면, `Enter` 줄바꿈, `Cmd/Ctrl + Enter` 전송).
+
+### 4. ⚡ 빠른 프롬프트 및 원클릭 문구 다듬기
+
+<p align="center">
+  <img src="../assets/composer-preview.png" alt="빠른 프롬프트 및 원클릭 다듬기 화면" width="96%">
+</p>
+
+- **기본 명령 14종 + 인기 템플릿 10종** 내장, **`⚙️` → `⚡ Chat & Efficiency`** 에서 자유롭게 추가·편집할 수 있습니다.
+- **입력 vs ⚡즉시 전송 구분**: 입력창에 작성 중인 초안이 있을 때는 자동으로 입력 전용으로 바뀌어 실수 전송을 막습니다(`⌘/Ctrl + 클릭`으로 반전).
+- **문장 다듬기 & 다음 문장 추천**: 가벼운 모델로 구어체 요청을 명확하게 정리하고(`↩` 되돌리기 지원), 응답 완료 후 **`Tab` / `→`** 키로 상황에 맞는 후속 지시를 바로 채울 수 있습니다.
+
+### 5. 📊 대화 멈춤 방지 압축, 할당량 대시보드 및 고위험 차단
+
+<p align="center">
+  <img src="../assets/quota-preview.png" alt="상단 컨텍스트 링, 할당량 배지 및 하단 상태 바" width="84%">
+</p>
+
+- **대화가 멈추기 전에 미리 슬림화**: 문맥이 가득 차 수 분간 멈추기 전에 하단 바가 미리 경고하고 원클릭 **`⚡ /compact`** 및 유휴 시 자동 압축을 실행합니다(**`⚙️` → `⚡ Chat & Efficiency`** 에서 설정 가능).
+- **할당량과 속도 한눈에 보기**: 상단 원형 게이지, **Gemini 4 / Claude** 5시간·주간 한도와 초기화 카운트다운, 실시간 속도와 참고 비용을 기본 표시합니다(미니멀 모드는 **`⚙️` → `🌐 Language & Appearance`**, 요금제 설정은 **`⚙️` → `📊 Plan & Subscription`**).
+- **엄격한 고위험 차단**: 파괴적인 명령은 빨간 경고 테두리로 차단합니다. **안전 작업 자동 승인을 켜두더라도 고위험 명령, 질문 선택 카드, 권한 확인 창은 절대 자동으로 클릭하지 않습니다.**
+
+### 6. 🧰 데스크톱 편의 도구 및 원클릭 업데이트
+
+<p align="center">
+  <img src="../assets/shortcuts-preview.png" alt="Cmd+1..9 빠른 대화 전환 및 플로팅 내비게이션" width="58%">
+</p>
+
+| 도구 | 단축키 / 위치 | 편리한 점 |
+| :--- | :--- | :--- |
+| **대화 빠른 전환** | `⌘1`–`⌘9` / `⌘⇧[` / `⌘⇧]` / `⌃Tab` | `⌘` 를 길게 눌러 번호 배지를 보고 상위 9개 대화로 바로 이동 |
+| **긴 메시지·코드 블록 접기** | **`⚙️` → `⚡ Chat & Efficiency`** | 긴 코드 블록과 이전 답변을 자동 접기(최신 답변은 펼침 유지), 모바일 동기화 |
+| **플로팅 탐색 바** | 대화 영역 우측 | 맨 위, 맨 아래, 이전/다음 턴으로 한 번에 이동 |
+| **미리보기 즉시 편집** | 미리보기 창 `Edit` + `⌘S` | Markdown 문서나 코드를 바로 수정·저장 |
+| **통합 설정 및 5종 테마** | 우측 상단 **`⚙️`** | 모든 기능을 한곳에서 관리하며 다크/라이트 및 색상을 모바일과 연동 |
+
+- **재시작 없는 즉시 업데이트**: GitHub에 새 버전이 올라오면 **`⚙️`** 에 빨간 점이 켜지며 클릭 한 번(또는 `ag-context-meter update`)으로 바로 적용됩니다(`git clone` 설치 시 지원).
+
+---
+
+## 1분 설치 (macOS)
+
+**macOS** + **Google Antigravity (`2.32.x–2.36+` 지원)** + **Node.js `22.4.0+`** 환경에서 동작합니다.
 
 ```bash
 git clone https://github.com/iamvicliu/antigravity-suite.git ~/.local/share/antigravity-suite
@@ -53,10 +101,7 @@ cd ~/.local/share/antigravity-suite
 ./scripts/setup-macos-cdp.sh
 ```
 
-> 선택 옵션: `--no-auto`(자동 실행 제외, `ag-context-meter install-launcher` 로 `~/Applications` 에 실행 앱 생성 가능), `--no-remote`(원격 서버 끄기).
-> **Windows / Linux**: `--remote-debugging-port=9222` 옵션으로 Antigravity 실행 후 클론 폴더에서 `node cli.js live` 를 실행하세요.
-
-`~/.local/bin` 을 `PATH` 에 추가하고 상태를 확인합니다:
+필요 시 `~/.local/bin` 을 `PATH` 에 추가하고 상태를 확인하세요:
 
 ```bash
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
@@ -64,44 +109,70 @@ source ~/.zshrc
 ag-context-meter status
 ```
 
-> **첫 설치 안내 (`v2.33.0+`)**: 최신 Antigravity 는 기본적으로 디버깅 포트가 꺼져 있습니다. `📱 Remote` 와 `⚙️` 가 보이지 않으면 **`⌘Q` 로 완전히 종료 후 한 번 다시 실행**(또는 `ag-context-meter restart`)하세요.
+> 설치 직후 **`📱 Remote`** 와 **`⚙️`** 가 보이지 않으면 **`⌘Q` 로 Antigravity를 완전히 종료한 뒤 다시 실행**하거나 `ag-context-meter restart` 를 실행하세요.
 
 ---
 
-## 🛠️ 일상 명령어 및 완전 제거
+## 일상 명령 및 제거
+
+> **구분 안내**: `stop` 은 **이번 실행에만 일시 해제**, `auto-off` 는 **이후 실행 시 자동 로드 끄기**입니다.
 
 | 명령어 | 설명 |
 | :--- | :--- |
-| `ag-context-meter status` | 활성 기능, 자동 실행 상태 및 공식 앱 무결성 확인 |
-| `ag-context-meter remote` | QR 코드, 페어링 주소, 터널 상태 및 연결 기기 출력 |
-| `ag-context-meter live` | 실행 중인 Antigravity 창에 즉시 적용 (`--no-remote` 로 원격 끄기) |
-| `ag-context-meter restart` | `v2.33.0+` 환경에서 Antigravity 안전 재시작 및 적용 |
-| `ag-context-meter update` | 최신 버전을 받아 재시작 없이 현재 창에 즉시 반영 |
+| `ag-context-meter status` | 활성 기능 및 공식 앱 무변조 확인 |
+| `ag-context-meter remote` | 터미널에서 QR 코드, 연결 URL 및 터널 상태 확인 |
+| `ag-context-meter update` | 최신 업데이트를 받아 재시작 없이 바로 반영 |
 | `ag-context-meter stop` | 이번 세션 동안만 확장 기능을 일시 해제 |
 | `ag-context-meter auto-off` / `auto-on` | 실행 시 자동 적용 비활성화 또는 재활성화 |
-| `ag-context-meter install-launcher` | `~/Applications` 에 선택형 독립 실행기 앱 생성 |
+| `ag-context-meter restart` | 확장 기능을 포함해 Antigravity 안전 재시작 |
 
-**완전 제거 방법**: `ag-context-meter auto-off` 실행 후 아래 항목 삭제:
-- `~/Library/LaunchAgents/com.$(id -un).ag-live-helper.plist`
-- `~/Applications/Antigravity 增强启动器.app`
-- `~/.local/bin/ag-context-meter`
-- `~/.local/share/antigravity-suite` (기존 `antigravity-context-viewer` 폴더가 있다면 함께 삭제)
-- *선택*: 캐시와 설정까지 삭제하려면 `rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigravity-context-meter`
-
----
-
-## 🔒 보안 원칙
-
-- **공식 앱 무변조**: 기존 패키지 변조 및 바이너리 패치 코드는 완전히 제거되었으며, 앱 바이너리나 Apple 서명 변경 없이 메모리 상에서만 실행됩니다.
-- **채널 제어 및 48자리 랜덤 암호**: 비활성화된 채널 접근은 차단되며 모든 요청에 재설정 가능한 48자리 랜덤 암호를 검증하고, 고정 터널 토큰은 로컬에만 저장됩니다.
-- **경로 접근 제한**: 파일 편집과 탐색은 `$HOME` 및 등록된 워크스페이스 내부로 엄격히 제한되어 시스템 폴더나 인증 저장소(`.ssh`, `.gnupg`, `1Password`, `Antigravity.app`)에 접근하지 못합니다.
-
----
-
-## 🧪 테스트 및 기여자
+**완전 제거 방법 (2단계, 공식 앱은 그대로 유지)**:
 
 ```bash
-npm run test:suite
+# 1단계: 자동 실행 해제 및 스위트 파일 삭제
+ag-context-meter auto-off
+rm -f ~/Library/LaunchAgents/com.$(id -un).ag-live-helper.plist
+rm -rf ~/Applications/"Antigravity 增强启动器.app" ~/.local/bin/ag-context-meter ~/.local/share/antigravity-suite ~/.local/share/antigravity-context-viewer
+```
+*(독립 런처를 생성한 경우 실제 생성된 중국어 앱 이름 `Antigravity 增强启动器.app` 을 정확히 삭제하기 위해 파일명을 유지했습니다.)*
+
+```bash
+# 2단계(선택): 로컬 캐시, 설정 및 AntigravityDockOverlay.app 삭제
+rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigravity-context-meter
 ```
 
-QR 페어링, 원격 제어 및 성능 개선에 기여한 [@hubo1989](https://github.com/hubo1989), [@Shens](https://github.com/Shens) 님께 감사드립니다. 자세한 안내와 업스트림 목록은 **[简体中文 README](../README.md)** 와 **[English README](README.en.md)** 를 참고하세요. [MIT License](../LICENSE) 를 따릅니다.
+---
+
+## 보안 원칙
+
+- **공식 앱 무변조**: 기존 패키지 변조 및 바이너리 패치 코드는 완전히 제거되었으며, 앱 바이너리나 Apple 서명 변경 없이 메모리 상에서만 실행되고 자동 컴플라이언스 검증을 거칩니다.
+- **채널 제어 및 48자리 랜덤 암호**: 비활성화된 채널 접근은 차단되며 모든 요청에 재설정 가능한 48자리 랜덤 암호를 검증합니다(**`⚙️` → `📱 Remote`** 에서 즉시 재발급). 고정 터널 토큰은 로컬에만 저장됩니다.
+- **로컬 보관 및 `$HOME` 경계**: 파일 탐색과 편집은 `$HOME` 및 등록된 워크스페이스 내부로 엄격히 제한되어 시스템 폴더나 인증 저장소(`.ssh`, `.gnupg`, `1Password`, `Antigravity.app`)에 접근하지 못합니다.
+
+---
+
+## 고급 및 개발자 안내
+
+<details>
+<summary>⚙️ 설치 옵션, 전체 CLI 명령 및 개발자 도구</summary>
+
+- **설치 옵션**: `--no-auto` (자동 실행 등록 건너뛰기, `ag-context-meter install-launcher` 로 `~/Applications` 런처 생성 가능), `--no-remote` (원격 서버 비활성화).
+- **추가 명령어**: `live [--no-remote]`, `open` / `launch [--force]`, `check`, `status --json`, `remote --tunnel on|off --reset-token --json`, `install-launcher`, `upstreams`.
+- **개발자 도구**: 대화 내 파일/폴더 링크 **우클릭 메뉴**(디코딩된 경로·폴더·`path:line` 복사 및 Finder 열기), **`>_ CLI`** (`agy`) 실행기 및 **`⚙️` → `🧰 Terminal & Network`** 프록시 설정.
+- **Windows / Linux**: `--remote-debugging-port=9222` 옵션으로 실행한 뒤 `node cli.js live` 로 연결하고 `node cli.js dispose` 로 해제합니다.
+
+</details>
+
+<details>
+<summary>🔧 동작 원리, 고위험 차단 규칙 및 사용자 지정 도메인 문제 해결</summary>
+
+- **압축 기준**: `512K` 한도를 기준으로 계산하며 `240K / 328K` 도달 또는 캐시 저하 시 경고 및 `/compact` 를 실행합니다.
+- **원격 및 터널**: 안전한 GFM Markdown 미리보기(`#L109` 라인 이동), 샌드박스 HTML/SVG 미리보기, 3단계 `Orchestrator` 모델 선택, 우측 대화 점프 레일, 다중 폴더 프로젝트 관리를 지원합니다. Cloudflare Zero Trust 자체 도메인 사용 시 **Public Hostname** 을 `http://127.0.0.1:18765` 로 지정하세요(`*.cloudflareaccess.com` 또는 `/#/NoAuth` 에서 멈추면 무로그인 임시 터널로 전환하세요).
+- **고위험 차단 명령 예시**: `rm -rf`, `git reset --hard`, `git clean -f`, `git push`, `sudo`, `kill -9`, `DROP/DELETE`, `op item` 등.
+- **테스트**: `npm run test:suite` 로 전체 단위 테스트와 개인정보·규정 준수 검사를 실행합니다.
+
+</details>
+
+### 기여자 및 라이선스
+
+QR 페어링, 원격 제어 및 성능 개선에 기여한 [@hubo1989](https://github.com/hubo1989), [@Shens](https://github.com/Shens) 님께 감사드립니다. 자세한 안내와 업스트림 목록은 **[중국어(간체) README](../README.md)** 와 **[English README](README.en.md)** 를 참고하세요. [MIT License](../LICENSE) 를 따릅니다.
