@@ -5345,10 +5345,20 @@ test('需求 21: Tab 补全 8 字截断悬停完整展示、单色 SVG 上方优
     const mobileScript = mobileHtml.match(/<script>([\s\S]*?)<\/script>/);
     assert.doesNotThrow(() => new vm.Script(mobileScript[1]), 'mobileHtml 内联脚本语法必须无误');
 
-    saveRemoteTunnelConfig({ remoteDisplay: { showUsagePanel: false, showThinking: false } });
+    assert.equal(DEFAULT_REMOTE_DISPLAY_CONFIG.showThinking, false, '远程端默认应隐藏原始思考过程折叠区');
+    assert.ok(
+      mobileHtml.includes('body.hide-thinking .thought-box,body.hide-thinking .msg.assistant.is-thought-only{display:none!important}'),
+      '隐藏思考过程时应同步隐藏纯思考空气泡'
+    );
+    assert.ok(
+      mobileHtml.includes('showThinking: raw.showThinking === true'),
+      '客户端 getEffectiveDisplayConfig 应默认隐藏思考过程且支持显式开启'
+    );
+
+    saveRemoteTunnelConfig({ remoteDisplay: { showUsagePanel: false, showThinking: true } });
     const persistedInfo = buildRemoteInfo();
     assert.equal(persistedInfo.remoteDisplay.showUsagePanel, false);
-    assert.equal(persistedInfo.remoteDisplay.showThinking, false);
+    assert.equal(persistedInfo.remoteDisplay.showThinking, true);
     assert.equal(persistedInfo.remoteDisplay.showContextPanel, true);
 
     const tunnelCtrl = createCloudflareTunnelController();
@@ -6398,7 +6408,7 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     // 4c. 回归验证分页缓存 extraConvMap 持续同步与清理：状态变化、查看清未读、归档与晚识别 Subagent 移除
     const btn240Init = convListEl.querySelector('button[data-cid="conv-root-240"]');
     assert.ok(btn240Init?.classList.contains('is-unread'), '分页项 #240 初始应带未读标记');
-    assert.ok((btn240Init?.textContent || '').includes('运行中'), '分页项 #240 初始应显示运行中状态');
+    assert.ok(Boolean(btn240Init?.querySelector?.('.conv-run-dots')), '分页项 #240 初始应显示运行中四圆点图标');
     btn240Init.click();
     await new Promise((r) => setTimeout(r, 40));
     convListEl.querySelector('button[data-cid="conv-root-001"]').click();
@@ -6419,7 +6429,7 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
 
     const btn240Synced = convListEl.querySelector('button[data-cid="conv-root-240"]');
     assert.ok(btn240Synced);
-    assert.equal((btn240Synced.textContent || '').includes('运行中'), false, '分页项 #240 后台完成后状态应同步更新');
+    assert.equal(Boolean(btn240Synced.querySelector?.('.conv-run-dots')), false, '分页项 #240 后台完成后状态应同步更新');
     assert.equal(btn240Synced.classList.contains('is-unread'), false, '分页项 #240 未读标记应保持已读');
     assert.equal(convListEl.querySelector('button[data-cid="conv-root-241"]'), null, '已归档的分页项 #241 应从前端缓存与列表移除');
     assert.equal(convListEl.querySelector('button[data-cid="conv-root-242"]'), null, '后续识别出的 Subagent #242 应从前端缓存与列表移除');
@@ -15448,9 +15458,10 @@ test('会话列表多态状态显示升级：未读蓝色光晕圆点、待审�
     assert.doesNotThrow(() => new vm.Script(scripts[i][1], { filename: `mobile-app-28-script-${i}.js` }));
   }
   assert.ok(html.includes('.conv-unread-dot{') && html.includes('var(--unread-dot)') && html.includes('var(--unread-glow)'));
-  assert.ok(html.includes('.conv-bell-indicator{') && html.includes('.conv-bell-dot{'));
+  assert.ok(html.includes('.conv-wait-indicator{') && html.includes('.conv-wait-dot{'));
+  assert.ok(html.includes('.conv-run-dots{'));
 
-  // 2. 在 VM 中提取并实测 renderConvItemHtml 五态渲染语义与优先级
+  // 2. 在 VM 中提取并实测 renderConvItemHtml 四态单行渲染语义与优先级（P1 #51 方案 3A）
   const startIdx = html.indexOf('function formatRelTime(ts)');
   const endIdx = html.indexOf('const FOLDER_ICON_SVG');
   assert.ok(startIdx > 0 && endIdx > startIdx);
@@ -15459,26 +15470,31 @@ test('会话列表多态状态显示升级：未读蓝色光晕圆点、待审�
   vm.runInContext(html.slice(startIdx, endIdx) + '\nglobalThis.__renderConv = renderConvItemHtml;', ctx);
   const now = Date.now();
 
-  // 2a. 已完成且有新产出（idle + unread）：行尾展示蓝色光晕圆点，严禁显示「运行中」
-  const unreadHtml = ctx.__renderConv({ id: 'c-unread', title: '完成任务', status: 'idle', unread: true, updatedAt: now - 7 * 60000 }, false);
-  assert.ok(unreadHtml.includes('class="conv-unread-dot"'), '已完成未读会话应在行尾展示蓝色光晕圆点');
+  // 2a. 已完成且有新产出（idle + unread）：行尾单一槽位展示紫色光晕圆点，无左侧重复 c-dot，严禁显示「运行中」
+  const unreadHtml = ctx.__renderConv({ id: 'c-unread', title: '完成任务', projectName: 'Alpha', status: 'idle', unread: true, updatedAt: now - 7 * 60000 }, false);
+  assert.ok(unreadHtml.includes('class="conv-unread-dot"'), '已完成未读会话应在行尾展示紫色光晕圆点');
   assert.ok(unreadHtml.includes('is-unread'));
+  assert.ok(!unreadHtml.includes('class="c-dot'), '方案 3A 应移除左侧重复状态圆点');
+  assert.ok(!unreadHtml.includes('class="c-sub"'), '项目分组内会话应保持单行紧凑布局');
   assert.ok(!unreadHtml.includes('运行中'), '已完成未读会话严禁误显示运行中');
+  const withProjHtml = ctx.__renderConv({ id: 'c-unread-p', title: '完成任务', projectName: 'Alpha', status: 'idle', unread: true, updatedAt: now - 7 * 60000 }, true);
+  assert.ok(!withProjHtml.includes('class="c-sub"'), 'showProjectName=true 时同样必须严格保持单行布局不输出 .c-sub');
+  assert.ok(withProjHtml.includes('title="Alpha · 完成任务"'), 'showProjectName=true 时项目名应通过 title 属性保留提示');
 
-  // 2b. 待用户选择/审批（waiting）：行尾展示带提醒圆点的铃铛图标（优先级高于 unread）
+  // 2b. 待用户选择/审批（waiting）：行尾展示圆圈问号+紫点图标（优先级高于 unread）
   const waitHtml = ctx.__renderConv({ id: 'c-wait', title: '等待审批', status: 'waiting', unread: true, updatedAt: now - 5 * 60000 }, false);
-  assert.ok(waitHtml.includes('class="conv-bell-indicator"') && waitHtml.includes('class="conv-bell-dot"'), '待确认/审批会话应在行尾展示铃铛提醒图标');
-  assert.ok(!waitHtml.includes('class="conv-unread-dot"'), 'waiting 强提醒优先级应高于未读蓝点');
+  assert.ok(waitHtml.includes('class="conv-wait-indicator"') && waitHtml.includes('class="conv-wait-dot"'), '待确认/审批会话应在行尾展示圆圈问号+紫点图标');
+  assert.ok(!waitHtml.includes('class="conv-unread-dot"'), 'waiting 强提醒优先级应高于未读紫点');
 
-  // 2c. 运行中（running）：严格显示运行中徽章
+  // 2c. 运行中（running）：右侧单一槽位展示 2×2 动态四圆点
   const runHtml = ctx.__renderConv({ id: 'c-run', title: '进行中', status: 'running', statusLabel: '运行中', unread: true, updatedAt: now - 60000 }, false);
-  assert.ok(runHtml.includes('class="c-badge running"') && runHtml.includes('运行中'));
-  assert.ok(!runHtml.includes('class="conv-unread-dot"'), '运行中会话不得显示已完成未读蓝点');
+  assert.ok(runHtml.includes('class="conv-run-dots"') && runHtml.includes('<i></i><i></i><i></i><i></i>'), '运行中会话应在右侧槽位展示 2×2 动态四圆点');
+  assert.ok(!runHtml.includes('class="conv-unread-dot"'), '运行中会话不得显示已完成未读紫点');
 
-  // 2d. 空闲已读（idle + !unread）：仅展示克制相对时间，无蓝点无铃铛无徽章
+  // 2d. 空闲已读（idle + !unread）：仅展示克制相对时间，无紫点无问号无四圆点
   const readHtml = ctx.__renderConv({ id: 'c-read', title: '已读任务', status: 'idle', unread: false, updatedAt: now - 7 * 60000 }, false);
   assert.ok(readHtml.includes('<span class="c-time">7m</span>'));
-  assert.ok(!readHtml.includes('conv-unread-dot') && !readHtml.includes('conv-bell-indicator') && !readHtml.includes('c-badge'));
+  assert.ok(!readHtml.includes('conv-unread-dot') && !readHtml.includes('conv-wait-indicator') && !readHtml.includes('conv-run-dots') && !readHtml.includes('c-badge'));
 
   // 2e. 异常态（error）：展示独立异常徽章
   const errHtml = ctx.__renderConv({ id: 'c-err', title: '报错任务', status: 'error', statusLabel: '异常', unread: false, updatedAt: now - 10 * 60000 }, false);
@@ -20191,11 +20207,14 @@ test('彻底修复排队消息在远程端不显示与操作闭环 (#40)', async
     assert.equal(sameDesktopSnap.isolated, false);
     assert.equal(sameDesktopSnap.queuedMessages.length, 2, '同会话请求必须保留桌面 DOM 队列');
 
-    // 2) 桌面与目标会话不同时，fetchIsolatedConversationSnapshot 绝不混入桌面 DOM 队列，由服务端队列补齐
+    // 2) 桌面与目标会话不同时，fetchIsolatedConversationSnapshot 绝不混入桌面 DOM 队列，由服务端队列补齐；且 model 必须优先跟随实时 baseSnap.model（不被历史轨迹模型覆盖）
     const isoFromOverlay = await enhancer.getMobileSnapshotAsync({ conversationId: bgConvId });
     assert.equal(isoFromOverlay.isolated, true);
     assert.equal(isoFromOverlay.sessionId, bgConvId);
     assert.equal(isoFromOverlay.queuedMessages.length, 0, '桌面与目标会话不同时 fetchIsolatedConversationSnapshot 不得混入桌面 DOM 队列');
+    if (sameDesktopSnap.model) {
+      assert.equal(isoFromOverlay.model, sameDesktopSnap.model, '隔离会话顶层 model 必须优先跟随当前实时选中模型而非历史轨迹旧模型');
+    }
 
     // 3) 隔离读取失败进入 catch 分支时同样不得残留桌面 DOM 队列
     const errIsoFromOverlay = await enhancer.getMobileSnapshotAsync({ conversationId: bgErrConvId });
@@ -25849,7 +25868,7 @@ test('彻底终结远程端重复二次回复：Stop hook 拦截稿过滤、权�
     },
     {
       type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
-      systemMessage: { message: 'Stop hook blocked termination: [军团钩子] 第 0 轮验收：rework' }
+      systemMessage: { message: 'Stop hook blocked termination: [Hook] 第 0 轮验收：rework' }
     },
     {
       type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
@@ -25870,19 +25889,23 @@ test('彻底终结远程端重复二次回复：Stop hook 拦截稿过滤、权�
       }
     }
   ];
+  // 1a. P0 #55：官方客户端保留全部非 ERROR 的 PLANNER_RESPONSE 正文（严禁因后继 Stop hook 误吞正式长回复），并对可读 Stop hook 渲染轻量折叠提示条
   const extractedStopHook = extractMessagesFromTrajectorySteps(stopHookSteps);
   assert.deepEqual(
     extractedStopHook.map((m) => m.id),
-    ['t-u-0', 't-a-3', 't-a-5'],
-    '被 Stop hook 拦截的 r0 草稿 t-a-1 必须隐藏，正常进度与最终回复必须保留'
+    ['t-u-0', 't-a-1', 't-sys-2', 't-a-3', 't-a-5'],
+    'Stop hook 前置正式回复 t-a-1 必须完整保留，且可读 Stop hook 节点生成轻量折叠系统提示 t-sys-2'
   );
+  assert.equal(extractedStopHook[2].role, 'system-notice');
+  assert.equal(extractedStopHook[2].noticeKind, 'stop-hook');
+  assert.ok(extractedStopHook[2].detail.includes('Stop hook blocked termination'));
   assert.deepEqual(
-    extractedStopHook[2].thoughts,
+    extractedStopHook[4].thoughts,
     ['第 0 轮分析思考', '运行测试等待', '最终总结思考'],
-    '隐藏被拦截草稿时不得丢失其 thinking 思考步骤'
+    '保留全部正式回复的同时不得丢失同轮思考步骤'
   );
 
-  // 1b. 反例保护：含 toolCalls、普通 [plan review] 正文中引用提及、以及末尾未拦截回复均不得误隐藏；仅剩被拦截草稿时保留纯思考卡
+  // 1b. 反例与 ERROR 过滤：仅 CORTEX_STEP_STATUS_ERROR 跳过，所有正常回复均保留
   const stopHookAntiHideSteps = [
     { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '核对边界' } },
     {
@@ -25898,6 +25921,11 @@ test('彻底终结远程端重复二次回复：Stop hook 拦截稿过滤、权�
     },
     {
       type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_ERROR',
+      plannerResponse: { response: '异常中断步骤不应作为正式回复展示' }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
       plannerResponse: { response: '计划复核前的正常汇报。' }
     },
     {
@@ -25908,35 +25936,33 @@ test('彻底终结远程端重复二次回复：Stop hook 拦截稿过滤、权�
   const antiHideExtracted = extractMessagesFromTrajectorySteps(stopHookAntiHideSteps);
   assert.deepEqual(
     antiHideExtracted.map((m) => m.id),
-    ['t-u-0', 't-a-1', 't-a-3'],
-    '含 toolCalls 的步骤与普通 [plan review] 正文中提及 Stop hook 的前序回复均不得误隐藏'
+    ['t-u-0', 't-a-1', 't-sys-2', 't-a-4'],
+    '非 ERROR 正式回复全部保留、ERROR 步骤过滤、可读 Stop hook 生成折叠条、非 Stop hook 系统消息不误生成折叠条'
   );
 
   const blockedOnlyMsgs = extractMessagesFromTrajectorySteps([
     { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '返工中' } },
     {
       type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      plannerResponse: { thinking: '草稿阶段思考', response: '被拦截的草稿回复' }
+      plannerResponse: { thinking: '草稿阶段思考', response: '完整千字主回复' }
     },
     {
       type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
       systemMessage: { message: 'Stop hook blocked termination: rework' }
     }
   ]);
-  assert.equal(blockedOnlyMsgs.length, 2);
-  assert.equal(blockedOnlyMsgs[1].id, 't-think-end');
-  assert.equal(blockedOnlyMsgs[1].text, '');
+  assert.deepEqual(blockedOnlyMsgs.map((m) => m.id), ['t-u-0', 't-a-1', 't-sys-2']);
+  assert.equal(blockedOnlyMsgs[1].text, '完整千字主回复');
   assert.equal(blockedOnlyMsgs[1].thoughtText, '草稿阶段思考');
 
-  // 1c. 压缩清空（CORTEX_STEP_STATUS_CLEARED）后 systemMessage 已被剥离的 Stop hook 拦截稿须满足全部联合结构不变量才隐藏，
-  // 且以下反例（即使同 executionId、无 startedAt、createdAt === completedAt）一律不得误隐藏正常回复
+  // 1c. 压缩清空（CORTEX_STEP_STATUS_CLEARED）后 systemMessage 已被剥离时不生成空折叠条，且所有非 ERROR 正式回复全部保留
   const clearedStopHookSteps = [
     { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '修完 3 个 bug' } },
     {
       type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
       status: 'CORTEX_STEP_STATUS_CLEARED',
       metadata: { executionId: 'exec-1' },
-      plannerResponse: { thinking: 'r0 思考', response: '已把 3 处 Bug 全部修完（CLEARED 拦截稿）。' }
+      plannerResponse: { thinking: 'r0 思考', response: '已把 3 处 Bug 全部修完（CLEARED 正式回复）。' }
     },
     {
       type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
@@ -25975,255 +26001,25 @@ test('彻底终结远程端重复二次回复：Stop hook 拦截稿过滤、权�
   const clearedExtracted = extractMessagesFromTrajectorySteps(clearedStopHookSteps);
   assert.deepEqual(
     clearedExtracted.map((m) => m.id),
-    ['t-u-0', 't-a-3', 't-a-5'],
-    'CLEARED 态下满足全部联合结构不变量的 Stop hook 拦截稿 t-a-1 必须隐藏，含 startedAt 的正常等待唤醒 t-a-3 必须保留'
+    ['t-u-0', 't-a-1', 't-a-3', 't-a-5'],
+    'CLEARED 态下无可读 systemMessage 时不生成空折叠条，全部正式回复均保留'
   );
-  assert.deepEqual(clearedExtracted[2].thoughts, ['r0 思考', '最终思考']);
+  assert.deepEqual(clearedExtracted[3].thoughts, ['r0 思考', '最终思考']);
 
-  // CLEARED 反例集：即使同 executionId + 无 startedAt + createdAt === completedAt，缺任一收紧不变量均不得隐藏正常回复
-  const clearedAntiFalseHideCases = [
-    {
-      name: '轮次末尾无续跑步骤（紧接下一轮 USER_INPUT）',
-      steps: [
-        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '第一轮问题' } },
-        {
-          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-end' },
-          plannerResponse: { response: '第一轮唯一正常回复。' }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: {
-            source: 'CORTEX_STEP_SOURCE_SYSTEM',
-            executionId: 'exec-end',
-            createdAt: '2026-11-23T11:00:00Z',
-            completedAt: '2026-11-23T11:00:00Z'
-          }
-        },
-        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '第二轮问题' } }
-      ],
-      expectedRemoteIds: ['t-u-0', 't-a-1', 't-u-3'],
-      expectedOverlayIds: ['rpc-u-0', 'rpc-a-1', 'rpc-u-3']
-    },
-    {
-      name: '紧邻后继 PLANNER_RESPONSE 属于不同 executionId',
-      steps: [
-        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '跨执行测试' } },
-        {
-          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-a' },
-          plannerResponse: { response: 'exec-a 正常回复。' }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: {
-            source: 'CORTEX_STEP_SOURCE_SYSTEM',
-            executionId: 'exec-a',
-            createdAt: '2026-11-23T11:01:00Z',
-            completedAt: '2026-11-23T11:01:00Z'
-          }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-b' },
-          plannerResponse: { response: 'exec-b 后续正常回复。' }
-        }
-      ],
-      expectedRemoteIds: ['t-u-0', 't-a-1', 't-a-3'],
-      expectedOverlayIds: ['rpc-u-0', 'rpc-a-1', 'rpc-a-3']
-    },
-    {
-      name: '紧邻后继非 PLANNER_RESPONSE（如 GENERIC 工具步骤）',
-      steps: [
-        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '非续跑测试' } },
-        {
-          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-g' },
-          plannerResponse: { response: '前序正常回复。' }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: {
-            source: 'CORTEX_STEP_SOURCE_SYSTEM',
-            executionId: 'exec-g',
-            createdAt: '2026-11-23T11:02:00Z',
-            completedAt: '2026-11-23T11:02:00Z'
-          }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_GENERIC',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-g' }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-g' },
-          plannerResponse: { response: '后续回复。' }
-        }
-      ],
-      expectedRemoteIds: ['t-u-0', 't-a-1', 't-a-4'],
-      expectedOverlayIds: ['rpc-u-0', 'rpc-a-1', 'rpc-a-4']
-    },
-    {
-      name: '缺失或非 CORTEX_STEP_SOURCE_SYSTEM 来源',
-      steps: [
-        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '来源校验' } },
-        {
-          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-src' },
-          plannerResponse: { response: '来源非 SYSTEM 时保留正常回复。' }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: {
-            source: 'CORTEX_STEP_SOURCE_USER',
-            executionId: 'exec-src',
-            createdAt: '2026-11-23T11:03:00Z',
-            completedAt: '2026-11-23T11:03:00Z'
-          }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-src' },
-          plannerResponse: { response: '后续回复。' }
-        }
-      ],
-      expectedRemoteIds: ['t-u-0', 't-a-1', 't-a-3'],
-      expectedOverlayIds: ['rpc-u-0', 'rpc-a-1', 'rpc-a-3']
-    },
-    {
-      name: '同执行续跑步骤无任何可见正文（仅思考/工具调用即结束本轮）',
-      steps: [
-        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '无后续可见正文' } },
-        {
-          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-notext' },
-          plannerResponse: { response: '本轮唯一可见正常回复。' }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: {
-            source: 'CORTEX_STEP_SOURCE_SYSTEM',
-            executionId: 'exec-notext',
-            createdAt: '2026-11-23T11:04:00Z',
-            completedAt: '2026-11-23T11:04:00Z'
-          }
-        },
-        {
-          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-          status: 'CORTEX_STEP_STATUS_CLEARED',
-          metadata: { executionId: 'exec-notext' },
-          plannerResponse: { thinking: '仅思考无正文', response: '' }
-        }
-      ],
-      expectedRemoteIds: ['t-u-0', 't-a-1'],
-      expectedOverlayIds: ['rpc-u-0', 'rpc-a-1']
-    }
-  ];
-  for (const tc of clearedAntiFalseHideCases) {
-    assert.deepEqual(
-      extractMessagesFromTrajectorySteps(tc.steps).map((m) => m.id),
-      tc.expectedRemoteIds,
-      `mobile-remote CLEARED 反例不得误隐藏正常回复：${tc.name}`
-    );
-  }
-
-  // 1c-2. 双端 CLEARED 扫描边界对齐：紧邻续跑仅有思考 -> 排队 USER_INPUT -> 同轮最终正文，拦截稿须隐藏且全部 thinking 保留
-  const clearedAcrossQueuedSteps = [
-    { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '开始修复' } },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_CLEARED',
-      metadata: { executionId: 'exec-q' },
-      plannerResponse: { thinking: '拦截稿思考', response: '被 Stop hook 拦截的草稿回复。' }
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
-      status: 'CORTEX_STEP_STATUS_CLEARED',
-      metadata: {
-        source: 'CORTEX_STEP_SOURCE_SYSTEM',
-        executionId: 'exec-q',
-        createdAt: '2026-11-23T11:05:00Z',
-        completedAt: '2026-11-23T11:05:00Z'
-      }
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_CLEARED',
-      metadata: { executionId: 'exec-q' },
-      plannerResponse: { thinking: '续跑仅思考', response: '' }
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_USER_INPUT',
-      status: 'CORTEX_STEP_STATUS_QUEUED',
-      userInput: { userResponse: '排队追加的问题' }
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { executionId: 'exec-q' },
-      plannerResponse: { thinking: '最终正文思考', response: '同轮最终正文回复。' }
-    }
-  ];
-  const remoteQueuedOut = extractMessagesFromTrajectorySteps(clearedAcrossQueuedSteps);
-  assert.deepEqual(
-    remoteQueuedOut.map((m) => m.id),
-    ['t-u-0', 't-a-5'],
-    'mobile-remote 在紧邻续跑仅思考 -> 排队 USER_INPUT -> 同轮最终正文路径下必须跳过排队步骤、隐藏拦截稿并保留最终回复'
-  );
-  assert.deepEqual(
-    remoteQueuedOut[1].thoughts,
-    ['拦截稿思考', '续跑仅思考', '最终正文思考'],
-    'mobile-remote 跳过排队 USER_INPUT 后必须完整保留拦截稿、续跑与最终 thinking'
-  );
-
-  // 1d. ag-enhancer-overlay.js isolated 视图 extractMessagesFromTrajectorySteps 同步过滤 Stop hook 拦截稿（含 CLEARED 态、排队 USER_INPUT 边界对齐及全部反例）
+  // 1d. ag-enhancer-overlay.js isolated 视图 extractMessagesFromTrajectorySteps 与 mobile-remote 完全对齐
   const overlayCode = fs.readFileSync(path.join(__dirname, '..', 'ag-enhancer-overlay.js'), 'utf8');
-  const isoHelperMatch = overlayCode.match(/function isQueuedTrajectoryUserStep\(step\) \{[\s\S]*?\n  \}\n\n  function isStopHookBlockedSystemStep\(step, prevStep = null, steps = null, stepIndex = -1\) \{[\s\S]*?\n  \}\n\n  function extractMessagesFromTrajectorySteps\(steps, limit = 20\) \{[\s\S]*?\n  \}/);
-  assert.ok(isoHelperMatch, 'ag-enhancer-overlay.js 应包含排队判定、Stop hook 判定与 extractMessagesFromTrajectorySteps');
-  const extractIsoOverlay = new Function('tr', `${isoHelperMatch[0]}; return extractMessagesFromTrajectorySteps;`)((zh) => zh);
-  const isoStopHookOut = extractIsoOverlay(stopHookSteps, 20);
+  const isoHelperMatch = overlayCode.match(/function isQueuedTrajectoryUserStep\(step\) \{[\s\S]*?\n  \}\n\n  function isStepWaitingForUser\(step\) \{[\s\S]*?\n  function extractMessagesFromTrajectorySteps\(steps, limit = 20\) \{[\s\S]*?\n  \}/);
+  assert.ok(isoHelperMatch, 'ag-enhancer-overlay.js 应包含排队判定、等待判定、交互提取与 extractMessagesFromTrajectorySteps');
+  const extractIsoOverlay = new Function('tr', `${isoHelperMatch[0]}; return { extractMessagesFromTrajectorySteps, extractInteractionsFromTrajectorySteps };`)((zh) => zh);
+  const isoStopHookOut = extractIsoOverlay.extractMessagesFromTrajectorySteps(stopHookSteps, 20);
   assert.deepEqual(
     isoStopHookOut.map((m) => m.id),
-    ['rpc-u-0', 'rpc-a-3', 'rpc-a-5'],
-    'isolated 视图提取函数亦须隐藏 Stop hook 拦截草稿'
+    ['rpc-u-0', 'rpc-a-1', 'rpc-sys-2', 'rpc-a-3', 'rpc-a-5'],
+    'isolated 视图提取函数亦须保留全部正式回复并展示可读 Stop hook 折叠条'
   );
-  assert.deepEqual(isoStopHookOut[2].thoughts, ['第 0 轮分析思考', '运行测试等待', '最终总结思考']);
-  const isoAntiHideOut = extractIsoOverlay(stopHookAntiHideSteps, 20);
-  assert.deepEqual(isoAntiHideOut.map((m) => m.id), ['rpc-u-0', 'rpc-a-1', 'rpc-a-3']);
-  const isoClearedOut = extractIsoOverlay(clearedStopHookSteps, 20);
-  assert.deepEqual(isoClearedOut.map((m) => m.id), ['rpc-u-0', 'rpc-a-3', 'rpc-a-5']);
-  const isoQueuedOut = extractIsoOverlay(clearedAcrossQueuedSteps, 20);
-  assert.deepEqual(
-    isoQueuedOut.map((m) => m.id),
-    ['rpc-u-0', 'rpc-a-5'],
-    'ag-enhancer-overlay 必须与 mobile-remote 对齐跳过排队 USER_INPUT、隐藏拦截稿并保留最终回复'
-  );
-  assert.deepEqual(
-    isoQueuedOut[1].thoughts,
-    ['拦截稿思考', '续跑仅思考', '最终正文思考'],
-    'ag-enhancer-overlay 跳过排队 USER_INPUT 后必须完整保留全部 thinking'
-  );
-  for (const tc of clearedAntiFalseHideCases) {
-    assert.deepEqual(
-      extractIsoOverlay(tc.steps, 20).map((m) => m.id),
-      tc.expectedOverlayIds,
-      `ag-enhancer-overlay CLEARED 反例不得误隐藏正常回复：${tc.name}`
-    );
-  }
+  assert.deepEqual(isoStopHookOut[4].thoughts, ['第 0 轮分析思考', '运行测试等待', '最终总结思考']);
+  const isoClearedOut = extractIsoOverlay.extractMessagesFromTrajectorySteps(clearedStopHookSteps, 20);
+  assert.deepEqual(isoClearedOut.map((m) => m.id), ['rpc-u-0', 'rpc-a-1', 'rpc-a-3', 'rpc-a-5']);
 
   // 2a. authoritativeIdle 保护：空闲态同一已回复轮次内即使桌面 DOM 出现任意未知渲染差异（如汉化/图片/脚注），仅合并元数据绝不追加 dom-tail
   const idleTraj = [
@@ -33696,7 +33492,8 @@ test('#52 Phase B: 双端项目手动排序界面、手机独立排序态防滚�
 
     // 在轻量客户端沙箱中挂载完整 buildMobileAppHtml 主脚本（模拟手机端 pointer:coarse 默认非桌面环境）
     const appHtml = remoteMod.buildMobileAppHtml();
-    assert.ok(appHtml.includes('id="btn-sort-projects"'), '侧边栏工具条应包含 #btn-sort-projects 按钮');
+    assert.ok(!appHtml.includes('id="btn-sort-projects"'), '侧边栏顶栏不应再渲染冗余的公共 #btn-sort-projects 按钮');
+    assert.ok(!appHtml.includes('class="proj-sort-actions"'), '项目行内不应再渲染悬停浮现的置顶/上下排序按钮，避免遮挡项目名');
     const scripts = Array.from(appHtml.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)).map((m) => m[1]);
     const mainScript = scripts.find((s) => s.includes('computeOrderedProjectsForView'));
     assert.ok(mainScript, '客户端主脚本应包含项目排序状态机');
@@ -33990,22 +33787,14 @@ test('#52 Phase B: 双端项目手动排序界面、手机独立排序态防滚�
       'POST /api/projects/order 失败时必须立即回滚恢复原权威顺序'
     );
 
-    // 6. 真实 DOM 事件链验证：① 上移/下移按钮点击；② 手机排序态 pointerdown→pointermove→pointerup 手柄拖拽命中与落点持久化；③ 桌面宽屏 dragstart→dragover→drop→dragend 事件链
+    // 6. 真实 DOM 事件链验证：① 行内不再渲染遮挡项目名的 .proj-sort-btn；② pointerdown→pointermove→pointerup 手柄拖拽命中与落点持久化；③ 桌面宽屏 dragstart→dragover→drop→dragend 事件链
     const convListEl = elById.get('conv-list');
-    // 当前顺序：proj-alpha(0), proj-beta(1), proj-gamma(2)
-    const downAlphaBtn = convListEl.querySelector('.proj-sort-btn[data-proj-id="proj-alpha"][data-proj-move="down"]');
-    assert.ok(downAlphaBtn && !downAlphaBtn.disabled, '首项 proj-alpha 下移按钮应可用');
-    const topAlphaBtn = convListEl.querySelector('.proj-sort-btn[data-proj-id="proj-alpha"][data-proj-move="top"]');
-    assert.equal(topAlphaBtn?.disabled, true, '首项置顶按钮应处于禁用态');
-    await convListEl.dispatchEventAsync('click', { target: downAlphaBtn });
-    assert.deepEqual(Array.from(sandbox.__projSortHooks.getOrderedProjectIds()), ['proj-beta', 'proj-alpha', 'proj-gamma']);
-    assert.deepEqual(catStore.getProjectOrder(catOpts), ['proj-beta', 'proj-alpha', 'proj-gamma'], '点击下移按钮后服务端应持久化新顺序');
-
-    const upGammaBtn = convListEl.querySelector('.proj-sort-btn[data-proj-id="proj-gamma"][data-proj-move="up"]');
-    assert.ok(upGammaBtn && !upGammaBtn.disabled, '末项 proj-gamma 上移按钮应可用');
-    await convListEl.dispatchEventAsync('click', { target: upGammaBtn });
+    assert.equal(convListEl.querySelector('.proj-sort-btn'), null, '项目头部不应渲染行内排序按钮');
+    // 当前顺序：proj-alpha(0), proj-beta(1), proj-gamma(2) → 先通过 API 移到 [proj-beta, proj-gamma, proj-alpha] 供拖拽测试
+    await sandbox.__projSortHooks.moveProjectOrderRelative('proj-alpha', 'down');
+    await sandbox.__projSortHooks.moveProjectOrderRelative('proj-gamma', 'up');
     assert.deepEqual(Array.from(sandbox.__projSortHooks.getOrderedProjectIds()), ['proj-beta', 'proj-gamma', 'proj-alpha']);
-    assert.deepEqual(catStore.getProjectOrder(catOpts), ['proj-beta', 'proj-gamma', 'proj-alpha'], '点击上移按钮后服务端应持久化新顺序');
+    assert.deepEqual(catStore.getProjectOrder(catOpts), ['proj-beta', 'proj-gamma', 'proj-alpha']);
 
     // 手机排序态 pointer 手柄拖拽：将第 3 项 proj-alpha (idx=2) 拖到第 1 项 proj-beta (top:0..40, mid=20) 上半区 (clientY=8 → before)
     const alphaHandle = convListEl.querySelector('.proj-drag-handle[data-proj-drag-handle="proj-alpha"]');
@@ -36338,11 +36127,92 @@ test('需求 #41/#42: 远程多目录新建项目与编辑项目设置（ReadPro
       assert.equal(storedProjects.get(newPid).name, 'SingleFolderKept');
       assert.equal(storedProjects.get(newPid).projectResources.resources.length, 1);
 
+      // 6a-2) P1 [#53] 编辑项目设置弹窗新增绑定目录闭环：
+      // 默认置顶项目名与已绑定区、收起目录浏览器并预定位至主目录父级；支持行内直加、路径直输校验加入与双向状态同步
+      const dirSiblingD = path.join(homeDir, 'codebase', 'sibling-d');
+      fs.mkdirSync(dirSiblingD, { recursive: true });
+      const editBtnFor53 = convList.querySelectorAll('.proj-edit-btn')
+        .find((b) => b.getAttribute('data-edit-proj') === newPid);
+      assert.ok(editBtnFor53, '应能再次打开编辑项目设置弹窗');
+      await convList.dispatchEvent({ type: 'click', target: editBtnFor53, stopPropagation() {} });
+      await new Promise((r) => rawSetTimeout(r, 80));
+
+      const modalBody = uiEnv.doc.getElementById('proj-modal-body');
+      const browserSec = uiEnv.doc.getElementById('proj-browser-section');
+      const toggleBrowserBtn = uiEnv.doc.getElementById('proj-toggle-browser-btn');
+      assert.equal(modalBody.classList.contains('is-edit-mode'), true, '编辑态应启用 is-edit-mode 突出项目名与已绑定目录');
+      assert.equal(browserSec.hidden, true, '编辑态默认应先收起目录选择器');
+      assert.ok(toggleBrowserBtn && (toggleBrowserBtn.textContent || '').includes('添加目录'), '已绑定目录卡片右上角应提供「＋ 添加目录」主入口');
+      assert.equal(
+        path.resolve(uiEnv.doc.getElementById('proj-path-input').value),
+        path.resolve(path.join(homeDir, 'codebase')),
+        '编辑态目录选择器应默认预定位到主目录的父级工作区目录而非已绑定的主目录本身'
+      );
+
+      // 点击「＋ 添加目录」展开选择器，验证行内直加与已绑定态
+      foldersBox.dispatchEvent({ type: 'click', target: toggleBrowserBtn });
+      assert.equal(browserSec.hidden, false, '点击「＋ 添加目录」应展开目录选择器');
+      const dirListEl = uiEnv.doc.getElementById('proj-dir-list');
+      const inlineBtns = dirListEl.querySelectorAll('[data-inline-add-dir]');
+      const boundInlineBtn = inlineBtns.find((b) => path.resolve(b.getAttribute('data-inline-add-dir') || '') === path.resolve(dirRepoA));
+      const siblingInlineBtn = inlineBtns.find((b) => path.resolve(b.getAttribute('data-inline-add-dir') || '') === path.resolve(dirSiblingD));
+      assert.ok(boundInlineBtn && Boolean(boundInlineBtn.disabled || boundInlineBtn.hasAttribute('disabled')), '已绑定子目录行内按钮应显示禁用态「✓ 已绑定」');
+      assert.ok(siblingInlineBtn && !siblingInlineBtn.disabled && !siblingInlineBtn.hasAttribute('disabled'), '未绑定同级子目录应提供可点击的行内「＋ 添加」按钮');
+
+      // 行内一键添加同级目录（不进入子目录）
+      dirListEl.dispatchEvent({ type: 'click', target: siblingInlineBtn });
+      assert.equal(foldersBox.querySelectorAll('.proj-folder-chip').length, 2, '点击行内「＋ 添加」后应直接新增绑定目录');
+      assert.equal(
+        path.resolve(uiEnv.doc.getElementById('proj-path-input').value),
+        path.resolve(path.join(homeDir, 'codebase')),
+        '行内一键添加不应跳进子目录'
+      );
+      const siblingInlineAfter = dirListEl.querySelectorAll('[data-inline-add-dir]')
+        .find((b) => path.resolve(b.getAttribute('data-inline-add-dir') || '') === path.resolve(dirSiblingD));
+      assert.ok(siblingInlineAfter && Boolean(siblingInlineAfter.disabled || siblingInlineAfter.hasAttribute('disabled')), '行内添加后该行按钮应即时切换为禁用态「✓ 已绑定」');
+
+      // 从已绑定列表移除 sibling-d 后，行内按钮必须立即恢复为可点击的「＋ 添加」；随后再重新行内添加以验证完整往返闭环
+      const rmSiblingBtn = foldersBox.querySelectorAll('[data-rm-proj-folder]')[1];
+      assert.ok(rmSiblingBtn, '应能定位刚添加的 sibling-d 移除按钮');
+      foldersBox.dispatchEvent({ type: 'click', target: rmSiblingBtn });
+      assert.equal(foldersBox.querySelectorAll('.proj-folder-chip').length, 1, '移除后应回到 1 个已绑定目录');
+      const siblingInlineRestored = dirListEl.querySelectorAll('[data-inline-add-dir]')
+        .find((b) => path.resolve(b.getAttribute('data-inline-add-dir') || '') === path.resolve(dirSiblingD));
+      assert.ok(
+        siblingInlineRestored && !siblingInlineRestored.disabled && !siblingInlineRestored.hasAttribute('disabled') && (siblingInlineRestored.textContent || '').includes('添加'),
+        '从已绑定列表移除后，目录列表该行按钮必须即时恢复为可点击的「＋ 添加」'
+      );
+      dirListEl.dispatchEvent({ type: 'click', target: siblingInlineRestored });
+      assert.equal(foldersBox.querySelectorAll('.proj-folder-chip').length, 2, '恢复后再次行内点击「＋ 添加」应成功重新绑定');
+
+      // 路径直输添加：合法路径经 /api/fs/dirs 校验后直接加入，非法不存在路径被拦截
+      const pathIn53 = uiEnv.doc.getElementById('proj-path-input');
+      const pathAddBtn53 = uiEnv.doc.getElementById('proj-path-add');
+      assert.ok(pathAddBtn53, '路径栏应提供「＋ 添加」直输按钮');
+      pathIn53.value = dirSharedB;
+      pathAddBtn53.click();
+      await new Promise((r) => rawSetTimeout(r, 80));
+      assert.equal(foldersBox.querySelectorAll('.proj-folder-chip').length, 3, '路径直输合法目录应直接校验并加入已绑定列表');
+
+      pathIn53.value = path.join(homeDir, 'codebase', 'not-exist-dir-53');
+      pathAddBtn53.click();
+      await new Promise((r) => rawSetTimeout(r, 80));
+      assert.equal(foldersBox.querySelectorAll('.proj-folder-chip').length, 3, '不存在的路径不得加入已绑定列表');
+
+      // 保存并验证持久化为 3 个目录
+      uiEnv.doc.getElementById('proj-create-submit').dispatchEvent({ type: 'click' });
+      for (let w = 0; w < 40 && !uiEnv.doc.getElementById('proj-modal-backdrop').hidden; w++) {
+        await new Promise((r) => rawSetTimeout(r, 20));
+      }
+      assert.equal(uiEnv.doc.getElementById('proj-modal-backdrop').hidden, true, '编辑态新增目录后保存应关闭弹窗');
+      assert.equal(storedProjects.get(newPid).projectResources.resources.length, 3, '编辑态新增的 2 个目录应与原主目录一同持久化');
+
       // 6b) 前端新建弹窗连续添加 2 个目录并提交创建多目录项目
       const projCountBeforeUiCreate = storedProjects.size;
       uiEnv.doc.getElementById('btn-new-project').click();
       await new Promise((r) => rawSetTimeout(r, 60));
       assert.equal(uiEnv.doc.getElementById('proj-modal-backdrop').hidden, false);
+      assert.equal(uiEnv.doc.getElementById('proj-browser-section').hidden, false, '新建项目模式下目录选择器应默认展开');
       assert.match(uiEnv.doc.getElementById('proj-modal-title').textContent, /新建项目/);
 
       const pathIn = uiEnv.doc.getElementById('proj-path-input');
@@ -39183,5 +39053,1665 @@ test('后端路由与入参校验：collectTurnStats 非法入参拦截、live-h
     if (prevAgDir === undefined) delete process.env.AG_DIR;
     else process.env.AG_DIR = prevAgDir;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('P0 #55 + P1 #51: Stop hook 保留正式回复、后台 WAITING 增量探测、轨迹 ask_question/权限提取与 HandleCascadeUserInteraction RPC 闭环', async () => {
+  const http = require('http');
+  const remoteMod = require('../mobile-remote');
+  const {
+    extractMessagesFromTrajectorySteps,
+    extractInteractionsFromTrajectorySteps,
+    buildCascadeUserInteractionRequest,
+    mergeTrajectoryAndDomMessages,
+    createSessionCatalogStore,
+    createConversationHistoryManager,
+    createRemoteHttpHandler,
+    buildMobileAppHtml
+  } = remoteMod;
+
+  // 1. Stop hook 场景（用户提问 -> 主回复 -> Stop hook -> 二次说明 -> Stop hook -> 附言）
+  const realStopHookSteps = [
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '示例问题：如何配置选项？' } },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      plannerResponse: { thinking: '主回复思考', response: '这是完整的示例主回复内容。' }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      systemMessage: { message: 'Stop hook blocked termination: [Hook] 提醒检查' }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      plannerResponse: { thinking: '二次说明思考', response: '这是紧随其后的二次补充说明。' }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      systemMessage: { message: 'Stop hook blocked termination: [Hook] 再次确认' }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      plannerResponse: { response: '（以上配置已核对完毕）' }
+    }
+  ];
+  const trajMsgs = extractMessagesFromTrajectorySteps(realStopHookSteps);
+  assert.deepEqual(
+    trajMsgs.map((m) => m.id),
+    ['t-u-0', 't-a-1', 't-sys-2', 't-a-3', 't-sys-4', 't-a-5'],
+    '千字主回复、二次说明与附言必须全部保留，Stop hook 生成轻量折叠节点'
+  );
+  assert.equal(trajMsgs[1].text, '这是完整的示例主回复内容。');
+  assert.equal(trajMsgs[3].text, '这是紧随其后的二次补充说明。');
+  assert.equal(trajMsgs[2].noticeKind, 'stop-hook');
+
+  // DOM 合并不得重复显示已保留的主回复与二次说明
+  const mergedWithDom = mergeTrajectoryAndDomMessages(trajMsgs, [
+    { role: 'user', text: '示例问题：如何配置选项？' },
+    { role: 'assistant', text: '这是完整的示例主回复内容。' },
+    { role: 'assistant', text: '这是紧随其后的二次补充说明。' },
+    { role: 'assistant', text: '（以上配置已核对完毕）' }
+  ], { busy: false, isolated: false });
+  const assistantTexts = mergedWithDom.filter((m) => m.role === 'assistant').map((m) => m.text);
+  assert.deepEqual(
+    assistantTexts,
+    ['这是完整的示例主回复内容。', '这是紧随其后的二次补充说明。', '（以上配置已核对完毕）'],
+    '轨迹与桌面 DOM 合并后正式回复不得重复出现'
+  );
+
+  // 2. 轨迹级 ask_question（待答 + 已答回显）与 requestedInteraction 权限确认提取
+  const askSteps = [
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '帮我抓取内容' } },
+    {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { sourceTrajectoryStepInfo: { cascadeId: 'c-ask', trajectoryId: 'traj-ask', stepIndex: 350 } },
+      askQuestion: {
+        questions: [{
+          question: '选择抓取范围？',
+          isMultiSelect: false,
+          options: [{ id: '1', text: '最近 7 天 (Recommended)' }, { id: '2', text: '全部历史' }]
+        }]
+      },
+      completedInteractions: [{
+        response: {
+          askQuestion: {
+            responses: [{
+              question: '选择抓取范围？',
+              selectedOptionIds: ['1'],
+              writeInResponse: '',
+              skipped: false
+            }]
+          }
+        }
+      }]
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      metadata: { sourceTrajectoryStepInfo: { cascadeId: 'c-ask', trajectoryId: 'traj-ask', stepIndex: 355 } },
+      askQuestion: {
+        questions: [
+          {
+            question: '导出格式？',
+            isMultiSelect: false,
+            options: [{ id: '1', text: 'Markdown (Recommended)' }, { id: '2', text: 'JSON' }]
+          },
+          {
+            question: '附加字段？',
+            isMultiSelect: true,
+            options: [{ id: '1', text: '作者' }, { id: '2', text: '点赞数' }]
+          }
+        ]
+      }
+    }
+  ];
+  const askMsgs = extractMessagesFromTrajectorySteps(askSteps);
+  const doneCard = askMsgs.find((m) => m.noticeKind === 'ask-question-answered');
+  assert.ok(doneCard, '已完成的 ask_question 应在消息流生成紧凑已答回显卡片');
+  assert.match(doneCard.text, /选择抓取范围.*最近 7 天/);
+
+  const inter = extractInteractionsFromTrajectorySteps(askSteps, { cascadeId: 'c-ask', trajectoryId: 'traj-ask' });
+  assert.equal(inter.hasWaitingStep, true);
+  assert.equal(inter.pendingPrompts.length, 1);
+  assert.equal(inter.pendingPrompts[0].source, 'trajectory');
+  assert.equal(inter.pendingPrompts[0].trajectoryId, 'traj-ask');
+  assert.equal(inter.pendingPrompts[0].stepIndex, 355);
+  assert.equal(inter.pendingPrompts[0].questions.length, 2);
+  assert.equal(inter.pendingPrompts[0].questions[0].options[0].recommended, true);
+  assert.equal(inter.pendingPrompts[0].questions[1].isMultiSelect, true);
+
+  // 3. 官方 HandleCascadeUserInteraction RPC 请求体构造校验
+  const singleRpc = buildCascadeUserInteractionRequest('respond-prompt', {
+    cascadeId: 'c-ask',
+    trajectoryId: 'traj-ask',
+    stepIndex: 355,
+    askQuestionPayload: {
+      responses: [
+        {
+          question: '导出格式？',
+          isMultiSelect: false,
+          options: [{ id: '1', text: 'Markdown (Recommended)' }, { id: '2', text: 'JSON' }],
+          selectedOptionIds: ['1'],
+          writeInResponse: '不应同时保留',
+          skipped: false
+        },
+        {
+          question: '附加字段？',
+          isMultiSelect: true,
+          options: [{ id: '1', text: '作者' }, { id: '2', text: '点赞数' }],
+          selectedOptionIds: ['1', '2'],
+          writeInResponse: '自定义备注',
+          skipped: false
+        }
+      ],
+      cancelled: false
+    }
+  });
+  assert.equal(singleRpc.cascadeId, 'c-ask');
+  assert.equal(singleRpc.interaction.trajectoryId, 'traj-ask');
+  assert.equal(singleRpc.interaction.stepIndex, 355);
+  assert.deepEqual(singleRpc.interaction.askQuestion.responses[0].selectedOptionIds, ['1']);
+  assert.equal(singleRpc.interaction.askQuestion.responses[0].writeInResponse, '', '单选命中选项时 writeInResponse 必须强制置空');
+  assert.deepEqual(singleRpc.interaction.askQuestion.responses[1].selectedOptionIds, ['1', '2']);
+  assert.equal(singleRpc.interaction.askQuestion.responses[1].writeInResponse, '自定义备注');
+
+  const permRpc = buildCascadeUserInteractionRequest('click-approval', {
+    cascadeId: 'c-perm',
+    trajectoryId: 'traj-perm',
+    stepIndex: 42,
+    allow: true,
+    scope: 1
+  });
+  assert.deepEqual(permRpc, {
+    cascadeId: 'c-perm',
+    interaction: { trajectoryId: 'traj-perm', stepIndex: 42, permission: { allow: true, scope: 1 } }
+  });
+
+  // 4. 后台/非焦点 RUNNING 会话增量探测 CORTEX_STEP_STATUS_WAITING + 签名缓存命中
+  const tmpCatDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-55-wait-'));
+  try {
+    const catStore = createSessionCatalogStore();
+    let stepProbeCalls = 0;
+    const mkWaitApi = (stepStatus) => async () => ({
+      call: async (method, body) => {
+        if (method === 'GetAllCascadeTrajectories') {
+          return {
+            trajectorySummaries: {
+              'conv-bg-ask': {
+                trajectoryId: 'traj-bg-ask',
+                summary: '极客内容抓取任务',
+                status: 'CASCADE_RUN_STATUS_RUNNING',
+                stepCount: 356,
+                lastModifiedTime: '2026-11-28T10:00:00Z'
+              },
+              'conv-bg-run': {
+                trajectoryId: 'traj-bg-run',
+                summary: '纯运行任务',
+                status: 'CASCADE_RUN_STATUS_RUNNING',
+                stepCount: 20,
+                lastModifiedTime: '2026-11-28T10:00:00Z'
+              }
+            }
+          };
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          stepProbeCalls += 1;
+          if (body.cascadeId === 'conv-bg-ask') {
+            return {
+              steps: [{
+                type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+                status: stepStatus,
+                metadata: { sourceTrajectoryStepInfo: { cascadeId: 'conv-bg-ask', trajectoryId: 'traj-bg-ask', stepIndex: 355 } }
+              }]
+            };
+          }
+          return { steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_RUNNING' }] };
+        }
+        return {};
+      }
+    });
+
+    const snapW1 = await catStore.enrichSnapshot(
+      { ok: true, sessionId: 'conv-other-active', conversations: [] },
+      { stateDir: tmpCatDir, bypassCatalogCache: true, localApiConnect: mkWaitApi('CORTEX_STEP_STATUS_WAITING') }
+    );
+    assert.equal(snapW1.conversations.find((c) => c.id === 'conv-bg-ask')?.status, 'waiting', '后台 RUNNING 且末尾为 WAITING 的会话必须标为 waiting');
+    assert.equal(snapW1.conversations.find((c) => c.id === 'conv-bg-run')?.status, 'running');
+    assert.equal(stepProbeCalls, 2);
+
+    // 签名未变时命中缓存，不重复探测
+    const snapW2 = await catStore.enrichSnapshot(
+      { ok: true, sessionId: 'conv-other-active', conversations: [] },
+      { stateDir: tmpCatDir, bypassCatalogCache: true, localApiConnect: mkWaitApi('CORTEX_STEP_STATUS_WAITING') }
+    );
+    assert.equal(snapW2.conversations.find((c) => c.id === 'conv-bg-ask')?.status, 'waiting');
+    assert.equal(stepProbeCalls, 2, '同签名再次刷新应命中 waitingProbeCache 不重复请求');
+
+    // invalidateWaitingProbe 后重新探测，恢复 running
+    catStore.invalidateWaitingProbe('conv-bg-ask');
+    const snapW3 = await catStore.enrichSnapshot(
+      { ok: true, sessionId: 'conv-other-active', conversations: [] },
+      { stateDir: tmpCatDir, bypassCatalogCache: true, localApiConnect: mkWaitApi('CORTEX_STEP_STATUS_DONE') }
+    );
+    assert.equal(snapW3.conversations.find((c) => c.id === 'conv-bg-ask')?.status, 'running');
+    assert.equal(stepProbeCalls, 3);
+  } finally {
+    fs.rmSync(tmpCatDir, { recursive: true, force: true });
+  }
+
+  // 5. /api/action 直连 HandleCascadeUserInteraction RPC（无需切动桌面窗口、不调用 performAction DOM 点击）
+  const rpcCalls = [];
+  let domActionCalled = 0;
+  const handler = createRemoteHttpHandler(
+    { token: 'test-token-55', port: 0 },
+    {
+      callLanguageServer: async (method, body) => {
+        rpcCalls.push({ method, body });
+        return {};
+      },
+      fetchSnapshot: async (_tid, opts) => ({
+        ok: true,
+        sessionId: opts?.conversationId || 'c-ask',
+        activeConversationId: opts?.conversationId || 'c-ask',
+        isolated: true,
+        busy: true,
+        messages: [],
+        pendingPrompts: [],
+        pendingApprovals: [],
+        conversations: []
+      }),
+      performAction: async () => {
+        domActionCalled += 1;
+        return { ok: true };
+      }
+    }
+  );
+  const server = http.createServer(handler);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const port = server.address().port;
+    const resp = await fetch(`http://127.0.0.1:${port}/api/action?token=test-token-55`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'respond-prompt',
+        source: 'trajectory',
+        isolated: true,
+        cascadeId: 'c-ask',
+        trajectoryId: 'traj-ask',
+        stepIndex: 355,
+        askQuestionPayload: {
+          responses: [{ question: '导出格式？', isMultiSelect: false, options: [{ id: '1', text: 'Markdown' }], selectedOptionIds: ['1'], writeInResponse: '', skipped: false }],
+          cancelled: false
+        }
+      })
+    });
+    const data = await resp.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.actionResult?.via, 'rpc');
+    assert.equal(domActionCalled, 0, '直连 HandleCascadeUserInteraction RPC 时严禁触碰桌面 DOM');
+    assert.equal(rpcCalls.length, 1);
+    assert.equal(rpcCalls[0].method, 'HandleCascadeUserInteraction');
+    assert.equal(rpcCalls[0].body.cascadeId, 'c-ask');
+    assert.equal(rpcCalls[0].body.interaction.stepIndex, 355);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+
+  // 6. 校验前端 HTML 脚本语法与新 CSS 类存在
+  const html = buildMobileAppHtml({ token: 't', title: 'test' });
+  assert.ok(html.includes('.stop-hook-notice{'));
+  assert.ok(html.includes('.ask-answered-card{'));
+  assert.ok(html.includes('.prompt-rec-pill{'));
+
+  // 7. 返工加固回归：严格交互类型过滤（无 requestedInteraction / 解析失败的 ask_question 严禁生成权限按钮）+ 已答回显严禁伪造
+  const strictEdgeSteps = [
+    // 7a. RUNNING / ERROR / DONE 但无真实回答记录的 ask_question 不得渲染已答卡片
+    {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_RUNNING',
+      askQuestion: { questions: [{ question: '运行中问题', options: [{ id: '1', text: 'A' }] }] }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_ERROR',
+      askQuestion: { questions: [{ question: '失败问题', options: [{ id: '1', text: 'A' }] }] }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      askQuestion: { questions: [{ question: '缺回答记录问题', options: [{ id: '1', text: 'A' }] }] }
+    },
+    // 7b. WAITING 但 ask_question 解析为空，不得落入权限审批
+    {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      metadata: { sourceTrajectoryStepInfo: { cascadeId: 'c-edge', trajectoryId: 't-edge', stepIndex: 10 } },
+      askQuestion: { questions: [] }
+    },
+    // 7c. WAITING 但缺少 requestedInteraction，不得伪造权限审批按钮
+    {
+      type: 'CORTEX_STEP_TYPE_GENERIC',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      metadata: { sourceTrajectoryStepInfo: { cascadeId: 'c-edge', trajectoryId: 't-edge', stepIndex: 11 } }
+    },
+    // 7d. 非 permission 的未知 requestedInteraction（如缺少 permission 对象）不得误生成按钮
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      metadata: { sourceTrajectoryStepInfo: { cascadeId: 'c-edge', trajectoryId: 't-edge', stepIndex: 12 } },
+      requestedInteraction: { interaction: { unknownKind: { commandLine: 'echo hi' } } }
+    },
+    // 7e. 明确的官方 requestedInteraction.interaction.permission -> permission
+    {
+      type: 'CORTEX_STEP_TYPE_GENERIC',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      metadata: { sourceTrajectoryStepInfo: { cascadeId: 'c-edge', trajectoryId: 't-edge', stepIndex: 13 } },
+      requestedInteraction: { interaction: { permission: { toolName: 'write_to_file', description: '写入文件' } } }
+    }
+  ];
+  const strictEdgeMsgs = extractMessagesFromTrajectorySteps(strictEdgeSteps);
+  assert.equal(
+    strictEdgeMsgs.filter((m) => m.noticeKind === 'ask-question-answered').length,
+    0,
+    'RUNNING/ERROR/缺回答记录的 ask_question 严禁伪造已答回显卡片'
+  );
+  const strictInter = extractInteractionsFromTrajectorySteps(strictEdgeSteps, { cascadeId: 'c-edge', trajectoryId: 't-edge' });
+  assert.equal(strictInter.hasWaitingStep, true);
+  assert.equal(strictInter.pendingPrompts.length, 0, '空 questions 的 WAITING ask_question 不得生成空 prompt');
+  assert.equal(strictInter.pendingApprovals.length, 2, '仅带官方 permission 的 requestedInteraction 生成审批按钮（1 组 × 2 按钮）');
+  assert.equal(strictInter.pendingApprovals[0].interactionType, 'permission');
+
+  // 同步校验 ag-enhancer-overlay.js 提取逻辑一致
+  const overlaySrc = fs.readFileSync(path.join(__dirname, '..', 'ag-enhancer-overlay.js'), 'utf8');
+  const isoMatch = overlaySrc.match(/function isQueuedTrajectoryUserStep\(step\) \{[\s\S]*?\n  \}\n\n  function isStepWaitingForUser\(step\) \{[\s\S]*?\n  function extractMessagesFromTrajectorySteps\(steps, limit = 20\) \{[\s\S]*?\n  \}/);
+  assert.ok(isoMatch);
+  const isoMod = new Function('tr', `${isoMatch[0]}; return { extractMessagesFromTrajectorySteps, extractInteractionsFromTrajectorySteps };`)((zh) => zh);
+  assert.equal(isoMod.extractMessagesFromTrajectorySteps(strictEdgeSteps, 20).filter((m) => m.noticeKind === 'ask-question-answered').length, 0);
+  const isoStrictInter = isoMod.extractInteractionsFromTrajectorySteps(strictEdgeSteps, { cascadeId: 'c-edge', trajectoryId: 't-edge' });
+  assert.equal(isoStrictInter.pendingPrompts.length, 0);
+  assert.equal(isoStrictInter.pendingApprovals.length, 2);
+
+  // 严格原始 stepIndex 校验：null / "" / "  " / false 均不得被 Number() 转成 0
+  for (const badIdx of [null, '', '   ', false, -1, 1.5, undefined]) {
+    assert.equal(
+      buildCascadeUserInteractionRequest('click-approval', { cascadeId: 'c-edge', trajectoryId: 't-edge', stepIndex: badIdx, allow: true }),
+      null,
+      `无效原始 stepIndex=${JSON.stringify(badIdx)} 必须返回 null`
+    );
+  }
+  assert.deepEqual(
+    buildCascadeUserInteractionRequest('click-approval', { cascadeId: 'c-edge', trajectoryId: 't-edge', stepIndex: 13, allow: false }),
+    { cascadeId: 'c-edge', interaction: { trajectoryId: 't-edge', stepIndex: 13, permission: { allow: false, scope: 1 } } }
+  );
+
+  // 8. 后台公平轮询（前 12 条持续变更签名或失败时不饿死第 13+ 条）+ 跨轮询并发去重与限流（concurrency <= 4）
+  const tmpRrDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-55-rr-'));
+  try {
+    const rrStore = createSessionCatalogStore();
+    let tick = 0;
+    const probedSet = new Set();
+    let activeCalls = 0;
+    let maxActiveCalls = 0;
+    const callCountByCid = new Map();
+    const mkRrApi = () => async () => ({
+      call: async (method, body) => {
+        if (method === 'GetAllCascadeTrajectories') {
+          const summaries = {};
+          for (let k = 1; k <= 15; k++) {
+            const id = `conv-rr-${String(k).padStart(2, '0')}`;
+            summaries[id] = {
+              trajectoryId: `traj-${id}`,
+              summary: `任务 ${k}`,
+              status: 'CASCADE_RUN_STATUS_RUNNING',
+              // 前 12 条每轮签名持续变化且请求失败，验证不会饿死第 13~15 条
+              stepCount: k <= 12 ? (10 + tick) : 10,
+              lastModifiedTime: `2026-11-28T10:00:${String(10 + tick).padStart(2, '0')}Z`
+            };
+          }
+          return { trajectorySummaries: summaries };
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          activeCalls += 1;
+          if (activeCalls > maxActiveCalls) maxActiveCalls = activeCalls;
+          probedSet.add(body.cascadeId);
+          callCountByCid.set(body.cascadeId, (callCountByCid.get(body.cascadeId) || 0) + 1);
+          await new Promise((r) => setTimeout(r, 12));
+          activeCalls -= 1;
+          if (body.cascadeId === 'conv-rr-14') {
+            return {
+              steps: [{
+                type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+                status: 'CORTEX_STEP_STATUS_WAITING',
+                metadata: { sourceTrajectoryStepInfo: { cascadeId: 'conv-rr-14', trajectoryId: 'traj-conv-rr-14', stepIndex: 9 } }
+              }]
+            };
+          }
+          // 模拟前 12 条失败
+          if (Number(body.cascadeId.slice(-2)) <= 12) throw new Error('simulated transient rpc fail');
+          return { steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_RUNNING' }] };
+        }
+        return {};
+      }
+    });
+
+    // Tick 1：覆盖前 12 条，且并发度不超过 4
+    tick = 1;
+    await rrStore.enrichSnapshot(
+      { ok: true, sessionId: 'conv-active', conversations: [] },
+      { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkRrApi() }
+    );
+    assert.ok(maxActiveCalls <= 4, `并发探测上限应 <= 4，实际=${maxActiveCalls}`);
+
+    // Tick 2：即便前 12 条签名再次变化且上次失败，公平轮询指针推进覆盖第 13~15 条，精准检出 conv-rr-14 为 waiting
+    tick = 2;
+    const snapRr2 = await rrStore.enrichSnapshot(
+      { ok: true, sessionId: 'conv-active', conversations: [] },
+      { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkRrApi() }
+    );
+    assert.ok(probedSet.has('conv-rr-14'), '公平轮询必须在第 2 轮覆盖第 14 条会话而不被前 12 条饿死');
+    assert.equal(snapRr2.conversations.find((c) => c.id === 'conv-rr-14')?.status, 'waiting');
+
+    // 跨轮询并发去重：同一签名并发调用两次 enrichSnapshot，对同一会话不重复发起 inflight 探测
+    const dedupStore = createSessionCatalogStore();
+    let dedupRpcCount = 0;
+    const mkDedupApi = () => async () => ({
+      call: async (method) => {
+        if (method === 'GetAllCascadeTrajectories') {
+          return {
+            trajectorySummaries: {
+              'conv-dedup-1': { trajectoryId: 'traj-d1', summary: '去重测试', status: 'CASCADE_RUN_STATUS_RUNNING', stepCount: 8, lastModifiedTime: '2026-11-28T10:10:00Z' }
+            }
+          };
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          dedupRpcCount += 1;
+          await new Promise((r) => setTimeout(r, 25));
+          return { steps: [{ type: 'CORTEX_STEP_TYPE_ASK_QUESTION', status: 'CORTEX_STEP_STATUS_WAITING' }] };
+        }
+        return {};
+      }
+    });
+    const [d1, d2] = await Promise.all([
+      dedupStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkDedupApi() }),
+      dedupStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkDedupApi() })
+    ]);
+    assert.equal(dedupRpcCount, 1, '同签名并发探测同一会话必须去重仅发 1 次 RPC');
+    assert.equal(d1.conversations.find((c) => c.id === 'conv-dedup-1')?.status, 'waiting');
+    assert.equal(d2.conversations.find((c) => c.id === 'conv-dedup-1')?.status, 'waiting');
+
+    // 8b. Store 级共享并发队列验证：重叠批次不同会话 + 超时未 settle 底层 RPC + 签名变化，总实际在途 RPC 严禁超过 4
+    const sharedStore = createSessionCatalogStore();
+    let sharedActive = 0;
+    let sharedMaxActive = 0;
+    const mkSharedApi = (prefix, delayMs) => async () => ({
+      call: async (method) => {
+        if (method === 'GetAllCascadeTrajectories') {
+          const summaries = {};
+          for (let i = 1; i <= 6; i++) {
+            summaries[`${prefix}-${i}`] = {
+              trajectoryId: `t-${prefix}-${i}`,
+              summary: `${prefix}-${i}`,
+              status: 'CASCADE_RUN_STATUS_RUNNING',
+              stepCount: 10,
+              lastModifiedTime: '2026-11-28T10:20:00Z'
+            };
+          }
+          return { trajectorySummaries: summaries };
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          sharedActive += 1;
+          if (sharedActive > sharedMaxActive) sharedMaxActive = sharedActive;
+          await new Promise((r) => setTimeout(r, delayMs));
+          sharedActive -= 1;
+          return { steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_RUNNING' }] };
+        }
+        return {};
+      }
+    });
+    // 批次 A 以 15ms 超时先返回，但底层 50ms RPC 仍占槽位；紧接着批次 B 与签名变更批次 C 重叠触发
+    await Promise.all([
+      sharedStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, waitingProbeTimeoutMs: 15, localApiConnect: mkSharedApi('batchA', 50) }),
+      sharedStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, waitingProbeTimeoutMs: 200, localApiConnect: mkSharedApi('batchB', 25) }),
+      sharedStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, waitingProbeTimeoutMs: 200, localApiConnect: mkSharedApi('batchC', 20) })
+    ]);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(sharedMaxActive <= 4, `Store 级共享队列实际在途上限应 <= 4，实际=${sharedMaxActive}`);
+
+    // 8c. invalidateWaitingProbe 在途失效防复用与防回写 + 不同签名乱序返回防覆盖
+    const invStore = createSessionCatalogStore();
+    let releaseSlowOld = null;
+    let invCallIdx = 0;
+    const mkInvApi = (stepCnt) => async () => ({
+      call: async (method) => {
+        if (method === 'GetAllCascadeTrajectories') {
+          return {
+            trajectorySummaries: {
+              'conv-inv': { trajectoryId: 't-inv', summary: '失效测试', status: 'CASCADE_RUN_STATUS_RUNNING', stepCount: stepCnt, lastModifiedTime: `2026-11-28T10:30:0${stepCnt}Z` }
+            }
+          };
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          invCallIdx += 1;
+          const myCall = invCallIdx;
+          if (myCall === 1) {
+            await new Promise((r) => { releaseSlowOld = r; });
+            return { steps: [{ type: 'CORTEX_STEP_TYPE_ASK_QUESTION', status: 'CORTEX_STEP_STATUS_WAITING' }] };
+          }
+          return { steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_RUNNING' }] };
+        }
+        return {};
+      }
+    });
+    const pOld = invStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkInvApi(1) });
+    await new Promise((r) => setTimeout(r, 15));
+    // 在旧探测仍在途时调用 invalidateWaitingProbe，刷新不得复用旧 Promise
+    invStore.invalidateWaitingProbe('conv-inv');
+    const snapAfterInv = await invStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkInvApi(1) });
+    assert.equal(invCallIdx, 2, 'invalidateWaitingProbe 后刷新必须发起新探测，不得复用失效前在途 Promise');
+    assert.equal(snapAfterInv.conversations.find((c) => c.id === 'conv-inv')?.status, 'running');
+    // 放行旧在途 Promise（返回 WAITING），不得污染缓存
+    releaseSlowOld();
+    await pOld;
+    const snapAfterOldSettled = await invStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkInvApi(1) });
+    assert.equal(snapAfterOldSettled.conversations.find((c) => c.id === 'conv-inv')?.status, 'running', '失效前在途 Promise 延迟返回后严禁把旧 waiting 写回缓存');
+
+    // 不同签名乱序返回：旧签名(stepCount=2)慢返回 waiting，新签名(stepCount=3)先返回 running，旧签名后到不得覆盖
+    let releaseOooOld = null;
+    const mkOooApi = (stepCnt) => async () => ({
+      call: async (method) => {
+        if (method === 'GetAllCascadeTrajectories') {
+          return {
+            trajectorySummaries: {
+              'conv-ooo': { trajectoryId: 't-ooo', summary: '乱序测试', status: 'CASCADE_RUN_STATUS_RUNNING', stepCount: stepCnt, lastModifiedTime: `2026-11-28T10:40:0${stepCnt}Z` }
+            }
+          };
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          if (stepCnt === 2) {
+            await new Promise((r) => { releaseOooOld = r; });
+            return { steps: [{ type: 'CORTEX_STEP_TYPE_ASK_QUESTION', status: 'CORTEX_STEP_STATUS_WAITING' }] };
+          }
+          return { steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_RUNNING' }] };
+        }
+        return {};
+      }
+    });
+    const pOooOld = invStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkOooApi(2) });
+    await new Promise((r) => setTimeout(r, 15));
+    const snapOooNew = await invStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkOooApi(3) });
+    assert.equal(snapOooNew.conversations.find((c) => c.id === 'conv-ooo')?.status, 'running');
+    releaseOooOld();
+    await pOooOld;
+    const snapOooCheck = await invStore.enrichSnapshot({ ok: true, sessionId: 'other', conversations: [] }, { stateDir: tmpRrDir, bypassCatalogCache: true, localApiConnect: mkOooApi(3) });
+    assert.equal(snapOooCheck.conversations.find((c) => c.id === 'conv-ooo')?.status, 'running', '旧签名乱序晚到不得覆盖新签名缓存结果');
+  } finally {
+    fs.rmSync(tmpRrDir, { recursive: true, force: true });
+  }
+
+  // 9. /api/action 严格回退边界 + Submit/Skip/Allow/Reject 全覆盖与等待态解除验证
+  let rpcShouldFail = false;
+  let waitingCleared = false;
+  const edgeRpcCalls = [];
+  let edgeDomCalls = 0;
+  const edgeHandler = createRemoteHttpHandler(
+    { token: 'test-token-55-edge', port: 0 },
+    {
+      callLanguageServer: async (method, body) => {
+        edgeRpcCalls.push({ method, body });
+        if (rpcShouldFail) throw new Error('ls rpc rejected');
+        waitingCleared = true;
+        return {};
+      },
+      fetchSnapshot: async (_tid, opts) => ({
+        ok: true,
+        sessionId: opts?.conversationId || 'c-ask',
+        activeConversationId: opts?.conversationId || 'c-ask',
+        isolated: true,
+        busy: waitingCleared,
+        messages: [],
+        pendingPrompts: waitingCleared ? [] : [{ id: 'traj-ask-355' }],
+        pendingApprovals: [],
+        conversations: [{ id: opts?.conversationId || 'c-ask', status: waitingCleared ? 'running' : 'waiting' }]
+      }),
+      performAction: async () => {
+        edgeDomCalls += 1;
+        return { ok: true, actionResult: { ok: true, via: 'dom' } };
+      }
+    }
+  );
+  const edgeServer = http.createServer(edgeHandler);
+  await new Promise((r) => edgeServer.listen(0, '127.0.0.1', r));
+  try {
+    const port = edgeServer.address().port;
+    const postAct = async (body) => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/action?token=test-token-55-edge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      return await r.json();
+    };
+
+    // 9a. 非 isolated 轨迹 RPC 失败：必须直接返回失败，严禁回退 DOM 点击
+    rpcShouldFail = true;
+    const failNonIso = await postAct({
+      action: 'respond-prompt',
+      source: 'trajectory',
+      isolated: false,
+      cascadeId: 'c-ask',
+      trajectoryId: 'traj-ask',
+      stepIndex: 355,
+      askQuestionPayload: { responses: [{ question: 'Q', options: [], selectedOptionIds: [], writeInResponse: 'x', skipped: false }], cancelled: false }
+    });
+    assert.equal(failNonIso.ok, false, '非 isolated 轨迹 RPC 失败必须明确返回 ok=false');
+    assert.equal(edgeDomCalls, 0, '非 isolated 轨迹 RPC 失败严禁回退桌面 DOM 点击');
+
+    // 9b. isolated 轨迹缺失定位字段（无 trajectoryId）以及无 source 但带不完整轨迹字段 / 无效 stepIndex(null/"")：均必须直接返回失败，不发 RPC、不回退 DOM
+    rpcShouldFail = false;
+    const rpcCountBeforeInvalid = edgeRpcCalls.length;
+    const failMissingLoc = await postAct({
+      action: 'click-approval',
+      source: 'trajectory',
+      isolated: true,
+      cascadeId: 'c-perm',
+      trajectoryId: '',
+      stepIndex: 42,
+      allow: true
+    });
+    assert.equal(failMissingLoc.ok, false, '轨迹交互缺少 trajectoryId 时必须直接返回失败');
+    const failNullStep = await postAct({
+      action: 'click-approval',
+      cascadeId: 'c-perm',
+      trajectoryId: 'traj-perm',
+      stepIndex: null,
+      allow: true
+    });
+    assert.equal(failNullStep.ok, false, '无 source 但带 stepIndex:null 必须直接失败');
+    const failEmptyStep = await postAct({
+      action: 'click-approval',
+      cascadeId: 'c-perm',
+      trajectoryId: 'traj-perm',
+      stepIndex: '',
+      allow: true
+    });
+    assert.equal(failEmptyStep.ok, false, '无 source 但带 stepIndex:"" 必须直接失败');
+    const failPartialNoSource = await postAct({
+      action: 'respond-prompt',
+      trajectoryId: 'traj-only'
+    });
+    assert.equal(failPartialNoSource.ok, false, '无 source 但携带不完整轨迹定位字段必须直接失败');
+    assert.equal(edgeRpcCalls.length, rpcCountBeforeInvalid, '无效/不完整轨迹字段请求严禁误发 RPC');
+    assert.equal(edgeDomCalls, 0, '无效/不完整轨迹字段请求严禁回退桌面 DOM 点击');
+
+    // 9c. Skip / Allow / Reject 直连 RPC 成功且解除等待状态
+    waitingCleared = false;
+    const skipRes = await postAct({
+      action: 'respond-prompt',
+      source: 'trajectory',
+      isolated: true,
+      cascadeId: 'c-ask',
+      trajectoryId: 'traj-ask',
+      stepIndex: 355,
+      actionType: 'skip',
+      askQuestionPayload: { responses: [{ question: 'Q', options: [], selectedOptionIds: [], writeInResponse: '', skipped: true }], cancelled: false }
+    });
+    assert.equal(skipRes.ok, true);
+    assert.equal(skipRes.actionResult?.via, 'rpc');
+    assert.equal(skipRes.snapshot?.pendingPrompts?.length, 0, 'Skip 后刷新快照应解除待确认提示');
+    assert.equal(skipRes.snapshot?.conversations?.[0]?.status, 'running');
+
+    waitingCleared = false;
+    const allowRes = await postAct({
+      action: 'click-approval',
+      source: 'trajectory',
+      isolated: false,
+      cascadeId: 'c-perm',
+      trajectoryId: 'traj-perm',
+      stepIndex: 42,
+      interactionType: 'permission',
+      allow: true,
+      scope: 1
+    });
+    assert.equal(allowRes.ok, true);
+    assert.equal(edgeRpcCalls[edgeRpcCalls.length - 1].body.interaction.permission.allow, true);
+    assert.equal(edgeRpcCalls[edgeRpcCalls.length - 1].body.interaction.permission.scope, 1);
+
+    waitingCleared = false;
+    const rejectRes = await postAct({
+      action: 'click-approval',
+      source: 'trajectory',
+      isolated: true,
+      cascadeId: 'c-perm',
+      trajectoryId: 'traj-perm',
+      stepIndex: 43,
+      interactionType: 'permission',
+      allow: false,
+      scope: 1
+    });
+    assert.equal(rejectRes.ok, true);
+    assert.equal(edgeRpcCalls[edgeRpcCalls.length - 1].body.interaction.permission.allow, false);
+    assert.equal(edgeRpcCalls[edgeRpcCalls.length - 1].body.interaction.permission.scope, 1);
+    assert.equal(edgeDomCalls, 0, '全部轨迹交互 Submit/Skip/Allow/Reject 均不得触碰桌面 DOM');
+
+    // 9d. 纯 DOM 弹窗（无 source:'trajectory'、无 trajectoryId）仍保留桌面点击回退
+    const pureDomRes = await postAct({
+      action: 'click-approval',
+      index: 0,
+      label: 'Allow'
+    });
+    assert.equal(pureDomRes.ok, true);
+    assert.equal(edgeDomCalls, 1, '纯 DOM 交互应正常走桌面 DOM 点击回退');
+
+    // 10. 返工加固回归：双端提取阶段原始 stepIndex 校验（"" / "  " / false / 非绝对切片）→ RPC 全链路严禁落到步骤 0
+    for (const badRaw of ['', '   ', false]) {
+      const badSteps = [{
+        type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        metadata: { sourceTrajectoryStepInfo: { cascadeId: 'c-bad', trajectoryId: 't-bad', stepIndex: badRaw } },
+        askQuestion: { questions: [{ question: '选一项', options: [{ id: '1', text: 'A' }] }] }
+      }];
+      const exRemote = extractInteractionsFromTrajectorySteps(badSteps, { cascadeId: 'c-bad', trajectoryId: 't-bad' });
+      const exOverlay = isoMod.extractInteractionsFromTrajectorySteps(badSteps, { cascadeId: 'c-bad', trajectoryId: 't-bad' });
+      assert.equal(exRemote.pendingPrompts[0].stepIndex, null, `mobile-remote 不得把 ${JSON.stringify(badRaw)} 转为 0`);
+      assert.equal(exOverlay.pendingPrompts[0].stepIndex, null, `ag-enhancer-overlay 不得把 ${JSON.stringify(badRaw)} 转为 0`);
+      const builtBad = buildCascadeUserInteractionRequest('respond-prompt', {
+        ...exRemote.pendingPrompts[0],
+        askQuestionPayload: { responses: [{ question: '选一项', options: [{ id: '1', text: 'A' }], selectedOptionIds: ['1'], writeInResponse: '', skipped: false }], cancelled: false }
+      });
+      assert.equal(builtBad, null, `提取出的无效 stepIndex=${JSON.stringify(badRaw)} 不得通过 RPC 构造器`);
+      const rpcBeforeBad = edgeRpcCalls.length;
+      const domBeforeBad = edgeDomCalls;
+      const badActRes = await postAct({
+        action: 'respond-prompt',
+        source: 'trajectory',
+        cascadeId: exRemote.pendingPrompts[0].cascadeId,
+        trajectoryId: exRemote.pendingPrompts[0].trajectoryId,
+        stepIndex: exRemote.pendingPrompts[0].stepIndex,
+        askQuestionPayload: { responses: [{ question: '选一项', options: [{ id: '1', text: 'A' }], selectedOptionIds: ['1'], writeInResponse: '', skipped: false }], cancelled: false }
+      });
+      assert.equal(badActRes.ok, false);
+      assert.equal(edgeRpcCalls.length, rpcBeforeBad, '提取出无效 stepIndex 严禁发出 RPC');
+      assert.equal(edgeDomCalls, domBeforeBad, '提取出无效 stepIndex 严禁回退 DOM');
+    }
+    const partialSliceSteps = [{
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      askQuestion: { questions: [{ question: '切片问题', options: [{ id: '1', text: 'A' }] }] }
+    }];
+    assert.equal(
+      extractInteractionsFromTrajectorySteps(partialSliceSteps, { cascadeId: 'c-s', trajectoryId: 't-s', absoluteIndices: false }).pendingPrompts[0].stepIndex,
+      null,
+      'absoluteIndices=false 且无显式 stepIndex 时不得回退相对索引 0'
+    );
+
+    // 11. 多题 ask_question 前端点击回归：已答第 1 题未答第 2 题点 Submit 不自动跳过第 2 题；随后在第 2 题点 Skip 保留第 1 题答案且仅跳过第 2 题
+    const fnStart = html.indexOf('const renderTrajAskPrompt = () => {');
+    const fnEnd = html.indexOf('// 同一提示框在连续轮询中直接复用已挂载 DOM', fnStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart, '应能定位前端 renderTrajAskPrompt 源码');
+    const mkMiniEl = (tag, attrs = {}) => {
+      const el = {
+        tag,
+        dataset: { ...attrs },
+        classList: {
+          _set: new Set(),
+          toggle(c, on) { if (on) this._set.add(c); else this._set.delete(c); },
+          remove(c) { this._set.delete(c); }
+        },
+        value: '',
+        disabled: false,
+        textContent: '',
+        onclick: null,
+        oninput: null,
+        querySelector() { return null; }
+      };
+      return el;
+    };
+    const parseButtonsFromHtml = (rawHtml) => {
+      const tabs = [];
+      const opts = [];
+      const acts = [];
+      for (const m of rawHtml.matchAll(/<button[^>]*class="([^"]*)"[^>]*>/g)) {
+        const tag = m[0];
+        const cls = m[1];
+        const ds = {};
+        for (const a of tag.matchAll(/data-([a-z-]+)="([^"]*)"/g)) {
+          const k = a[1].replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+          ds[k] = a[2];
+        }
+        const btn = mkMiniEl('button', ds);
+        if (cls.includes('prompt-q-tab')) tabs.push(btn);
+        else if (cls.includes('prompt-opt')) opts.push(btn);
+        else if (cls.includes('prompt-act-btn')) acts.push(btn);
+      }
+      return { tabs, opts, acts };
+    };
+    const uiDispatched = [];
+    const uiToasts = [];
+    let parsedDock = { tabs: [], opts: [], acts: [] };
+    const fakeDock = {
+      dataset: { promptSig: 'sig-2q' },
+      _html: '',
+      set innerHTML(v) { this._html = v; parsedDock = parseButtonsFromHtml(v); },
+      get innerHTML() { return this._html; },
+      querySelectorAll(sel) {
+        if (sel === '.prompt-q-tab') return parsedDock.tabs;
+        if (sel === '.prompt-opt') return parsedDock.opts;
+        if (sel === '.prompt-act-btn') return parsedDock.acts;
+        return [];
+      },
+      querySelector() { return null; }
+    };
+    const activePrompt2Q = {
+      id: 'traj-ask-355',
+      promptKey: 'traj-ask:traj-2q:355',
+      source: 'trajectory',
+      cascadeId: 'c-2q',
+      trajectoryId: 'traj-2q',
+      stepIndex: 355,
+      index: 0,
+      title: '需要你确认 (2 题)',
+      questions: [
+        { index: 0, question: '导出格式？', isMultiSelect: false, options: [{ index: 0, id: '1', label: 'Markdown (Recommended)', recommended: true }, { index: 1, id: '2', label: 'JSON', recommended: false }] },
+        { index: 1, question: '附加字段？', isMultiSelect: true, options: [{ index: 0, id: '1', label: '作者', recommended: false }, { index: 1, id: '2', label: '点赞数', recommended: false }] }
+      ]
+    };
+    const draft2Q = {
+      activeQIdx: 0,
+      qAnswers: [
+        { selectedIds: new Set(), otherText: '', skipped: false },
+        { selectedIds: new Set(), otherText: '', skipped: false }
+      ]
+    };
+    const escFn2 = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const vmCtx2Q = vm.createContext({
+      activePrompt: activePrompt2Q,
+      activePromptKey: activePrompt2Q.promptKey,
+      draft: draft2Q,
+      dock: fakeDock,
+      snap: { isolated: true },
+      snapSid: 'c-2q',
+      promptSig: 'sig-2q',
+      promptSubmittingSig: '',
+      esc: escFn2,
+      showToast: (msg) => uiToasts.push(msg),
+      humanizeRemoteError: (m, fb) => m || fb,
+      apiAction: async (p) => { uiDispatched.push(p); return { ok: true }; },
+      Array, Set, Number, String, Boolean
+    });
+    vm.runInContext(html.slice(fnStart, fnEnd) + '\nglobalThis.__runRender = renderTrajAskPrompt;', vmCtx2Q);
+    vmCtx2Q.__runRender();
+
+    // 11a. 在第 1 题选中选项 1（Markdown），直接点 Submit：因第 2 题未答未跳过，不得提交也不得自动跳过第 2 题，应切到第 2 题并提示
+    parsedDock.opts[0].onclick();
+    const submitBtn1 = parsedDock.acts.find((b) => b.dataset.actType === 'submit');
+    await submitBtn1.onclick();
+    assert.equal(uiDispatched.length, 0, '存在未作答且未显式跳过的第 2 题时，点击 Submit 不得直接提交或自动跳过');
+    assert.equal(draft2Q.activeQIdx, 1, '点击 Submit 应自动聚焦到未作答的第 2 题');
+    assert.equal(draft2Q.qAnswers[1].skipped, false, 'Submit 严禁把未作答第 2 题自动标为 skipped');
+    assert.ok(uiToasts.some((t) => /问题 2/.test(t)));
+
+    // 11b. 现在位于第 2 题，点击 Skip：应保留第 1 题答案，仅把第 2 题标为 skipped:true 并提交
+    const skipBtn2 = parsedDock.acts.find((b) => b.dataset.actType === 'skip');
+    await skipBtn2.onclick();
+    assert.equal(uiDispatched.length, 1, '两题均已处理（Q1 已答 + Q2 显式跳过）后应提交 RPC');
+    const subPayload = uiDispatched[0];
+    assert.deepEqual(Array.from(subPayload.askQuestionPayload.responses[0].selectedOptionIds), ['1'], 'Skip 第 2 题时必须保留第 1 题已选答案');
+    assert.equal(subPayload.askQuestionPayload.responses[0].skipped, false, '第 1 题不得被标为 skipped');
+    assert.deepEqual(Array.from(subPayload.askQuestionPayload.responses[1].selectedOptionIds), []);
+    assert.equal(subPayload.askQuestionPayload.responses[1].skipped, true, '第 2 题必须显式标为 skipped:true');
+
+    // 11c. 经服务端 buildCascadeUserInteractionRequest 构造后的 RPC 体同样严守逐题 skipped（不因 actionType:'skip' 覆写第 1 题）
+    const built2Q = buildCascadeUserInteractionRequest('respond-prompt', subPayload);
+    assert.equal(built2Q.interaction.askQuestion.responses[0].skipped, false);
+    assert.deepEqual(built2Q.interaction.askQuestion.responses[0].selectedOptionIds, ['1']);
+    assert.equal(built2Q.interaction.askQuestion.responses[1].skipped, true);
+
+    // 12. executionId bodySteps 过滤规则：
+    // 同一 executionId 内夹在 [firstWork, lastWork] 工具步骤间的中间 Stop hook 系统步骤仍归入折叠区过滤，
+    // 但全部带正文的 PLANNER_RESPONSE（含官方折叠进 Worked for Xm 的中间回复正文）必须保留为正式回复气泡不丢弃，
+    // 且全轮 thinking 仍汇总挂在最后一个回复气泡上。
+    const officialGroupSteps = [
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: '开始返工任务' } },
+      // 场景 A：首个工具前的 leadingSteps 正式回复必须保留
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: { executionId: 'exec-lead' },
+        plannerResponse: { response: '首个工具前的完整正式解答（leadingSteps）' }
+      },
+      { type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', metadata: { executionId: 'exec-lead' }, systemMessage: { message: 'Stop hook blocked termination: check' } },
+      { type: 'CORTEX_STEP_TYPE_RUN_COMMAND', metadata: { executionId: 'exec-lead' } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: { executionId: 'exec-lead' },
+        plannerResponse: { response: '工具后的补充说明（tailSteps）' }
+      },
+      // 场景 B：同一 executionId 内夹在工具间的有效回复正文必须保留展示，中间 Stop hook 仍过滤不外露
+      { type: 'CORTEX_STEP_TYPE_RUN_COMMAND', metadata: { executionId: 'exec-rework' } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: { executionId: 'exec-rework' },
+        plannerResponse: { thinking: 'r1 思考', response: '工具间的完整方案回复（官方 Worked for 中折叠的正文，远程端必须保留）' }
+      },
+      { type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', metadata: { executionId: 'exec-rework' }, systemMessage: { message: 'Stop hook blocked termination: r1 rework' } },
+      { type: 'CORTEX_STEP_TYPE_VIEW_FILE', metadata: { executionId: 'exec-rework' } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: { executionId: 'exec-rework' },
+        plannerResponse: { thinking: '最终思考', response: '最终完成汇报' }
+      }
+    ];
+    const groupedRemote = extractMessagesFromTrajectorySteps(officialGroupSteps);
+    const groupedOverlay = isoMod.extractMessagesFromTrajectorySteps(officialGroupSteps, 20);
+    assert.deepEqual(
+      groupedRemote.map((m) => m.id),
+      ['t-u-0', 't-a-1', 't-sys-2', 't-a-4', 't-a-6', 't-a-9'],
+      'mobile-remote 必须保留工具间的有效回复正文并继续过滤中间 Stop hook'
+    );
+    assert.equal(groupedRemote[4].text, '工具间的完整方案回复（官方 Worked for 中折叠的正文，远程端必须保留）');
+    assert.deepEqual(groupedRemote[5].thoughts, ['r1 思考', '最终思考'], '保留中间回复正文时最终气泡仍汇总全轮 thinking');
+    assert.deepEqual(
+      groupedOverlay.map((m) => m.id),
+      ['rpc-u-0', 'rpc-a-1', 'rpc-sys-2', 'rpc-a-4', 'rpc-a-6', 'rpc-a-9'],
+      'ag-enhancer-overlay 必须与 mobile-remote 一致保留工具间有效回复正文并过滤中间 Stop hook'
+    );
+  } finally {
+    await new Promise((r) => edgeServer.close(r));
+  }
+});
+
+test('内置文件预览：精修 Markdown 文档排版 + 内嵌 SVG（围栏与内联）零权限沙盒直显与预览/源码切换', () => {
+  const remoteMod = require('../mobile-remote');
+  const html = remoteMod.buildMobileAppHtml({ token: 'tok-md-svg', title: 'test' });
+
+  // 1. 校验精修排版与 SVG 预览卡片 CSS 存在且脚本语法无误
+  assert.ok(html.includes('.fv-md-preview{'));
+  assert.ok(html.includes('.md-svg-card{') && html.includes('.md-svg-iframe{') && html.includes('.md-code-block{'));
+  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scripts.length >= 2);
+  for (let i = 0; i < scripts.length; i++) {
+    assert.doesNotThrow(() => new vm.Script(scripts[i][1], { filename: `md-svg-script-${i}.js` }));
+  }
+
+  // 2. 提取真实客户端 renderMarkdownSafe 与 mountEmbeddedSvgBlocks 进行行为与安全验证
+  const mdStart = html.indexOf('function fmtNumShort(');
+  const mdEnd = html.indexOf('function saveDraftForConv(', mdStart);
+  assert.ok(mdStart > 0 && mdEnd > mdStart);
+  const svgStart = html.indexOf('function buildSvgPreviewSrcdoc(');
+  const svgEnd = html.indexOf('function renderFvPreviewCurrentItem()', svgStart);
+  assert.ok(svgStart > 0 && svgEnd > svgStart);
+
+  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const ctx = vm.createContext({
+    esc: escFn,
+    apiBase: '',
+    pairState: { token: '' },
+    String, Number, Boolean, Array, Math, RegExp, encodeURIComponent,
+    scrubParentLocationSecrets: () => true
+  });
+  vm.runInContext(
+    html.slice(mdStart, mdEnd) + '\n' + html.slice(svgStart, svgEnd) + '\nglobalThis.__md = { renderMarkdownSafe, estimateEmbeddedSvgHeightPx, mountEmbeddedSvgBlocks };',
+    ctx
+  );
+
+  const sampleMd = [
+    '# 架构设计文档',
+    '',
+    '> [!NOTE]',
+    '> 内嵌 SVG 应直接以零权限沙盒渲染。',
+    '',
+    '![架构图](./arch.svg)',
+    '![示意图](../assets/flow.png)',
+    '',
+    '```svg',
+    '<svg viewBox="0 0 400 200" onload="alert(1)" xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect onclick="alert(2)" width="400" height="200" fill="#a78bfa"/></svg>',
+    '```',
+    '',
+    '```svg',
+    '<svg viewBox="0 0 200 100"><rect width="100" height="50"/>',
+    '```',
+    '',
+    '<svg viewBox="0 0 200 100"><circle cx="50" cy="50" r="40"/></svg>',
+    '',
+    '<svg viewBox="0 0 180 90"><![CDATA[</svg>]]></svg>',
+    '',
+    '<svg viewBox="0 0 180 90" data-label="</svg>"><rect width="10" height="10"/></svg>',
+    '',
+    '<svg><![CDATA[</svg>]]>',
+    '',
+    '<svg data-label="</svg>"><rect/>',
+    '',
+    '```svg',
+    '<svg><![CDATA[</svg>]]>',
+    '```',
+    '',
+    '<svg><svg></svg>',
+    '',
+    '```svg',
+    '<svg>< /svg>',
+    '```',
+    '',
+    '<svg>< /svg>',
+    '',
+    '<svg>跨越围栏测试',
+    '```svg',
+    '<svg viewBox="0 0 120 120"><rect width="120" height="120"/></svg>',
+    '```',
+    '',
+    '```js',
+    'const x = 1;',
+    '```'
+  ].join('\n');
+
+  // 2a. 启用 enableSvgEmbed + baseDir：
+  // - 合法 5 个 SVG：围栏 svg + 内联 <svg> + 含 CDATA </svg> 的合法 SVG + 含属性值 </svg> 的合法 SVG + 跨越围栏后的合法围栏 svg
+  // - 未闭合 svg 围栏、含 CDATA/属性值伪闭合的未闭合 SVG、外层未闭合嵌套 <svg><svg></svg>、跨越围栏的未闭合 <svg> 均安全降级不进入沙盒
+  // - 相对路径本地 .svg / .png 正确解析为 /api/media?path=...
+  const rendered = ctx.__md.renderMarkdownSafe(sampleMd, 0, { enableSvgEmbed: true, baseDir: '/Users/demo/proj/docs' });
+  assert.equal((rendered.match(/class="md-svg-card"/g) || []).length, 5, '仅合法闭合的 5 个 SVG（含合法 CDATA 与属性值伪闭合）应生成预览卡');
+  assert.equal(/<svg[\s>]/i.test(rendered), false, '主 DOM HTML 中严禁出现未转义的裸 <svg> 标签');
+  assert.equal(/<script/i.test(rendered), false, '主 DOM HTML 中严禁出现未转义的 <script> 标签');
+  assert.equal(/onload=|onclick=/i.test(rendered.replace(/<pre class="md-svg-src"[\s\S]*?<\/pre>/g, '')), false, '主 DOM 非源码区严禁出现事件属性');
+  assert.ok(rendered.includes('class="md-code-lang">svg</span>'), '未闭合 svg 围栏（含 CDATA 伪闭合）必须降级为带 svg 语言头的普通代码块');
+  assert.ok(rendered.includes('&lt;svg&gt;&lt;![CDATA[&lt;/svg&gt;]]&gt;'), '内联 CDATA 伪闭合未闭合 SVG 必须降级为转义普通文本');
+  assert.ok(rendered.includes('&lt;svg data-label=&quot;&lt;/svg&gt;&quot;&gt;&lt;rect/&gt;'), '内联属性值伪闭合未闭合 SVG 必须降级为转义普通文本');
+  assert.ok(rendered.includes('&lt;svg&gt;&lt;svg&gt;&lt;/svg&gt;'), '外层未闭合嵌套 <svg><svg></svg> 必须安全降级为普通文本');
+  assert.equal((rendered.match(/&lt;svg&gt;&lt; \/svg&gt;/g) || []).length, 2, '含空格非法伪闭合 <svg>< /svg>（围栏与内联两种形式）必须均降级为转义源码而不生成预览卡');
+  assert.ok(rendered.includes('&lt;svg&gt;跨越围栏测试'), '内联扫描遇到后续围栏必须中止，不得吞掉围栏');
+  assert.ok(rendered.includes('class="md-inline-img" src="/api/media?path=%2FUsers%2Fdemo%2Fproj%2Fdocs%2Farch.svg"'), '相对路径本地 .svg 必须解析为 /api/media 预览图');
+  assert.ok(rendered.includes('class="md-inline-img" src="/api/media?path=%2FUsers%2Fdemo%2Fproj%2Fassets%2Fflow.png"'), '相对路径 ../assets/flow.png 必须规范化解析');
+  assert.ok(rendered.includes('class="md-code-block"') && rendered.includes('class="md-code-lang">js</span>'), '非 SVG 带语言代码块应渲染语言标签头');
+
+  // 2b. 未启用 enableSvgEmbed 时保持向下兼容
+  const plainRendered = ctx.__md.renderMarkdownSafe('```svg\n<svg></svg>\n```', 0);
+  assert.equal(plainRendered.includes('md-svg-card'), false);
+  assert.ok(plainRendered.includes('<pre><code>&lt;svg&gt;&lt;/svg&gt;</code></pre>'));
+
+  // 2c. 响应式容器宽度估算：窄屏(375px)、宽屏(640px)、竖向长图(200x600)
+  const wideH = ctx.__md.estimateEmbeddedSvgHeightPx('<svg viewBox="0 0 400 200"></svg>', 640);
+  const narrowH = ctx.__md.estimateEmbeddedSvgHeightPx('<svg viewBox="0 0 400 200"></svg>', 375);
+  const tallH = ctx.__md.estimateEmbeddedSvgHeightPx('<svg viewBox="0 0 200 600"></svg>', 375);
+  assert.equal(wideH, 348);
+  assert.equal(narrowH, 216, '窄屏 375px 宽度下应按实际容器宽等比缩放高度');
+  assert.equal(tallH, 680, '竖向长图应安全限幅至 680px');
+
+  // 2d. 隔离验证：分别覆盖 scrubParentLocationSecrets() === true (srcdoc 分支) 与 false (data URL 降级分支) + ResizeObserver 尺寸变化联动 + 预览/源码切换
+  const runMountCase = (canScrub) => {
+    const createdFrames = [];
+    let roCallback = null;
+    const fakeStage = { hidden: false, clientWidth: 375, innerHTML: '', appendChild(el) { this.child = el; } };
+    const attackSvg = '<svg viewBox="0 0 400 200" onload="alert(1)"><script>alert(1)</script><rect onclick="alert(2)" width="400" height="200"/></svg>';
+    const fakeSrcPre = {
+      hidden: true,
+      querySelector(s) { return s === 'code' ? { textContent: attackSvg } : null; }
+    };
+    const tabRender = { dataset: { svgMode: 'render' }, _active: true, classList: { toggle(_c, v) { tabRender._active = v; } }, onclick: null };
+    const tabSource = { dataset: { svgMode: 'source' }, _active: false, classList: { toggle(_c, v) { tabSource._active = v; } }, onclick: null };
+    const fakeCard = {
+      querySelector(s) { return s === '.md-svg-stage' ? fakeStage : (s === '.md-svg-src' ? fakeSrcPre : null); },
+      querySelectorAll(s) { return s === '.md-svg-tab' ? [tabRender, tabSource] : []; }
+    };
+    const caseCtx = vm.createContext({
+      esc: escFn,
+      URL,
+      String, Number, Boolean, Array, Math, RegExp, encodeURIComponent,
+      ResizeObserver: class {
+        constructor(cb) { roCallback = cb; }
+        observe() {}
+      },
+      document: {
+        createElement(tag) {
+          const el = { tag, className: '', attrs: {}, style: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+          if (tag === 'iframe') createdFrames.push(el);
+          return el;
+        }
+      },
+      location: { href: 'https://example.test/?token=secret', search: '?token=secret', pathname: '/', hash: '' },
+      pairState: { token: 'secret' },
+      urlToken: 'secret',
+      history: canScrub ? { replaceState() { caseCtx.location.search = ''; caseCtx.location.href = 'https://example.test/'; } } : { replaceState() { throw new Error('blocked'); } }
+    });
+    caseCtx.window = caseCtx;
+    caseCtx.fvWinRef = caseCtx;
+    vm.runInContext(
+      html.slice(svgStart, svgEnd) + '\nglobalThis.__mount = mountEmbeddedSvgBlocks;',
+      caseCtx
+    );
+    const cnt = caseCtx.__mount({ clientWidth: 375, querySelectorAll(s) { return s === '.md-svg-card' ? [fakeCard] : []; } });
+    return { cnt, createdFrames, fakeStage, fakeSrcPre, tabRender, tabSource, roCallback };
+  };
+
+  // 分支 1：URL 口令清理成功 -> 走 srcdoc + sandbox="" + CSP script-src 'none' + 动态 resize
+  const okCase = runMountCase(true);
+  assert.equal(okCase.cnt, 1);
+  assert.equal(okCase.createdFrames[0].attrs.sandbox, '', 'srcdoc 分支必须强制 sandbox="" 零权限（彻底阻断 onload/onclick 与脚本执行）');
+  assert.equal(okCase.createdFrames[0].attrs.referrerpolicy, 'no-referrer');
+  assert.ok(String(okCase.createdFrames[0].attrs.srcdoc || '').includes("script-src 'none'"));
+  assert.equal(okCase.createdFrames[0].style.height, '216px', '初始 375px 窄屏应按实际宽计算 216px');
+  okCase.fakeStage.clientWidth = 700;
+  okCase.roCallback([{ contentRect: { width: 700 } }]);
+  assert.equal(okCase.createdFrames[0].style.height, '378px', '容器尺寸变化至 700px 时应实时更新 iframe 高度为 378px');
+  okCase.tabSource.onclick();
+  assert.equal(okCase.fakeStage.hidden, true);
+  assert.equal(okCase.fakeSrcPre.hidden, false);
+  okCase.tabRender.onclick();
+  assert.equal(okCase.fakeStage.hidden, false);
+  assert.equal(okCase.fakeSrcPre.hidden, true);
+
+  // 分支 2：URL 口令清理被阻断 -> 强制降级独立 data: URL 切断 srcdoc baseURI 继承，仍保持 sandbox="" 与 CSP script-src 'none'
+  const fallbackCase = runMountCase(false);
+  assert.equal(fallbackCase.cnt, 1);
+  assert.equal(fallbackCase.createdFrames[0].attrs.srcdoc, undefined, '清理失败时严禁使用 srcdoc 继承父页 baseURI');
+  assert.ok(String(fallbackCase.createdFrames[0].attrs.src || '').startsWith('data:text/html;charset=utf-8,'));
+  assert.equal(fallbackCase.createdFrames[0].attrs.sandbox, '');
+  const decodedFallback = decodeURIComponent(String(fallbackCase.createdFrames[0].attrs.src).replace(/^data:text\/html;charset=utf-8,/, ''));
+  assert.ok(decodedFallback.includes("script-src 'none'"));
+});
+
+test('内置文件预览：Markdown carousel 轮播块原生渲染（上一张/下一张/圆点/内嵌图与 SVG）与侧边栏计数防重叠', () => {
+  const { buildMobileAppHtml } = require('../mobile-remote');
+  const html = buildMobileAppHtml({ deviceName: 'test-dev', port: 18765, token: 'tok' });
+  assert.ok(html.includes('.md-carousel{'), '应包含 carousel 轮播样式');
+  assert.ok(!html.includes('id="btn-sort-projects"'), '侧边栏顶栏不应包含冗余排序按钮');
+  assert.ok(!html.includes('class="proj-sort-actions"'), '项目行内不应包含悬停排序按钮');
+
+  const mdStart = html.indexOf('function isSafeClientMdHref(');
+  const mdEnd = html.indexOf('function saveDraftForConv(');
+  assert.ok(mdStart > 0 && mdEnd > mdStart);
+  const carMountStart = html.indexOf('function mountEmbeddedCarousels(');
+  const carMountEnd = html.indexOf('function renderFvPreviewCurrentItem(');
+  assert.ok(carMountStart > 0 && carMountEnd > carMountStart);
+
+  const escFn = (s) => String(s ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const ctx = vm.createContext({
+    esc: escFn,
+    apiBase: '',
+    pairState: { token: 'tok' }
+  });
+  vm.runInContext(
+    html.slice(mdStart, mdEnd) + '\n' + html.slice(carMountStart, carMountEnd) + '\nglobalThis.__out = { renderMarkdownSafe, splitClientCarouselSlides, mountEmbeddedCarousels };',
+    ctx
+  );
+
+  // 1. 4 反引号 carousel 含绝对路径图片、围栏代码块内独占一行的 <!-- slide -->、缩进代码块内 <!-- slide --> 与内嵌 SVG
+  const carouselMd = [
+    '````carousel',
+    '![精修版](/Users/demo/assets/logo-v2.png)',
+    '',
+    '### 方案 A',
+    '<!-- slide -->',
+    '```html',
+    '<!-- slide -->',
+    '<div>keep fenced</div>',
+    '```',
+    '',
+    '    <!-- slide -->',
+    '    const keepIndented = true;',
+    '',
+    '- 列表项',
+    '  列表正文缩进 2 空格',
+    '    ```html',
+    '  <!-- slide -->',
+    '    ```',
+    '',
+    '- ```html',
+    '  <!-- slide -->',
+    '  ```',
+    '<!-- slide -->',
+    '```svg',
+    '<svg viewBox="0 0 200 100"><rect width="200" height="100"/></svg>',
+    '```',
+    '````'
+  ].join('\n');
+
+  const rawCarouselBody = carouselMd.split('\n').slice(1, -1).join('\n');
+  const splitSlides = ctx.__out.splitClientCarouselSlides(rawCarouselBody);
+  assert.equal(splitSlides.length, 3, 'splitClientCarouselSlides 应严格切分为 3 页');
+  assert.ok(splitSlides[1].includes('- ```html\n  <!-- slide -->\n  ```'), '列表项首行开启 html 围栏及其内部缩进 2 空格的 <!-- slide --> 必须完整保留在同一页内而不误切');
+  assert.ok(splitSlides[2].includes('<svg viewBox="0 0 200 100">'), '列表闭合后的顶层 <!-- slide --> 应正常切出第 3 页');
+
+  const rendered = ctx.__out.renderMarkdownSafe(carouselMd, 0, { enableSvgEmbed: true, baseDir: '' });
+  assert.equal((rendered.match(/class="md-carousel"/g) || []).length, 1, '应渲染 1 个轮播容器');
+  assert.equal((rendered.match(/class="md-carousel-slide"/g) || []).length, 3, '围栏代码块、缩进代码块、列表内缩进围栏与列表首行围栏中的 <!-- slide --> 均不应误切，列表外分隔符应正常分页，共严格为 3 页');
+  assert.equal((rendered.match(/class="md-carousel-dot[\s"]/g) || []).length, 3, '应渲染 3 个分页圆点');
+  assert.equal((rendered.match(/&lt;!-- slide --&gt;/g) || []).length, 4, '四处代码块/围栏内的 <!-- slide --> 文本均应原样保留并转义显示');
+  assert.ok(rendered.includes('src="/api/media?path=%2FUsers%2Fdemo%2Fassets%2Flogo-v2.png"'), '不依赖 baseDir 也应解析绝对路径本地图片');
+  assert.ok(rendered.includes('class="md-svg-card"'), '轮播页内嵌 SVG 应正常生成零权限沙盒预览卡');
+  assert.equal(/<script/i.test(rendered), false, '主 DOM 严禁出现裸 script');
+
+  // 2. 递归深度上限保护（depth >= 2 降级为普通代码块）
+  const deepRendered = ctx.__out.renderMarkdownSafe('````carousel\nhello\n````', 0, { enableSvgEmbed: true, carouselDepth: 2 });
+  assert.equal(deepRendered.includes('class="md-carousel"'), false, '超过嵌套上限应降级为普通代码块');
+  assert.ok(deepRendered.includes('class="md-code-lang">carousel</span>'));
+
+  // 3. 交互行为验证：上一张 / 下一张 / 圆点点击 + 切换可见页触发内嵌 SVG 高度重算
+  let svgResyncCount = 0;
+  const fakeSlides = [
+    { hidden: false, querySelectorAll() { return []; } },
+    { hidden: true, querySelectorAll() { return []; } },
+    { hidden: true, querySelectorAll(s) { return s === '.md-svg-card' ? [{ _syncSvgHeight() { svgResyncCount += 1; } }] : []; } }
+  ];
+  const makeDot = () => {
+    const attrs = {};
+    const d = {
+      _active: false,
+      classList: { toggle(_c, v) { d._active = Boolean(v); } },
+      setAttribute(k, v) { attrs[k] = v; },
+      removeAttribute(k) { delete attrs[k]; },
+      attrs,
+      onclick: null
+    };
+    return d;
+  };
+  const dots = [makeDot(), makeDot(), makeDot()];
+  const prevBtn = { disabled: true, onclick: null };
+  const nextBtn = { disabled: false, onclick: null };
+  const fakeCarousel = {
+    dataset: { carouselActive: '0' },
+    querySelector(s) {
+      if (s.includes('prev')) return prevBtn;
+      if (s.includes('next')) return nextBtn;
+      return null;
+    },
+    querySelectorAll(s) {
+      if (s.includes('.md-carousel-slide')) return fakeSlides;
+      if (s.includes('.md-carousel-dot')) return dots;
+      return [];
+    }
+  };
+  const mountedCnt = ctx.__out.mountEmbeddedCarousels({
+    querySelectorAll(s) { return s === '.md-carousel' ? [fakeCarousel] : []; }
+  });
+  assert.equal(mountedCnt, 1);
+  assert.equal(prevBtn.disabled, true);
+  assert.equal(nextBtn.disabled, false);
+  assert.equal(dots[0]._active, true);
+
+  nextBtn.onclick();
+  assert.equal(fakeCarousel.dataset.carouselActive, '1');
+  assert.equal(fakeSlides[0].hidden, true);
+  assert.equal(fakeSlides[1].hidden, false);
+  assert.equal(prevBtn.disabled, false);
+  assert.equal(nextBtn.disabled, false);
+
+  nextBtn.onclick();
+  assert.equal(fakeCarousel.dataset.carouselActive, '2');
+  assert.equal(fakeSlides[2].hidden, false);
+  assert.equal(nextBtn.disabled, true);
+  assert.equal(svgResyncCount, 1, '切到含内嵌 SVG 的隐藏页时应自动重算其高度');
+
+  dots[0].onclick();
+  assert.equal(fakeCarousel.dataset.carouselActive, '0');
+  assert.equal(fakeSlides[0].hidden, false);
+  assert.equal(prevBtn.disabled, true);
+});
+
+test('P1 #56: ask_question 选项框高度自适应、底栏常显、主题色统一与提交后乐观反馈闭环', async () => {
+  const remoteMod = require('../mobile-remote');
+  const html = remoteMod.buildMobileAppHtml({ token: 'tok-p56', title: 'test' });
+
+  // 1. 校验卡片高度自适应、独立中部滚动容器、固定底栏与 #a78bfa 主题提交按钮 CSS
+  assert.ok(html.includes('max-height:min(62dvh,520px);overflow:hidden;'), '.prompt-card 应放宽高度并禁止外层整卡滚动遮挡底栏');
+  assert.ok(html.includes('.prompt-body{') && html.includes('flex:1 1 auto;min-height:0;') && html.includes('overflow-y:auto;'), '中间选项区应位于独立滚动的 .prompt-body');
+  assert.ok(html.includes('.prompt-card .prompt-head,.prompt-card .prompt-q-tabs,.prompt-card .approval-btns{flex-shrink:0}'), '标题、题卡与底栏按钮应固定不收缩');
+  assert.ok(html.includes('.prompt-card .ap-btn.approve{background:var(--btn-primary-bg);color:var(--send-ready-fg)}'), 'Submit 按钮应统一绑定主题主色变量');
+  assert.ok(html.includes('.ask-answered-card.is-optimistic{border-style:dashed;opacity:.92}'), '乐观已回答确认卡片应有独立样式');
+
+  // 2. 校验内联脚本语法无误
+  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scripts.length >= 2);
+  for (let i = 0; i < scripts.length; i++) {
+    assert.doesNotThrow(() => new vm.Script(scripts[i][1], { filename: `p56-script-${i}.js` }));
+  }
+
+  // 3. 真实执行客户端 renderTrajAskPrompt 与乐观反馈清除/防回弹/异常恢复/异步切会话闭环
+  const fnStart = html.indexOf('const renderTrajAskPrompt = () => {');
+  const fnEnd = html.indexOf('// 同一提示框在连续轮询中直接复用已挂载 DOM', fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  const clearStart = html.indexOf('if (optimisticAskFeedback) {', fnEnd);
+  const clearEnd = html.indexOf("if (snap?.busy) {", clearStart);
+  assert.ok(clearStart > 0 && clearEnd > clearStart);
+  const suppressStart = html.indexOf('const suppressNow = Date.now();');
+  const suppressEnd = html.indexOf('const keepPromptDuringUpload =', suppressStart);
+  assert.ok(suppressStart > 0 && suppressEnd > suppressStart);
+
+  const mkBtn = (ds, text) => {
+    const clsSet = new Set();
+    return {
+      dataset: ds,
+      classList: {
+        add(c) { clsSet.add(c); },
+        remove(c) { clsSet.delete(c); },
+        contains(c) { return clsSet.has(c); },
+        toggle(c, f) { if (f) clsSet.add(c); else clsSet.delete(c); }
+      },
+      disabled: false,
+      textContent: text,
+      onclick: null,
+      querySelector() { return null; }
+    };
+  };
+  const parseDock = (rawHtml) => {
+    const opts = [];
+    const acts = [];
+    for (const m of rawHtml.matchAll(/<button[^>]*class="([^"]*)"[^>]*>([\s\S]*?)<\/button>/g)) {
+      const tag = m[0];
+      const cls = m[1];
+      const txt = m[2].replace(/<[^>]+>/g, '').trim();
+      const ds = {};
+      for (const a of tag.matchAll(/data-([a-z-]+)="([^"]*)"/g)) {
+        ds[a[1].replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())] = a[2];
+      }
+      const btn = mkBtn(ds, txt);
+      if (cls.includes('prompt-opt')) opts.push(btn);
+      else if (cls.includes('prompt-act-btn')) acts.push(btn);
+    }
+    return { opts, acts };
+  };
+  let parsed = { opts: [], acts: [] };
+  const fakeDock = {
+    hidden: false,
+    dataset: { promptSig: 'sig-p56' },
+    _html: '',
+    set innerHTML(v) { this._html = v; parsed = parseDock(v); },
+    get innerHTML() { return this._html; },
+    querySelectorAll(sel) {
+      if (sel === '.prompt-opt') return parsed.opts;
+      if (sel === '.prompt-act-btn') return parsed.acts;
+      return [];
+    },
+    querySelector() { return null; }
+  };
+  const activePrompt = {
+    id: 'traj-ask-56',
+    promptKey: 'traj-ask:traj-p56:56',
+    source: 'trajectory',
+    cascadeId: 'c-p56',
+    trajectoryId: 'traj-p56',
+    stepIndex: 56,
+    index: 0,
+    title: '选择部署策略',
+    questions: [
+      {
+        index: 0,
+        question: '选择部署策略',
+        isMultiSelect: false,
+        options: [
+          { index: 0, id: '1', label: '蓝绿发布 (Recommended)', recommended: true },
+          { index: 1, id: '2', label: '滚动更新', recommended: false },
+          { index: 2, id: '3', label: '金丝雀灰度', recommended: false }
+        ]
+      }
+    ]
+  };
+
+  let apiBehavior = async () => ({ ok: false, error: '网络超时' });
+  let renderMsgsCount = 0;
+  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const ctx = vm.createContext({
+    activePrompt,
+    activePromptKey: activePrompt.promptKey,
+    draft: { activeQIdx: 0, qAnswers: [{ selectedIds: new Set(), otherText: '', skipped: false }] },
+    dock: fakeDock,
+    snap: { isolated: true, busy: false },
+    latestSnap: { isolated: true, busy: false },
+    snapSid: 'c-p56',
+    activeMsgSessionId: 'c-p56',
+    promptSig: 'sig-p56',
+    promptSubmittingSig: '',
+    optimisticAskFeedback: null,
+    submittedPromptSuppressMap: new Map(),
+    promptDraftState: new Map([['sig-p56', {}]]),
+    sessionMsgsByIndex: new Map([[5, { id: 't-u-5', msgIndex: 5, role: 'user', text: 'go' }]]),
+    stickBottom: false,
+    esc: escFn,
+    showToast: () => {},
+    humanizeRemoteError: (m, fb) => m || fb,
+    syncDockTopRule: () => {},
+    renderMessagesView: () => { renderMsgsCount += 1; },
+    apiAction: (p) => apiBehavior(p),
+    Array, Set, Map, Number, String, Boolean, Date
+  });
+  vm.runInContext(
+    html.slice(fnStart, fnEnd)
+    + '\nglobalThis.__renderPrompt = renderTrajAskPrompt;'
+    + '\nglobalThis.__evalOptHtml = function(msgs, snapArg) { let html = ""; ' + html.slice(clearStart, clearEnd) + ' return { html, opt: optimisticAskFeedback }; };'
+    + '\nglobalThis.__filterPrompts = function(prompts, snapSidArg) { const snapSid = snapSidArg; ' + html.slice(suppressStart, suppressEnd) + ' return effectivePrompts; };',
+    ctx
+  );
+  ctx.__renderPrompt();
+  assert.ok(fakeDock.innerHTML.includes('<div class="prompt-body">'), '选项框必须包裹在 .prompt-body 中确保底栏常显');
+  parsed.opts[0].onclick();
+  const submitBtn = parsed.acts.find((b) => b.dataset.actType === 'submit');
+  assert.ok(submitBtn);
+
+  // 3a) 提交失败路径：按钮进入 loading 禁用后，失败必须恢复可用、移除 .is-loading 并还原 Submit 文案
+  let loadingObserved = false;
+  apiBehavior = async () => {
+    loadingObserved = submitBtn.disabled && submitBtn.classList.contains('is-loading') && submitBtn.textContent === '正在提交…';
+    return { ok: false, error: '临时失败' };
+  };
+  await submitBtn.onclick();
+  assert.equal(loadingObserved, true, '提交进行中按钮必须禁用、带 .is-loading 且显示「正在提交…」');
+  assert.equal(submitBtn.disabled, false, '失败后按钮必须恢复可用');
+  assert.equal(submitBtn.classList.contains('is-loading'), false, '失败后必须移除 .is-loading');
+  assert.equal(submitBtn.textContent, 'Submit', '失败后必须还原按钮原文案');
+  assert.equal(fakeDock.hidden, false, '失败后不得隐藏选项框');
+
+  // 3b) 提交异常路径：同样必须恢复按钮可用、移除 .is-loading 并还原文案
+  apiBehavior = async () => { throw new Error('network error'); };
+  await submitBtn.onclick();
+  assert.equal(submitBtn.disabled, false, '异常后按钮必须恢复可用');
+  assert.equal(submitBtn.classList.contains('is-loading'), false, '异常后必须移除 .is-loading');
+  assert.equal(submitBtn.textContent, 'Submit', '异常后必须还原按钮原文案');
+
+  // 3c) 提交成功路径：立即隐藏 dock、写入乐观卡片与独立防回弹记录；上翻历史补载与无关系统消息不得误清乐观卡片
+  apiBehavior = async () => ({ ok: true });
+  await submitBtn.onclick();
+  assert.equal(fakeDock.hidden, true, '提交成功后应立即隐藏选项框');
+  assert.ok(renderMsgsCount >= 1 && ctx.optimisticAskFeedback, '提交成功后应写入乐观反馈并触发消息重绘');
+
+  const withOlderBackfill = ctx.__evalOptHtml([
+    { id: 't-u-1', msgIndex: 1, role: 'user', text: 'older history' },
+    { id: 't-u-5', msgIndex: 5, role: 'user', text: 'go' },
+    { id: 't-sys-6', msgIndex: 6, role: 'system-notice', text: '✓ 上下文已完成压缩' }
+  ], { busy: false });
+  assert.ok(withOlderBackfill.opt && withOlderBackfill.html.includes('data-optimistic-ask="1"'), '历史补载与无关系统消息不得误清除乐观已回答卡片');
+
+  // 3d) 真实已回答卡片到达后清除乐观卡片，但 5 秒宽限期内旧轮询携旧 pendingPrompts 仍被独立 submittedPromptSuppressMap 屏蔽不回弹
+  const afterRealDone = ctx.__evalOptHtml([
+    { id: 't-u-5', msgIndex: 5, role: 'user', text: 'go' },
+    { id: 't-ask-done-56', msgIndex: 6, role: 'system-notice', noticeKind: 'ask-question-answered', text: '蓝绿发布' }
+  ], { busy: true });
+  assert.equal(afterRealDone.opt, null, '服务端真实 t-ask-done-56 到达后应立即清除乐观卡片');
+  const staleFiltered = ctx.__filterPrompts([activePrompt], 'c-p56');
+  assert.equal(staleFiltered.length, 0, '乐观卡片清除后，5 秒内到达的旧轮询仍不得回弹已提交的 prompt');
+
+  // 3e) 提交进行中切换至另一会话：旧请求成功返回后不得隐藏或清空新会话的 dock 与草稿
+  ctx.submittedPromptSuppressMap.clear();
+  ctx.optimisticAskFeedback = null;
+  ctx.activeMsgSessionId = 'c-p56';
+  fakeDock.hidden = false;
+  fakeDock.dataset.promptSig = 'sig-p56';
+  ctx.promptDraftState.set('sig-p56', {});
+  ctx.__renderPrompt();
+  parsed.opts[1].onclick();
+  const submitBtn2 = parsed.acts.find((b) => b.dataset.actType === 'submit');
+  apiBehavior = async () => {
+    // 模拟请求在途期间用户切到新会话 c-other，新会话挂载了自己的 prompt
+    ctx.activeMsgSessionId = 'c-other';
+    fakeDock.hidden = false;
+    fakeDock.dataset.promptSig = 'sig-other';
+    ctx.promptDraftState.set('sig-other', { keep: true });
+    return { ok: true };
+  };
+  await submitBtn2.onclick();
+  assert.equal(fakeDock.hidden, false, '异步切会话后旧请求返回不得隐藏新会话的 dock');
+  assert.equal(fakeDock.dataset.promptSig, 'sig-other', '异步切会话后旧请求返回不得清空新会话 promptSig');
+  assert.equal(ctx.promptDraftState.has('sig-other'), true, '异步切会话后旧请求返回不得清空新会话草稿');
+  assert.equal(ctx.optimisticAskFeedback, null, '异步切会话后不得向新会话注入旧会话的乐观卡片');
+});
+
+
+test('P0 #57: 远程新建孤立对话清零桌面上下文残留，首条消息发送后锁定新会话且迟到 __new__ 轮询不跳回桌面旧项目', async () => {
+  const http = require('http');
+  const remoteMod = require('../mobile-remote');
+  const token = 'tok-57-abstract';
+  const clientId = 'cli-57-abstract';
+  const desktopSnap = {
+    ok: true,
+    sessionId: 'conv-desktop-a',
+    activeConversationId: 'conv-desktop-a',
+    title: 'Sample Desktop Session',
+    currentProjectId: 'proj-a',
+    currentProjectName: 'Project A',
+    model: 'Gemini 4 Neon',
+    contextBadge: '44%',
+    pulseText: '13.5 tok/s · 227k/512k',
+    contextPanel: {
+      usedTokens: 227000,
+      limitTokens: 512000,
+      usagePercent: 44.3,
+      modelDisplayName: 'Gemini 4 Neon'
+    },
+    suggestions: ['old-suggestion'],
+    projects: [
+      { id: 'proj-a', name: 'Project A', workspacePaths: ['/Users/demo/proj-a'] },
+      { id: 'proj-b', name: 'Project B', workspacePaths: ['/Users/demo/proj-b'] }
+    ],
+    conversations: [
+      { id: 'conv-desktop-a', title: 'Sample Desktop Session', projectId: 'proj-a', projectName: 'Project A', status: 'idle' }
+    ],
+    messages: [{ role: 'assistant', text: 'desktop message' }],
+    totalMessages: 1
+  };
+  const newConvSnap = {
+    ...desktopSnap,
+    sessionId: 'conv-new-b',
+    activeConversationId: 'conv-new-b',
+    title: 'Sample New Session',
+    currentProjectId: 'proj-b',
+    currentProjectName: 'Project B',
+    contextBadge: '6%',
+    pulseText: '40 tok/s · 30k/512k',
+    contextPanel: { usedTokens: 30000, limitTokens: 512000, usagePercent: 5.9, modelDisplayName: 'Gemini 4 Neon' },
+    messages: [{ role: 'user', text: 'hello new session' }],
+    totalMessages: 1
+  };
+
+  const fetchedConvIds = [];
+  const handler = remoteMod.createRemoteHttpHandler(
+    { token, enabledChannels: { lan: true, bonjour: true, tailscale: true, tunnel: true } },
+    {
+      fetchSnapshot: async (_targetId, opts = {}) => {
+        const cid = String(opts.conversationId || '');
+        fetchedConvIds.push(cid);
+        if (cid === 'conv-new-b') return { ...newConvSnap };
+        return { ...desktopSnap };
+      },
+      performAction: async (payload = {}) => {
+        if (payload.action === 'send' && payload.draftNewIsolated === true) {
+          return {
+            ok: true,
+            actionResult: { ok: true, createdConversationId: 'conv-new-b', projectId: 'proj-b' },
+            snapshot: { ...newConvSnap }
+          };
+        }
+        return { ok: true, actionResult: { ok: true } };
+      }
+    }
+  );
+  const server = http.createServer(handler);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const reqJson = (method, p, body) => new Promise((resolve, reject) => {
+    const raw = body ? JSON.stringify(body) : '';
+    const sep = p.includes('?') ? '&' : '?';
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: `${p}${sep}token=${encodeURIComponent(token)}`,
+      method,
+      headers: {
+        'X-AG-Client-Id': clientId,
+        ...(raw ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(raw) } : {})
+      }
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+    });
+    req.on('error', reject);
+    if (raw) req.write(raw);
+    req.end();
+  });
+
+  try {
+    // 1. 在 proj-b 新建孤立对话：返回快照必须彻底清零桌面 conv-desktop-a 的上下文角标、面板、脉冲与建议
+    const newRes = await reqJson('POST', '/api/action', {
+      action: 'new-conversation',
+      isolated: true,
+      projectId: 'proj-b',
+      projectName: 'Project B'
+    });
+    assert.equal(newRes.data.ok, true);
+    assert.equal(newRes.data.snapshot.isNewConversation, true);
+    assert.equal(newRes.data.snapshot.currentProjectId, 'proj-b');
+    assert.equal(newRes.data.snapshot.contextBadge, '--%', '新建对话不得泄漏桌面上下文百分比');
+    assert.equal(newRes.data.snapshot.contextPanel, null, '新建对话不得泄漏桌面上下文面板数据');
+    assert.equal(newRes.data.snapshot.pulseText, '', '新建对话不得泄漏桌面脉冲文案');
+    assert.deepEqual(newRes.data.snapshot.suggestions, [], '新建对话不得泄漏桌面建议项');
+
+    // 2. 草稿态轮询 GET /api/snapshot?conversationId=__new__ 与 GET /api/context?conversationId=__new__ 均不得泄漏桌面上下文
+    const draftSnapRes = await reqJson('GET', `/api/snapshot?conversationId=__new__&clientId=${clientId}`);
+    assert.equal(draftSnapRes.data.isNewConversation, true);
+    assert.equal(draftSnapRes.data.contextBadge, '--%');
+    assert.equal(draftSnapRes.data.contextPanel, null);
+    assert.equal(draftSnapRes.data.pulseText, '');
+
+    const draftCtxRes = await reqJson('GET', `/api/context?conversationId=__new__&clientId=${clientId}`);
+    assert.equal(draftCtxRes.data.ok, true);
+    assert.equal(draftCtxRes.data.isNewConversation, true);
+    assert.equal(draftCtxRes.data.title, '新对话');
+    assert.equal(draftCtxRes.data.contextBadge, '--%');
+    assert.equal(draftCtxRes.data.contextPanel, null);
+    assert.equal(draftCtxRes.data.pulseText, '');
+    assert.deepEqual(draftCtxRes.data.suggestions, []);
+
+    // 3. 在草稿态发出首条消息，服务端绑定 conv-new-b 并退出草稿态
+    const sendRes = await reqJson('POST', '/api/action', {
+      action: 'send',
+      conversationId: '__new__',
+      text: 'hello new session'
+    });
+    assert.equal(sendRes.data.ok, true);
+    assert.equal(sendRes.data.actionResult.createdConversationId, 'conv-new-b');
+    assert.equal(sendRes.data.snapshot.sessionId, 'conv-new-b');
+    assert.equal(sendRes.data.snapshot.currentProjectId, 'proj-b');
+
+    // 4. 模拟前端迟到的 ?conversationId=__new__ 轮询：服务端必须重定向至已绑定的 conv-new-b，严禁跳回桌面 conv-desktop-a / proj-a
+    fetchedConvIds.length = 0;
+    const stalePollSnap = await reqJson('GET', `/api/snapshot?conversationId=__new__&clientId=${clientId}`);
+    assert.equal(stalePollSnap.data.sessionId, 'conv-new-b', '迟到 __new__ 轮询必须重定向到新会话而非跳回桌面旧会话');
+    assert.equal(stalePollSnap.data.currentProjectId, 'proj-b', '迟到 __new__ 轮询必须保持新会话所属项目');
+    assert.equal(fetchedConvIds.includes('conv-new-b'), true);
+
+    const stalePollCtx = await reqJson('GET', `/api/context?conversationId=__new__&clientId=${clientId}`);
+    assert.equal(stalePollCtx.data.conversationId, 'conv-new-b', '迟到 __new__ 上下文请求同样必须重定向到新会话');
+    assert.equal(stalePollCtx.data.contextBadge, '6%');
+
+    // 5. 静态断言前端关键绑定与草稿上下文隔离逻辑存在
+    const appHtml = remoteMod.buildMobileAppHtml({ deviceName: 'DemoHost' });
+    assert.ok(appHtml.includes("createdCid && createdCid !== '__new__' && selectedConversationId === '__new__'"), '前端 apiAction 必须在草稿首条 send 拿到 createdConversationId 后立即切换 selectedConversationId');
+    assert.ok(appHtml.includes("if (selectedConversationId === '__new__' || latestSnap?.isNewConversation)"), '前端 fetchContextPanelData 在草稿态不得请求桌面旧上下文');
+  } finally {
+    await new Promise((r) => server.close(r));
   }
 });

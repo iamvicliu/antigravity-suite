@@ -2271,7 +2271,7 @@
 
     const switchingTunnelMode = Boolean(
       remotePairState.tunnelBusy
-      && (remotePairState.tunnelPendingAction === 'quick' || remotePairState.tunnelPendingAction === 'named')
+      && (remotePairState.tunnelPendingAction === 'quick' || remotePairState.tunnelPendingAction === 'named' || remotePairState.tunnelPendingAction === 'external')
     );
     if (switchingTunnelMode) {
       channels = channels.map((ch) => (ch.key === 'tunnel'
@@ -2288,7 +2288,7 @@
       && (c.httpsUrl || (c.entryBaseUrl && String(c.entryBaseUrl).startsWith('https://')) || String(c.url || '').startsWith('https://'))
     );
     const activeChannel = preferredChannel
-      || availableList.find((c) => c.key === 'tunnel' && c.available && c.mode === 'named')
+      || availableList.find((c) => c.key === 'tunnel' && c.available && (c.mode === 'named' || c.mode === 'external'))
       || availableList.find((c) => isTsHttpsCh(c))
       || availableList.find((c) => c.key === 'lan')
       || availableList.find((c) => c.key === 'tailscale')
@@ -2351,7 +2351,7 @@
     remotePairState.tunnelBusy = true;
     remotePairState.tunnelPendingAction = payload.tunnelMode === 'quick'
       ? 'quick'
-      : (payload.tunnelMode === 'named' ? 'named' : 'toggle');
+      : (payload.tunnelMode === 'external' ? 'external' : (payload.tunnelMode === 'named' ? 'named' : 'toggle'));
     remotePairState.error = '';
     const nodes = ensureQuotaStylesAndNodes();
     if (remotePopoverOpen && nodes?.remotePopover) {
@@ -2365,7 +2365,7 @@
         const chs = Array.isArray(res.data.channels) ? res.data.channels : [];
         const tch = chs.find((c) => c.key === 'tunnel');
         const hasErr = Boolean(tch?.error || tch?.state === 'error');
-        if (payload.tunnelMode === 'named') {
+        if (payload.tunnelMode === 'named' || payload.tunnelMode === 'external') {
           if (!hasErr) {
             remotePairState.tunnelConfigOpen = false;
             remotePairState.draftHost = null;
@@ -2403,11 +2403,11 @@
         }
       } else {
         remotePairState.error = res?.error || tr('更新远程通道配置失败', 'Failed to update remote channels');
-        if (payload.tunnelMode === 'named') remotePairState.tunnelConfigOpen = true;
+        if (payload.tunnelMode === 'named' || payload.tunnelMode === 'external') remotePairState.tunnelConfigOpen = true;
       }
     } catch (err) {
       remotePairState.error = err?.message || tr('配置 Cloudflare 隧道失败', 'Failed to configure Cloudflare Tunnel');
-      if (payload.tunnelMode === 'named') remotePairState.tunnelConfigOpen = true;
+      if (payload.tunnelMode === 'named' || payload.tunnelMode === 'external') remotePairState.tunnelConfigOpen = true;
     } finally {
       remotePairState.tunnelBusy = false;
       remotePairState.tunnelPendingAction = '';
@@ -2479,6 +2479,7 @@
         ep.activeKey === 'tunnel'
         && tunnelCh
         && tunnelCh.mode !== 'named'
+        && tunnelCh.mode !== 'external'
         && (tunnelCh.available || tunnelCh.state === 'running' || tunnelCh.state === 'starting')
       );
       const quickTunnelHintHtml = showQuickTunnelHint
@@ -13454,63 +13455,278 @@
       || step.metadata?.queued === true;
   }
 
-  function isStopHookBlockedSystemStep(step, prevStep = null, steps = null, stepIndex = -1) {
+  function isStepWaitingForUser(step) {
+    if (!step || typeof step !== 'object') return false;
+    const st = step.status;
+    if (st === 9 || st === '9') return true;
+    return String(st || '').trim().toUpperCase() === 'CORTEX_STEP_STATUS_WAITING';
+  }
+
+  function isReadableStopHookSystemStep(step) {
     if (!step || typeof step !== 'object') return false;
     const type = String(step.type || '');
     if (type && type !== 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE') return false;
     const sysMsg = step.systemMessage;
-    if (sysMsg && typeof sysMsg === 'object') {
-      return /^\s*Stop hook blocked termination(?::|\b)/i.test(String(sysMsg.message || ''));
+    if (!sysMsg || typeof sysMsg !== 'object') return false;
+    return /^\s*Stop hook blocked termination(?::|\b)/i.test(String(sysMsg.message || ''));
+  }
+
+  function normalizeAskQuestionOptions(rawOptions) {
+    const list = Array.isArray(rawOptions) ? rawOptions : [];
+    return list.map((opt, idx) => {
+      if (opt && typeof opt === 'object') {
+        const id = String(opt.id ?? (idx + 1)).trim() || String(idx + 1);
+        const text = String(opt.text ?? opt.label ?? opt.value ?? '').trim();
+        return { id, text, index: idx, label: text, recommended: /\(Recommended\)/i.test(text) };
+      }
+      const text = String(opt ?? '').trim();
+      return { id: String(idx + 1), text, index: idx, label: text, recommended: /\(Recommended\)/i.test(text) };
+    }).filter((o) => o.text);
+  }
+
+  function extractAskQuestionQuestions(step) {
+    if (!step || typeof step !== 'object') return [];
+    let rawQuestions = Array.isArray(step.askQuestion?.questions) ? step.askQuestion.questions : null;
+    if ((!rawQuestions || !rawQuestions.length) && step.metadata?.toolCall) {
+      const tc = step.metadata.toolCall;
+      let args = tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : null;
+      if (!args && typeof tc.argumentsJson === 'string' && tc.argumentsJson.trim()) {
+        try { args = JSON.parse(tc.argumentsJson); } catch {}
+      }
+      if (args && Array.isArray(args.questions)) rawQuestions = args.questions;
     }
+    if (!Array.isArray(rawQuestions) || !rawQuestions.length) return [];
+    return rawQuestions.map((q, qi) => ({
+      index: qi,
+      question: String(q?.question || q?.prompt || q?.title || '').trim(),
+      isMultiSelect: Boolean(q?.isMultiSelect || q?.is_multi_select || q?.multiSelect),
+      options: normalizeAskQuestionOptions(q?.options)
+    })).filter((q) => q.question || q.options.length > 0);
+  }
+
+  function extractAskQuestionAnsweredSummary(step) {
+    if (!step || typeof step !== 'object') return null;
+    const st = String(step.status || '').trim().toUpperCase();
     if (
-      type === 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE' &&
-      String(step.status || '') === 'CORTEX_STEP_STATUS_CLEARED' &&
-      !sysMsg &&
-      prevStep && typeof prevStep === 'object' &&
-      Array.isArray(steps) && stepIndex >= 0
+      isStepWaitingForUser(step) ||
+      st === 'CORTEX_STEP_STATUS_RUNNING' ||
+      st === 'CORTEX_STEP_STATUS_PENDING' ||
+      st === 'CORTEX_STEP_STATUS_ERROR' ||
+      st === 'CORTEX_STEP_STATUS_CANCELLED' ||
+      st === 'CORTEX_STEP_STATUS_CANCELED'
     ) {
-      const prevType = String(prevStep.type || '');
-      const prevIsPlanner = prevType ? prevType === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' : Boolean(prevStep.plannerResponse);
-      const prevHasTools = Array.isArray(prevStep.plannerResponse?.toolCalls) && prevStep.plannerResponse.toolCalls.length > 0;
-      const src = String(step.metadata?.source || '').trim();
-      const prevExec = String(prevStep.metadata?.executionId || '').trim();
-      const curExec = String(step.metadata?.executionId || '').trim();
-      const curCreated = String(step.metadata?.createdAt || '').trim();
-      const curCompleted = String(step.metadata?.completedAt || '').trim();
-      if (
-        prevIsPlanner &&
-        !prevHasTools &&
-        src === 'CORTEX_STEP_SOURCE_SYSTEM' &&
-        prevExec && curExec && prevExec === curExec &&
-        !step.metadata?.startedAt &&
-        curCreated && curCreated === curCompleted
-      ) {
-        const nextStep = steps[stepIndex + 1];
-        const nextType = String(nextStep?.type || '');
-        const nextIsPlanner = Boolean(nextStep && (nextType ? nextType === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' : nextStep.plannerResponse));
-        const nextExec = String(nextStep?.metadata?.executionId || '').trim();
-        if (!nextIsPlanner || !nextExec || nextExec !== curExec) return false;
-        for (let j = stepIndex + 1; j < steps.length; j++) {
-          const sj = steps[j];
-          if (!sj || typeof sj !== 'object') continue;
-          const sjType = String(sj.type || '');
-          if (sjType === 'CORTEX_STEP_TYPE_USER_INPUT' || (!sjType && sj.userInput)) {
-            if (isQueuedTrajectoryUserStep(sj)) continue;
-            break;
-          }
-          const sjIsPlanner = sjType ? sjType === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' : Boolean(sj.plannerResponse);
-          if (sjIsPlanner) {
-            const sjText = String(sj.plannerResponse?.modifiedResponse ?? sj.plannerResponse?.response ?? '').trim();
-            if (sjText) return true;
-          }
+      return null;
+    }
+    const completed = Array.isArray(step.completedInteractions) ? step.completedInteractions : [];
+    let responses = [];
+    for (let i = completed.length - 1; i >= 0; i--) {
+      const resps = completed[i]?.response?.askQuestion?.responses || completed[i]?.askQuestion?.responses;
+      if (Array.isArray(resps) && resps.length) { responses = resps; break; }
+    }
+    if (!responses.length && Array.isArray(step.askQuestion?.responses)) responses = step.askQuestion.responses;
+    if (!responses.length) return null;
+    const questions = extractAskQuestionQuestions(step);
+    const items = [];
+    for (let i = 0; i < responses.length; i++) {
+      const r = responses[i];
+      if (!r || typeof r !== 'object') continue;
+      const q = questions[i] || null;
+      const qText = String(r.question || q?.question || '').trim();
+      const opts = normalizeAskQuestionOptions(r.options?.length ? r.options : q?.options);
+      const optById = new Map(opts.map((o) => [String(o.id), o.text]));
+      const answers = [];
+      for (const sid of (Array.isArray(r.selectedOptionIds) ? r.selectedOptionIds : [])) {
+        const key = String(sid ?? '').trim();
+        if (!key) continue;
+        const matched = optById.get(key) || opts[Number(key) - 1]?.text || key;
+        if (matched && !answers.includes(matched)) answers.push(matched);
+      }
+      const writeIn = String(r.writeInResponse || '').trim();
+      if (writeIn && !answers.includes(writeIn)) answers.push(writeIn);
+      const skipped = Boolean(r.skipped);
+      if (!answers.length && !skipped) continue;
+      items.push({ question: qText, answers, skipped });
+    }
+    if (!items.length) return null;
+    return {
+      items,
+      text: items.map((it) => `${it.question ? `${it.question} → ` : ''}${it.skipped ? '已跳过' : it.answers.join('、')}`).join('\n')
+    };
+  }
+
+  function parseValidRawStepIndex(raw) {
+    if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) return raw;
+    if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) return Number(raw.trim());
+    return -1;
+  }
+
+  function extractInteractionsFromTrajectorySteps(steps, options = {}) {
+    const list = Array.isArray(steps) ? steps : [];
+    const defaultCascadeId = String(options.cascadeId || '').trim();
+    const defaultTrajectoryId = String(options.trajectoryId || '').trim();
+    const pendingPrompts = [];
+    const pendingApprovals = [];
+    let hasWaitingStep = false;
+    for (let i = 0; i < list.length; i++) {
+      const step = list[i];
+      if (!step || typeof step !== 'object' || !isStepWaitingForUser(step)) continue;
+      hasWaitingStep = true;
+      const type = String(step.type || '').trim();
+      const srcInfo = step.metadata?.sourceTrajectoryStepInfo || {};
+      const stepCascadeId = String(srcInfo.cascadeId || defaultCascadeId || '').trim();
+      const stepTrajectoryId = String(srcInfo.trajectoryId || defaultTrajectoryId || '').trim();
+      const hasExplicitRawIdx = (srcInfo.stepIndex !== undefined) || (step.stepIndex !== undefined);
+      const parsedSrcIdx = parseValidRawStepIndex(srcInfo.stepIndex);
+      const parsedStepIdx = parsedSrcIdx >= 0 ? parsedSrcIdx : parseValidRawStepIndex(step.stepIndex);
+      const hasReliableAbsoluteFallback = options.absoluteIndices !== false
+        && (!hasExplicitRawIdx)
+        && (options.stepOffset === undefined || (typeof options.stepOffset === 'number' && Number.isInteger(options.stepOffset) && options.stepOffset >= 0));
+      const stepIndex = parsedStepIdx >= 0
+        ? parsedStepIdx
+        : (hasReliableAbsoluteFallback ? ((Number(options.stepOffset) || 0) + i) : null);
+      if (type === 'CORTEX_STEP_TYPE_ASK_QUESTION' || step.askQuestion) {
+        const questions = extractAskQuestionQuestions(step);
+        if (questions.length > 0) {
+          const firstQ = questions[0];
+          pendingPrompts.push({
+            id: `traj-ask-${stepIndex}`,
+            promptKey: `traj-ask:${stepTrajectoryId || stepCascadeId || 'local'}:${stepIndex}`,
+            source: 'trajectory',
+            interactionType: 'ask_question',
+            cascadeId: stepCascadeId,
+            trajectoryId: stepTrajectoryId,
+            stepIndex,
+            index: pendingPrompts.length,
+            title: questions.length > 1 ? `需要你确认 (${questions.length} 题)` : (firstQ.question || '需要你的确认'),
+            description: questions.length > 1 ? (firstQ.question || '') : '',
+            multiSelect: Boolean(firstQ.isMultiSelect),
+            options: firstQ.options.map((o, oi) => ({
+              index: oi,
+              id: o.id,
+              label: o.text,
+              recommended: Boolean(o.recommended),
+              selected: false
+            })),
+            questions: questions.map((q, qi) => ({
+              index: qi,
+              question: q.question,
+              isMultiSelect: Boolean(q.isMultiSelect),
+              options: q.options.map((o, oi) => ({
+                index: oi,
+                id: o.id,
+                label: o.text,
+                recommended: Boolean(o.recommended)
+              }))
+            })),
+            hasOtherInput: true,
+            otherPlaceholder: 'Other · 输入自定义回答…',
+            otherValue: '',
+            actions: [
+              { index: 0, label: 'Skip', kind: 'secondary', actionType: 'skip' },
+              { index: 1, label: 'Submit', kind: 'primary', actionType: 'submit' }
+            ],
+            highRisk: false,
+            riskText: ''
+          });
+        }
+        continue;
+      }
+      const rawReqInter = step.requestedInteraction;
+      if (!rawReqInter || typeof rawReqInter !== 'object') continue;
+      const reqInter = (rawReqInter.interaction && typeof rawReqInter.interaction === 'object')
+        ? rawReqInter.interaction
+        : rawReqInter;
+      if (!reqInter.permission || typeof reqInter.permission !== 'object') continue;
+      const interactionType = 'permission';
+      const cmdLine = String(
+        step.runCommand?.commandLine || step.runCommand?.proposedCommandLine || step.runCommand?.command ||
+        reqInter.runCommand?.commandLine || reqInter.permission?.commandLine || reqInter.permission?.description || reqInter.description || ''
+      ).trim();
+      const toolName = String(step.metadata?.toolCall?.name || reqInter.permission?.toolName || '').trim();
+      const contextText = cmdLine ? `待执行命令: ${cmdLine}` : (toolName ? `等待授权工具: ${toolName}` : '等待你的操作确认');
+      const isHighRisk = Boolean(cmdLine && /\b(rm\s+-rf|sudo|mkfs|dd\s+if=|git\s+push\s+--force|drop\s+table|chmod\s+777)\b/i.test(cmdLine));
+      const baseIdx = pendingApprovals.length;
+      pendingApprovals.push(
+        {
+          index: baseIdx, source: 'trajectory', interactionType,
+          cascadeId: stepCascadeId, trajectoryId: stepTrajectoryId, stepIndex, allow: true, scope: 1,
+          label: '允许执行', kind: 'approve', contextText, highRisk: isHighRisk,
+          riskText: isHighRisk ? '🛡️ 检测到高危命令，请人工核对' : ''
+        },
+        {
+          index: baseIdx + 1, source: 'trajectory', interactionType,
+          cascadeId: stepCascadeId, trajectoryId: stepTrajectoryId, stepIndex, allow: false, scope: 1,
+          label: '拒绝', kind: 'reject', contextText, highRisk: isHighRisk,
+          riskText: isHighRisk ? '🛡️ 检测到高危命令，请人工核对' : ''
+        }
+      );
+    }
+    return { pendingPrompts, pendingApprovals, hasWaitingStep };
+  }
+
+  function isCollapsibleWorkStep(step) {
+    if (!step || typeof step !== 'object') return false;
+    const t = String(step.type || '').trim();
+    if (!t) return false;
+    if (
+      t === 'CORTEX_STEP_TYPE_USER_INPUT' ||
+      t === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' ||
+      t === 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE' ||
+      t === 'CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE' ||
+      t === 'CORTEX_STEP_TYPE_ERROR_MESSAGE' ||
+      t === 'CORTEX_STEP_TYPE_CHECKPOINT' ||
+      t === 'CORTEX_STEP_TYPE_ASK_QUESTION' ||
+      t === 'CORTEX_STEP_TYPE_CONVERSATION_HISTORY' ||
+      t === 'CORTEX_STEP_TYPE_KNOWLEDGE_ARTIFACTS' ||
+      t === 'CORTEX_STEP_TYPE_KI_INSERTION' ||
+      t === 'CORTEX_STEP_TYPE_DIRECTORY_RULES'
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function collectExecutionBodyStepIndices(steps) {
+    const hidden = new Set();
+    if (!Array.isArray(steps) || !steps.length) return hidden;
+    let gStart = 0;
+    while (gStart < steps.length) {
+      const s0 = steps[gStart];
+      const t0 = String(s0?.type || '');
+      if ((t0 === 'CORTEX_STEP_TYPE_USER_INPUT' || (!t0 && s0?.userInput)) && !isQueuedTrajectoryUserStep(s0)) {
+        gStart += 1;
+        continue;
+      }
+      const execId = String(s0?.metadata?.executionId || '').trim();
+      let gEnd = gStart + 1;
+      if (execId) {
+        while (gEnd < steps.length) {
+          const sg = steps[gEnd];
+          const tg = String(sg?.type || '');
+          if ((tg === 'CORTEX_STEP_TYPE_USER_INPUT' || (!tg && sg?.userInput)) && !isQueuedTrajectoryUserStep(sg)) break;
+          if (String(sg?.metadata?.executionId || '').trim() !== execId) break;
+          gEnd += 1;
         }
       }
+      let firstWork = -1;
+      let lastWork = -1;
+      for (let k = gStart; k < gEnd; k++) {
+        if (isCollapsibleWorkStep(steps[k])) {
+          if (firstWork < 0) firstWork = k;
+          lastWork = k;
+        }
+      }
+      if (firstWork >= 0 && lastWork > firstWork) {
+        for (let k = firstWork; k <= lastWork; k++) hidden.add(k);
+      }
+      gStart = gEnd;
     }
-    return false;
+    return hidden;
   }
 
   function extractMessagesFromTrajectorySteps(steps, limit = 20) {
     const list = Array.isArray(steps) ? steps : [];
+    const bodyStepIndices = collectExecutionBodyStepIndices(list);
     const out = [];
     let turnThoughts = [];
     let turnAssistantIndices = [];
@@ -13560,6 +13776,7 @@
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
       if (!s || typeof s !== 'object') continue;
+      const type = String(s.type || '');
       if (s.userInput) {
         if (isQueuedTrajectoryUserStep(s)) continue;
         const u = s.userInput;
@@ -13598,14 +13815,37 @@
           flushPendingThoughts(i);
           out.push({ id: `rpc-u-${i}`, role: 'user', text: text.slice(0, 4000), html: '', ...(atts.length ? { attachments: atts } : {}) });
         }
+      } else if (type === 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE' && !bodyStepIndices.has(i) && isReadableStopHookSystemStep(s)) {
+        const sysText = String(s.systemMessage?.message || '').trim();
+        out.push({
+          id: `rpc-sys-${i}`,
+          role: 'system-notice',
+          noticeKind: 'stop-hook',
+          text: 'Stop hook blocked termination',
+          detail: sysText,
+          html: ''
+        });
+      } else if (type === 'CORTEX_STEP_TYPE_ASK_QUESTION' || s.askQuestion) {
+        if (!isStepWaitingForUser(s)) {
+          const answered = extractAskQuestionAnsweredSummary(s);
+          if (answered) {
+            out.push({
+              id: `rpc-ask-done-${i}`,
+              role: 'system-notice',
+              noticeKind: 'ask-question-answered',
+              text: answered.text,
+              askAnswers: answered.items,
+              html: ''
+            });
+          }
+        }
       } else if (s.plannerResponse) {
+        if (String(s.status || '').trim() === 'CORTEX_STEP_STATUS_ERROR') continue;
         const pr = s.plannerResponse;
         const text = String(pr.modifiedResponse || pr.response || '').trim();
         const thoughtText = String(pr.thinking || pr.thought || '').trim();
         if (thoughtText) turnThoughts.push(thoughtText);
-        const hasToolCalls = Array.isArray(pr.toolCalls) && pr.toolCalls.length > 0;
-        const blockedByStopHook = !hasToolCalls && isStopHookBlockedSystemStep(list[i + 1], s, list, i + 1);
-        if (text && !blockedByStopHook) {
+        if (text) {
           clearEarlierTurnThoughts();
           const thoughts = turnThoughts.slice();
           out.push({
@@ -14007,6 +14247,15 @@
           || ''
         ).trim();
     const title = matchedConv?.title || cascadeSummaryMap.get(reqConvId)?.title || cached.title || `会话 ${reqConvId.slice(0, 8)}`;
+    if (cached.hasWaitingStep && matchedConv) {
+      matchedConv.status = 'waiting';
+    }
+    const isoPendingApprovals = (Array.isArray(cached.pendingApprovals) && cached.pendingApprovals.length > 0)
+      ? cached.pendingApprovals
+      : ((reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.pendingApprovals || []) : []);
+    const isoPendingPrompts = (Array.isArray(cached.pendingPrompts) && cached.pendingPrompts.length > 0)
+      ? cached.pendingPrompts
+      : ((reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.pendingPrompts || []) : []);
     return {
       ...baseSnap,
       sessionId: reqConvId,
@@ -14021,12 +14270,14 @@
       isolatedWorkspaceUris: cached.isolatedWorkspaceUris,
       title,
       busy: cached.busy,
-      model: cached.isolatedModel || baseSnap.model || '',
+      // 底部输入区模型按钮与「切换模型」弹窗均代表当前实时生效的模型选择器，必须优先跟随 baseSnap.model（如 Orchestrator · Neon (Extra High)），
+      // 避免被隔离会话历史轨迹中的旧 cached.isolatedModel 覆盖导致“外面显示旧模型、点进去是新模型且切换后不刷新”；历史上下文模型仍保留在 contextPanel 中。
+      model: baseSnap.model || cached.isolatedModel || '',
       contextBadge: cached.isolatedContextBadge,
       pulseText: cached.isolatedPulseText,
       contextPanel: cached.contextPanel,
-      pendingApprovals: (reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.pendingApprovals || []) : [],
-      pendingPrompts: (reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.pendingPrompts || []) : [],
+      pendingApprovals: isoPendingApprovals,
+      pendingPrompts: isoPendingPrompts,
       queuedMessages: (reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.queuedMessages || []) : [],
       suggestions: cached.suggestions,
       messages: cached.messages,
@@ -14482,13 +14733,18 @@
       const isolatedPulseText = isoCanonical.pulseText;
 
       const messages = extractMessagesFromTrajectorySteps(steps, 20);
+      const trajId = String(trajectory.trajectoryId || '').trim();
+      const trajInteractions = extractInteractionsFromTrajectorySteps(steps, { cascadeId: reqConvId, trajectoryId: trajId });
       const lastStep = steps.length ? steps[steps.length - 1] : null;
       const trajStatusStr = String(trajectory?.status || opts?.knownStatus || cascadeSummaryMap.get(reqConvId)?.status || '').trim();
       const isTrajTerminalIdle = /IDLE|CANCELED|CANCELLED|COMPLETED|DONE/i.test(trajStatusStr);
-      const busy = isTrajTerminalIdle
+      const hasWaitingStep = Boolean(trajInteractions.hasWaitingStep);
+      const busy = hasWaitingStep
         ? false
-        : (/RUNNING|IN_PROGRESS|ACTIVE|EXECUTING/i.test(trajStatusStr) ||
-          /RUNNING|PENDING|GENERATING/i.test(String(lastStep?.status || '')));
+        : (isTrajTerminalIdle
+          ? false
+          : (/RUNNING|IN_PROGRESS|ACTIVE|EXECUTING/i.test(trajStatusStr) ||
+            /RUNNING|PENDING|GENERATING/i.test(String(lastStep?.status || ''))));
 
       let lastAssistantText = '';
       for (let i = messages.length - 1; i >= 0; i--) {
@@ -14543,6 +14799,9 @@
         isolatedContextBadge,
         isolatedPulseText,
         contextPanel: isoCanonical.contextPanel,
+        pendingApprovals: trajInteractions.pendingApprovals,
+        pendingPrompts: trajInteractions.pendingPrompts,
+        hasWaitingStep,
         suggestions,
         messages,
         isolatedWorkspaceUris,

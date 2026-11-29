@@ -4591,7 +4591,7 @@
             </label>
             <label class="settings-feature-item">
               <span class="settings-feature-name">AI 思考过程折叠区</span>
-              <input id="set-remote-thinking" type="checkbox" class="settings-checkbox" checked />
+              <input id="set-remote-thinking" type="checkbox" class="settings-checkbox" />
             </label>
             <label class="settings-feature-item">
               <span class="settings-feature-name">底部快捷操作与下一步建议</span>
@@ -13560,7 +13560,7 @@ function shouldShowApiRefCost() {
     showQuotaPill: true,
     showChannelMeta: true,
     showSidebar: true,
-    showThinking: true,
+    showThinking: false,
     showQuickChips: true,
     showComposerTools: true,
     showApprovals: true
@@ -15771,7 +15771,7 @@ function shouldShowApiRefCost() {
 
     const switchingTunnelMode = Boolean(
       remoteSettingsState.busy &&
-      (remoteSettingsState.pendingAction === 'quick' || remoteSettingsState.pendingAction === 'named')
+      (remoteSettingsState.pendingAction === 'quick' || remoteSettingsState.pendingAction === 'named' || remoteSettingsState.pendingAction === 'external')
     );
     if (switchingTunnelMode) {
       channels = channels.map(ch => (ch.key === 'tunnel'
@@ -15828,7 +15828,7 @@ function shouldShowApiRefCost() {
       c && c.key === 'tailscale' && c.available
       && (c.httpsUrl || (c.entryBaseUrl && String(c.entryBaseUrl).startsWith('https://')) || String(c.url || '').startsWith('https://'))
     );
-    const activeChannel = availableList.find(c => c.key === 'tunnel' && c.available && c.mode === 'named')
+    const activeChannel = availableList.find(c => c.key === 'tunnel' && c.available && (c.mode === 'named' || c.mode === 'external'))
       || availableList.find(c => isTsHttpsCh(c))
       || availableList.find(c => c.key === 'lan')
       || availableList.find(c => c.key === 'tailscale')
@@ -15841,7 +15841,7 @@ function shouldShowApiRefCost() {
     const busyAny = Boolean(remoteSettingsState.loading || remoteSettingsState.busy);
     const switchingTunnelMode = Boolean(
       remoteSettingsState.busy &&
-      (remoteSettingsState.pendingAction === 'quick' || remoteSettingsState.pendingAction === 'named')
+      (remoteSettingsState.pendingAction === 'quick' || remoteSettingsState.pendingAction === 'named' || remoteSettingsState.pendingAction === 'external')
     );
 
     const channelsHtml = `<div class="ag-rp-channels">${channels.map(ch => {
@@ -15850,9 +15850,14 @@ function shouldShowApiRefCost() {
         const isStarting = switchingTunnelMode || ch.state === 'starting';
         const isRunning = !switchingTunnelMode && ch.state === 'running' && ch.available;
         const checked = !switchingTunnelMode && Boolean(ch.enabled || isRunning || ch.state === 'starting');
+        const isExternalMode = ch.mode === 'external';
         const isNamedMode = ch.mode === 'named';
-        const modeHint = isNamedMode ? suiteTr('固定域名', 'Fixed Domain') : suiteTr('免登录零配置', 'Quick (Zero-Config)');
-        const cfgBtnLabel = isNamedMode ? suiteTr('固定域名 ▾', 'Fixed Domain ▾') : suiteTr('免登录零配置 ▾', 'Zero-Config ▾');
+        const modeHint = isExternalMode
+          ? suiteTr('外部托管', 'External')
+          : (isNamedMode ? suiteTr('固定域名', 'Fixed Domain') : suiteTr('免登录零配置', 'Quick (Zero-Config)'));
+        const cfgBtnLabel = isExternalMode
+          ? suiteTr('外部托管 ▾', 'External ▾')
+          : (isNamedMode ? suiteTr('固定域名 ▾', 'Fixed Domain ▾') : suiteTr('免登录零配置 ▾', 'Zero-Config ▾'));
         const statusHint = switchingTunnelMode
           ? (remoteSettingsState.pendingAction === 'quick'
               ? suiteTr('正在切换临时隧道…', 'Switching to quick tunnel…')
@@ -15861,9 +15866,11 @@ function shouldShowApiRefCost() {
             ? (ch.displayHost || suiteTr('正在分配公网隧道…', 'Provisioning Tunnel…'))
             : (isRunning
                 ? (ch.displayHost || modeHint)
-                : (ch.binaryAvailable === false
-                    ? suiteTr('尚未安装公网通道组件（cloudflared），复制下方命令安装即可启用', 'Public tunnel component (cloudflared) not installed — copy the command below to install')
-                    : suiteTr('免登录零配置 · 点击启用', 'Zero-Config · Click to enable')));
+                : (isExternalMode
+                    ? suiteTr('外部托管固定域名 · 点击启用', 'External Managed Domain · Click to enable')
+                    : (ch.binaryAvailable === false
+                        ? suiteTr('尚未安装公网通道组件（cloudflared），复制下方命令安装即可启用', 'Public tunnel component (cloudflared) not installed — copy the command below to install')
+                        : suiteTr('免登录零配置 · 点击启用', 'Zero-Config · Click to enable'))));
         return `
           <div id="ag-rp-tunnel-toggle" class="ag-rp-channel ag-rp-check" role="checkbox" tabindex="0" aria-checked="${checked ? 'true' : 'false'}" data-ch="tunnel" data-active="${activeKey === 'tunnel' ? 'true' : 'false'}" data-disabled="${busyAny ? 'true' : 'false'}">
             <span class="ag-rp-ch-check">
@@ -15936,8 +15943,8 @@ function shouldShowApiRefCost() {
     const tunnelTokenDraft = remoteSettingsState.draftToken || '';
     const hasSavedToken = Boolean(tunnelCh?.hasTunnelToken || tunnelCh?.hasToken || data?.hasTunnelToken);
     const tokenConfiguredHint = hasSavedToken
-      ? suiteTr('（已配置 Token，留空保留原值）', '(Token saved — leave blank to keep)')
-      : suiteTr('（从 Cloudflare Zero Trust → Tunnels 获取）', '(From Cloudflare Zero Trust → Tunnels)');
+      ? suiteTr('（已配置 Token；留空保留原值，或点「仅绑定外部域名」免 Token）', '(Token saved — leave blank to keep, or use External Managed)')
+      : suiteTr('（选填：本机已有外部托管隧道时留空即可；否则从 Cloudflare Zero Trust → Tunnels 获取）', '(Optional: leave blank for external managed tunnel; or paste from Cloudflare Zero Trust → Tunnels)');
 
     const formHtml = remoteSettingsState.tunnelConfigOpen ? `
       <div id="ag-rp-tunnel-form" class="ag-rp-tunnel-form">
@@ -15945,7 +15952,7 @@ function shouldShowApiRefCost() {
           <span>${escapeSuiteHtml(suiteTr('Cloudflare 固定域名（可选高级配置）', 'Cloudflare Fixed Domain (Optional)'))}</span>
           <a id="ag-rp-cf-get-token" href="https://one.dash.cloudflare.com/?to=/:account/networks/tunnels" target="_blank" rel="noopener noreferrer" style="color:var(--ag-link,var(--ag-custom-token-accent,var(--ag-token-accent-default,#a78bfa)));text-decoration:none;font-weight:500;">${escapeSuiteHtml(suiteTr('前往 Cloudflare 获取 Token →', 'Get Token on Cloudflare →'))}</a>
         </div>
-        <div class="ag-rp-tunnel-sub">${escapeSuiteHtml(suiteTr('免登录临时隧道无需注册即可使用，但域名为一次性地址（电脑热更新、重启或休眠断网后会作废换新）。如需永久固定网址，请在下方绑定自己的 Cloudflare 固定域名。', 'Quick Tunnel works without login, but its URL is one-time and expires after live reload, restart, or sleep. Bind your own Cloudflare fixed domain below for a permanent URL.'))}</div>
+        <div class="ag-rp-tunnel-sub">${escapeSuiteHtml(suiteTr('免登录临时隧道无需注册即可使用，但域名为一次性地址（电脑热更新、重启或休眠断网后会作废换新）。如需永久固定网址，可在下方绑定固定域名：若本机已有外部托管隧道（如系统 cloudflared / tunnel-ctl）反代本服务，仅填域名、留空 Token 即可启用。', 'Quick Tunnel works without login, but its URL is one-time and expires after live reload, restart, or sleep. Bind your fixed domain below: if this machine already proxies the port via an external cloudflared tunnel, enter only the domain and leave Token blank.'))}</div>
         <label style="display:flex;flex-direction:column;gap:4px;">
           <span>${escapeSuiteHtml(suiteTr('自定义域名（例: ag.example.com）', 'Custom Hostname (e.g. ag.example.com)'))}</span>
           <input id="ag-rp-cf-host" class="ag-rp-input" type="text" placeholder="ag.example.com" value="${escapeSuiteHtml(tunnelHostDraft)}" />
@@ -15955,7 +15962,8 @@ function shouldShowApiRefCost() {
           <input id="ag-rp-cf-token" class="ag-rp-input" type="password" placeholder="eyJ..." value="${escapeSuiteHtml(tunnelTokenDraft)}" />
         </label>
         <div class="ag-rp-form-actions">
-          <button id="ag-rp-cf-save" class="ag-rp-btn primary" type="button" ${busyAny ? 'disabled' : ''}>${remoteSettingsState.pendingAction === 'named' && remoteSettingsState.busy ? '<span class="ag-rp-spin"></span>' : ''}${escapeSuiteHtml(suiteTr('保存并启用', 'Save & Enable'))}</button>
+          <button id="ag-rp-cf-save" class="ag-rp-btn primary" type="button" ${busyAny ? 'disabled' : ''}>${(remoteSettingsState.pendingAction === 'named' || remoteSettingsState.pendingAction === 'external') && remoteSettingsState.busy ? '<span class="ag-rp-spin"></span>' : ''}${escapeSuiteHtml(suiteTr('保存并启用', 'Save & Enable'))}</button>
+          ${hasSavedToken ? `<button id="ag-rp-cf-external" class="ag-rp-btn" type="button" ${busyAny ? 'disabled' : ''}>${remoteSettingsState.pendingAction === 'external' && remoteSettingsState.busy ? '<span class="ag-rp-spin"></span>' : ''}${escapeSuiteHtml(suiteTr('仅绑定外部域名（免 Token）', 'External Managed (No Token)'))}</button>` : ''}
           <button id="ag-rp-cf-quick" class="ag-rp-btn" type="button" ${busyAny ? 'disabled' : ''}>${remoteSettingsState.pendingAction === 'quick' && remoteSettingsState.busy ? '<span class="ag-rp-spin"></span>' : ''}${escapeSuiteHtml(suiteTr('改用免登录临时隧道', 'Use Quick Tunnel'))}</button>
           <button id="ag-rp-cf-cancel" class="ag-rp-btn" type="button">${escapeSuiteHtml(suiteTr('取消', 'Cancel'))}</button>
         </div>
@@ -15963,7 +15971,7 @@ function shouldShowApiRefCost() {
     ` : '';
 
     const installGuide = resolveCloudflaredInstallGuideForSettings(data);
-    const missingCloudflared = tunnelCh?.binaryAvailable === false;
+    const missingCloudflared = tunnelCh?.mode !== 'external' && tunnelCh?.binaryAvailable === false;
     const copiedInstallRecent = (Date.now() - remoteSettingsState.installCopiedAt) < 2000;
     const platformTabsHtml = [
       ['darwin', 'macOS'],
@@ -16014,6 +16022,7 @@ function shouldShowApiRefCost() {
     const showQuickTunnelHint = Boolean(
       tunnelCh
       && tunnelCh.mode !== 'named'
+      && tunnelCh.mode !== 'external'
       && (tunnelCh.enabled || tunnelCh.state === 'running' || tunnelCh.state === 'starting')
     );
     const quickTunnelHintHtml = showQuickTunnelHint
@@ -16142,8 +16151,23 @@ function shouldShowApiRefCost() {
         renderRemoteSettingsChannels();
         return;
       }
-      if (!token && !hasSavedToken) {
-        remoteSettingsState.error = suiteTr('首次配置固定域名请粘贴 Cloudflare Tunnel Token', 'Paste Cloudflare Tunnel Token for fixed domain');
+      const useExternal = !token && (!hasSavedToken || tunnelCh?.mode === 'external');
+      void configureRemoteSettings({
+        enabled: true,
+        enabledChannels: { tunnel: true },
+        tunnelMode: useExternal ? 'external' : 'named',
+        tunnelHostname: hostname,
+        ...(token ? { tunnelToken: token } : {})
+      });
+    });
+
+    root.querySelector('#ag-rp-cf-external')?.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const hostname = String(hostInput?.value ?? remoteSettingsState.draftHost ?? '').trim();
+      remoteSettingsState.draftHost = hostname;
+      remoteSettingsState.draftToken = '';
+      if (!hostname) {
+        remoteSettingsState.error = suiteTr('请先填写自定义域名（如 ag.example.com）', 'Please enter a custom hostname');
         remoteSettingsState.tunnelConfigOpen = true;
         renderRemoteSettingsChannels();
         return;
@@ -16151,9 +16175,9 @@ function shouldShowApiRefCost() {
       void configureRemoteSettings({
         enabled: true,
         enabledChannels: { tunnel: true },
-        tunnelMode: 'named',
+        tunnelMode: 'external',
         tunnelHostname: hostname,
-        ...(token ? { tunnelToken: token } : {})
+        tunnelToken: ''
       });
     });
 
@@ -16244,7 +16268,9 @@ function shouldShowApiRefCost() {
     remoteSettingsState.busy = true;
     remoteSettingsState.pendingAction = payload.tunnelMode === 'quick'
       ? 'quick'
-      : (payload.tunnelMode === 'named' ? 'named' : (payload.remoteDisplay ? 'display' : 'toggle'));
+      : (payload.tunnelMode === 'external'
+          ? 'external'
+          : (payload.tunnelMode === 'named' ? 'named' : (payload.remoteDisplay ? 'display' : 'toggle')));
     remoteSettingsState.error = '';
     renderRemoteSettingsChannels();
     try {
@@ -16256,7 +16282,7 @@ function shouldShowApiRefCost() {
         const chs = Array.isArray(res.data.channels) ? res.data.channels : [];
         const tch = chs.find(c => c.key === 'tunnel');
         const hasErr = Boolean(tch?.error || tch?.state === 'error');
-        if (payload.tunnelMode === 'named' || payload.tunnelMode === 'quick') {
+        if (payload.tunnelMode === 'named' || payload.tunnelMode === 'external' || payload.tunnelMode === 'quick') {
           if (!hasErr) {
             remoteSettingsState.tunnelConfigOpen = false;
             remoteSettingsState.draftHost = null;
@@ -16276,7 +16302,7 @@ function shouldShowApiRefCost() {
           rawErr || '保存手机远程设置失败，请检查网络或配置后重试',
           (rawErr && !hasCjk) ? rawErr : 'Failed to save remote channel settings; check configuration and retry'
         );
-        if (payload.tunnelMode === 'named' || payload.tunnelMode === 'quick') {
+        if (payload.tunnelMode === 'named' || payload.tunnelMode === 'external' || payload.tunnelMode === 'quick') {
           remoteSettingsState.tunnelConfigOpen = true;
         }
         if (payload.tailscaleCustomHost !== undefined) {
@@ -16285,7 +16311,7 @@ function shouldShowApiRefCost() {
       }
     } catch {
       remoteSettingsState.error = suiteTr('保存手机远程设置失败，请稍后点击「刷新状态」重试', 'Failed to save remote settings; refresh and try again later');
-      if (payload.tunnelMode === 'named' || payload.tunnelMode === 'quick') {
+      if (payload.tunnelMode === 'named' || payload.tunnelMode === 'external' || payload.tunnelMode === 'quick') {
         remoteSettingsState.tunnelConfigOpen = true;
       }
       if (payload.tailscaleCustomHost !== undefined) {
