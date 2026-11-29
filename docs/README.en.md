@@ -51,7 +51,7 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 - **Scan and go, feels like a native app**: Scan the QR code under **`📱 Remote`** and add to your iOS/Android Home Screen for full-screen use, swipe between chats, send images/files, and receive Web Push alerts with Home Screen badges (with optional content privacy hiding).
 - **Zero-lag multi-chat switching**: Direct millisecond connection on local Wi-Fi and fast encrypted routing outside; switch smoothly across long conversations without interrupting active desktop tasks.
 - **Tap real question & permission cards on mobile**: Answer single-select, multi-select, custom write-in questions, and permission prompts directly from your phone — **even when your desktop window is open on a different conversation**.
-- **Complete workspace & queue control**: Browse and reorder grouped projects, create or edit multi-folder workspaces, preview files/code/pages, switch models & reasoning depth, and send/edit/cancel queued messages (adaptive two-column desktop view; `Enter` for newline, `Cmd/Ctrl + Enter` to send).
+- **Complete workspace & conversation control**: Browse and reorder grouped projects, create or edit multi-folder workspaces, and use each chat row's `⋯` menu (or long-press on mobile) to rename, pin/unpin, archive with confirmation and restore from the archived view, or permanently delete after high-risk confirmation; preview files/code/pages, switch models & reasoning depth, and send/edit/cancel queued messages (adaptive two-column desktop view; `Enter` for newline, `Cmd/Ctrl + Enter` to send).
 
 ### 4. ⚡ Composer Shortcuts & Prompt Optimization
 

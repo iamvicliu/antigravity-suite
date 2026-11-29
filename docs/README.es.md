@@ -51,7 +51,7 @@ Acceso rápido: [Funciones clave](#funciones-clave) · [Instalación en 1 minuto
 - **Escanea y úsalo como app nativa**: Escanea el QR en **`📱 Remote`** y añádelo a tu pantalla de inicio para usarlo a pantalla completa con deslizamiento entre chats, envío de imágenes/archivos, notificaciones Web Push y contador en el icono (con opción para ocultar el contenido).
 - **Cambio de conversación instantáneo**: Conexión LAN directa y caché inteligente para saltar entre historiales largos sin esperas y sin interrumpir las tareas activas en el Mac.
 - **Responde tarjetas de preguntas y permisos desde el móvil**: Pulsa opciones únicas, múltiples, respuestas personalizadas o solicitudes de permiso directamente desde el teléfono — **incluso si tu ordenador está viendo otra conversación distinta**.
-- **Espacio de trabajo completo y cola de envíos**: Agrupa y reordena proyectos, crea o edita proyectos multicarpetas, previsualiza archivos/código/HTML, cambia modelos y nivel de razonamiento, y envía al instante, edita o cancela mensajes en cola (diseño de doble columna en escritorio; `Enter` salta de línea y `Cmd/Ctrl + Enter` envía).
+- **Espacio de trabajo y gestión de chats**: Agrupa y reordena proyectos, crea o edita proyectos multicarpetas y usa el menú `⋯` de cada fila (o pulsación larga en móvil) para renombrar, fijar, archivar con confirmación y restaurar desde archivados, o eliminar permanentemente tras una confirmación de alto riesgo; además previsualiza archivos/código/HTML, cambia modelos y nivel de razonamiento, y gestiona mensajes en cola (diseño de doble columna en escritorio; `Enter` salta de línea y `Cmd/Ctrl + Enter` envía).
 
 ### 4. ⚡ Atajos de texto y optimización en un clic
 

@@ -40715,3 +40715,725 @@ test('P0 #57: 远程新建孤立对话清零桌面上下文残留，首条消息
     await new Promise((r) => server.close(r));
   }
 });
+
+test('P1 #54 / #43 / #44 / #13: 侧边栏单条对话改名、置顶、二次确认归档与已归档恢复、高危彻底删除全链路闭环', async () => {
+  const http = require('http');
+  const { pathToFileURL } = require('url');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-conv-mgmt-'));
+  const stateDir = path.join(tmpRoot, 'state');
+  const configDir = path.join(tmpRoot, 'config');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(path.join(configDir, 'projects'), { recursive: true });
+
+  const localApiMod = require('../local-api');
+  assert.equal(
+    localApiMod.resolveConnectEndpoint('https://127.0.0.1:50001/', 'ListProjects'),
+    'https://127.0.0.1:50001/exa.language_server_pb.LanguageServerService/ListProjects'
+  );
+  assert.equal(
+    localApiMod.resolveConnectEndpoint('https://127.0.0.1:50001/', 'product.v1.ConversationService/UpdateConversation'),
+    'https://127.0.0.1:50001/product.v1.ConversationService/UpdateConversation'
+  );
+
+  const remoteMod = require('../mobile-remote');
+  const projADir = path.join(tmpRoot, 'proj-a');
+  fs.mkdirSync(projADir, { recursive: true });
+  fs.writeFileSync(path.join(configDir, 'projects', 'proj-a.json'), JSON.stringify({
+    id: 'proj-a',
+    name: 'Project Alpha',
+    projectResources: { resources: [{ folderUri: pathToFileURL(projADir).href }] }
+  }));
+
+  const convState = new Map([
+    ['conv-demo-1', { id: 'conv-demo-1', title: 'Initial Title 1', projectId: 'proj-a', pinned: false, archived: false, updatedAt: '2026-11-29T10:00:00Z' }],
+    ['conv-demo-2', { id: 'conv-demo-2', title: 'Initial Title 2', projectId: 'proj-a', pinned: false, archived: false, updatedAt: '2026-11-29T09:00:00Z' }],
+    ['conv-arch-old', { id: 'conv-arch-old', title: 'Old Archived Task', projectId: 'proj-a', pinned: false, archived: true, updatedAt: '2026-11-20T08:00:00Z' }],
+    ['sub-child-1', { id: 'sub-child-1', title: 'Hidden Subagent', projectId: 'proj-a', parentConversationId: 'conv-demo-1', pinned: false, archived: true, updatedAt: '2026-11-21T08:00:00Z' }]
+  ]);
+
+  let fallbackMode = false;
+  const rpcCalls = [];
+  const mockLs = async (method, body) => {
+    rpcCalls.push({ method, body });
+    if (method === 'ListProjects') {
+      return { projectIds: ['proj-a'] };
+    }
+    if (method === 'GetAllCascadeTrajectories') {
+      const trajectorySummaries = {};
+      for (const [id, c] of convState.entries()) {
+        trajectorySummaries[id] = {
+          trajectoryId: id,
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          stepCount: 4,
+          lastModifiedTime: c.updatedAt,
+          summary: c.title,
+          trajectoryMetadata: {
+            projectId: c.projectId,
+            rootConversationId: c.parentConversationId || id,
+            ...(c.parentConversationId ? { parentConversationId: c.parentConversationId } : {})
+          },
+          annotations: {
+            title: c.title,
+            pinned: c.pinned,
+            archived: c.archived
+          }
+        };
+      }
+      return { trajectorySummaries };
+    }
+    if (method === 'product.v1.ConversationService/ListConversations') {
+      const allRows = [];
+      for (const c of convState.values()) {
+        if (c.parentConversationId) continue;
+        if (!body?.includeArchived && c.archived) continue;
+        allRows.push({
+          id: c.id,
+          metadata: {
+            projectId: c.projectId,
+            rootConversationId: c.id,
+            createTime: c.updatedAt
+          },
+          annotations: {
+            title: c.title,
+            pinned: c.pinned,
+            archived: c.archived
+          },
+          state: {
+            summary: c.title,
+            runState: 'RUN_STATE_IDLE',
+            updateTime: c.updatedAt
+          }
+        });
+      }
+      if (!body?.pageToken) {
+        return { conversations: allRows.slice(0, 2), nextPageToken: 'page-2' };
+      }
+      return { conversations: allRows.slice(2), nextPageToken: '' };
+    }
+    if (method === 'product.v1.ConversationService/UpdateConversation') {
+      if (fallbackMode) throw new Error('HTTP 404: {"code":"unimplemented","message":"unknown service"}');
+      const rec = convState.get(body.conversationId);
+      if (!rec) throw new Error('HTTP 404: not_found');
+      Object.assign(rec, body.annotations || {});
+      return { conversation: { id: rec.id, annotations: { title: rec.title, pinned: rec.pinned, archived: rec.archived } } };
+    }
+    if (method === 'UpdateConversationAnnotations') {
+      const rec = convState.get(body.cascadeId);
+      if (!rec) throw new Error('HTTP 404: not_found');
+      Object.assign(rec, body.annotations || {});
+      return {};
+    }
+    if (method === 'product.v1.ConversationService/DeleteConversation') {
+      if (fallbackMode) throw new Error('HTTP 404: {"code":"unimplemented","message":"unknown service"}');
+      convState.delete(body.conversationId);
+      return {};
+    }
+    if (method === 'DeleteCascadeTrajectory') {
+      convState.delete(body.cascadeId);
+      return {};
+    }
+    return {};
+  };
+
+  const catalogStore = remoteMod.createSessionCatalogStore();
+  let desktopConvId = 'conv-demo-1';
+  const fetchSnapshot = async (_targetId, opts = {}) => {
+    const reqCid = String(opts.conversationId || desktopConvId || 'conv-demo-1');
+    const rec = convState.get(reqCid);
+    return await catalogStore.enrichSnapshot({
+      ok: true,
+      sessionId: reqCid,
+      activeConversationId: reqCid,
+      desktopSessionId: desktopConvId,
+      isolated: reqCid !== desktopConvId,
+      title: rec ? rec.title : 'Fallback',
+      busy: false,
+      messages: [],
+      conversations: [],
+      projects: [{ id: 'proj-a', name: 'Project Alpha' }]
+    }, {
+      stateDir,
+      configDir,
+      convLimit: opts.convLimit || 100,
+      bypassCache: Boolean(opts.bypassCache),
+      bypassCatalogCache: Boolean(opts.bypassCatalogCache),
+      localApiConnect: async () => ({ call: mockLs })
+    });
+  };
+
+  const token = 'tok-conv-mgmt-demo';
+  const clientId = 'agb-conv-mgmt-1';
+  const handler = remoteMod.createRemoteHttpHandler(
+    { port: 0, token, enabledChannels: ['lan'] },
+    {
+      stateDir,
+      configDir,
+      catalogStore,
+      catalogOptions: { stateDir, configDir },
+      callLanguageServer: mockLs,
+      fetchSnapshot
+    }
+  );
+
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  const reqJson = (method, p, body) => new Promise((resolve, reject) => {
+    const raw = body !== undefined ? JSON.stringify(body) : '';
+    const sep = p.includes('?') ? '&' : '?';
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: `${p}${sep}token=${encodeURIComponent(token)}`,
+      method,
+      headers: {
+        'X-AG-Client-Id': clientId,
+        ...(raw ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(raw) } : {})
+      }
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+    });
+    req.on('error', reject);
+    if (raw) req.write(raw);
+    req.end();
+  });
+
+  try {
+    // 1. 首屏快照校验：archivedCount=1，已归档对话不出现在活跃列表
+    const snap0 = await reqJson('GET', `/api/snapshot?conversationId=conv-demo-1&clientId=${clientId}`);
+    assert.equal(snap0.status, 200);
+    assert.equal(snap0.data.archivedCount, 1);
+    assert.equal(snap0.data.isArchived, false);
+    assert.equal(snap0.data.conversations.some((c) => c.id === 'conv-arch-old'), false);
+
+    // 2. 空白标题拦截 (400) 与正常重命名（#54）
+    assert.equal((await reqJson('POST', '/api/conversations/update', { conversationId: 'conv-demo-1', title: '   ' })).status, 400);
+    const okRename = await reqJson('POST', '/api/conversations/update', { conversationId: 'conv-demo-1', title: 'Renamed Conversation' });
+    assert.equal(okRename.status, 200);
+    assert.equal(okRename.data.ok && okRename.data.via === 'UpdateConversation' && okRename.data.snapshot.title === 'Renamed Conversation', true);
+
+    // 3. 置顶对话（#43）并在快照置顶排序中排第一
+    const pinRes = await reqJson('POST', '/api/conversations/update', { conversationId: 'conv-demo-2', pinned: true });
+    assert.equal(pinRes.status, 200);
+    assert.equal(pinRes.data.snapshot.conversations[0].id === 'conv-demo-2' && pinRes.data.snapshot.conversations[0].pinned === true, true);
+
+    // 4. 归档当前对话（#44）：活跃列表移除、会话锁定解除、archivedCount 增至 2
+    const archRes = await reqJson('POST', '/api/conversations/update', { conversationId: 'conv-demo-1', archived: true });
+    assert.equal(archRes.status, 200);
+    assert.equal(archRes.data.snapshot.conversations.some((c) => c.id === 'conv-demo-1'), false);
+    assert.equal(archRes.data.snapshot.archivedCount, 2);
+
+    // 5. 全量已归档列表接口 GET /api/conversations?archived=1（跨页收集、过滤子代理）
+    const archListRes = await reqJson('GET', '/api/conversations?archived=1&limit=50');
+    assert.equal(archListRes.status === 200 && archListRes.data.ok === true && archListRes.data.archived === true, true);
+    assert.deepEqual(archListRes.data.conversations.map((c) => c.id).sort(), ['conv-arch-old', 'conv-demo-1']);
+    assert.equal(archListRes.data.conversations.some((c) => c.id === 'sub-child-1'), false);
+
+    // 6. 点开查阅已归档对话时绝不误翻 archived 态
+    const viewArchSnap = await reqJson('GET', `/api/snapshot?conversationId=conv-arch-old&clientId=${clientId}`);
+    assert.equal(viewArchSnap.status === 200 && viewArchSnap.data.isArchived === true && convState.get('conv-arch-old').archived === true, true);
+
+    // 7. 取消归档恢复（404 回退到 LanguageServerService/UpdateConversationAnnotations）
+    fallbackMode = true;
+    const unarchRes = await reqJson('POST', '/api/conversations/update', { conversationId: 'conv-arch-old', archived: false });
+    assert.equal(unarchRes.status === 200 && unarchRes.data.via === 'UpdateConversationAnnotations', true);
+    assert.equal(unarchRes.data.snapshot.conversations.some((c) => c.id === 'conv-arch-old'), true);
+
+    // 8. 彻底删除（#13）：缺 confirm:true 返回 400，传 confirm:true 成功删除并校验回退链
+    assert.equal((await reqJson('POST', '/api/conversations/delete', { conversationId: 'conv-demo-1' })).status, 400);
+    assert.equal(convState.has('conv-demo-1'), true);
+    const okDelFallback = await reqJson('POST', '/api/conversations/delete', { conversationId: 'conv-demo-1', confirm: true });
+    assert.equal(okDelFallback.status === 200 && okDelFallback.data.via === 'DeleteCascadeTrajectory' && !convState.has('conv-demo-1'), true);
+
+    fallbackMode = false;
+    const okDelPrimary = await reqJson('POST', '/api/conversations/delete', { conversationId: 'conv-arch-old', confirm: true });
+    assert.equal(okDelPrimary.status === 200 && okDelPrimary.data.via === 'DeleteConversation' && !convState.has('conv-arch-old'), true);
+
+    // 9. 前端静态与语法门禁：每行常显 .conv-more-trigger、无桌面隐藏规则、完整弹窗与归档入口存在
+    const html = remoteMod.buildMobileAppHtml({ deviceName: 'DemoHost' });
+    const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scripts.length >= 2);
+    for (const sc of scripts) assert.doesNotThrow(() => new Function(sc[1]));
+    assert.ok(html.includes('.conv-more-trigger{'));
+    assert.equal(/\.conv-more-trigger\{[^}]*display\s*:\s*none/.test(html), false);
+    assert.equal(html.includes('archive-badge-dot'), false, '归档按钮不得显示数字角标');
+    for (const marker of ['id="btn-archived-view"', 'id="archive-nav-bar"', 'id="conv-popover"', 'id="conv-dialog-backdrop"', 'id="conv-archived-pill"', 'id="btn-restore-archived"', '/api/conversations?archived=1', '/api/conversations/update', '/api/conversations/delete']) {
+      assert.ok(html.includes(marker), `缺少 UI/API 标记: ${marker}`);
+    }
+  } finally {
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('P1 #54 / #43 / #44 / #13 (Rework #1): RPC 方法降级边界（缺失资源/鉴权失败/超时禁止回退旧 RPC）', async () => {
+  const remoteMod = require('../mobile-remote');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-rework-rpc-'));
+  try {
+    for (const s of ['HTTP 501: Not Implemented', '{"code":"unimplemented","message":"unknown method"}', 'unknown service product.v1.ConversationService', '404 page not found']) {
+      assert.equal(remoteMod.isRpcMethodFallbackableError(s), true);
+    }
+    for (const s of [
+      { kind: 'timeout', message: 'Request timed out' }, { kind: 'unavailable', message: 'Service unavailable' },
+      'HTTP 404: {"code":"not_found","message":"conversation does not exist"}', 'conversation conv-demo-missing does not exist',
+      'HTTP 401: Unauthorized', 'HTTP 403: permission_denied', 'code: unauthenticated', 'invalid_argument: bad id', 'failed_precondition: locked', ''
+    ]) {
+      assert.equal(remoteMod.isRpcMethodFallbackableError(s), false);
+    }
+    const nonFallbackErrors = [
+      'HTTP 404: {"code":"not_found","message":"conversation does not exist"}',
+      'HTTP 401: unauthenticated', 'HTTP 403: permission_denied',
+      Object.assign(new Error('timeout waiting ls'), { kind: 'timeout' })
+    ];
+    for (const errCase of nonFallbackErrors) {
+      const updateCalls = [];
+      await assert.rejects(() => remoteMod.updateRemoteConversation({ id: 'conv-demo-guard-1', title: 'New Title' }, {
+        stateDir: tmpRoot, callLanguageServer: async (m) => { updateCalls.push(m); throw (errCase instanceof Error ? errCase : new Error(errCase)); }
+      }));
+      assert.deepEqual(updateCalls, ['product.v1.ConversationService/UpdateConversation']);
+      const deleteCalls = [];
+      await assert.rejects(() => remoteMod.deleteRemoteConversation({ id: 'conv-demo-guard-1', confirm: true }, {
+        stateDir: tmpRoot, callLanguageServer: async (m) => { deleteCalls.push(m); throw (errCase instanceof Error ? errCase : new Error(errCase)); }
+      }));
+      assert.deepEqual(deleteCalls, ['product.v1.ConversationService/DeleteConversation']);
+    }
+    const fallbackUpdateCalls = [];
+    const upRes = await remoteMod.updateRemoteConversation({ id: 'conv-demo-fallback-1', title: 'Renamed Title' }, {
+      stateDir: tmpRoot,
+      callLanguageServer: async (m) => {
+        fallbackUpdateCalls.push(m);
+        if (m === 'product.v1.ConversationService/UpdateConversation') throw new Error('HTTP 501: {"code":"unimplemented","message":"unknown method"}');
+        return {};
+      }
+    });
+    assert.equal(upRes.ok && upRes.via === 'UpdateConversationAnnotations', true);
+    assert.deepEqual(fallbackUpdateCalls, ['product.v1.ConversationService/UpdateConversation', 'UpdateConversationAnnotations']);
+
+    const fallbackDeleteCalls = [];
+    const delRes = await remoteMod.deleteRemoteConversation({ id: 'conv-demo-fallback-1', confirm: true }, {
+      stateDir: tmpRoot,
+      callLanguageServer: async (m) => {
+        fallbackDeleteCalls.push(m);
+        if (m === 'product.v1.ConversationService/DeleteConversation') throw new Error('HTTP 404: 404 page not found');
+        return {};
+      }
+    });
+    assert.equal(delRes.ok && delRes.via === 'DeleteCascadeTrajectory', true);
+    assert.deepEqual(fallbackDeleteCalls, ['product.v1.ConversationService/DeleteConversation', 'DeleteCascadeTrajectory']);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('P1 #54 / #43 / #44 / #13 (Rework #2): 已归档分页全量拉取(>10页)、maxPages 续传与中途失败显式降级', async () => {
+  const remoteMod = require('../mobile-remote');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-rework-arch-page-'));
+  try {
+    const makePageItems = (pageIdx) => Array.from({ length: 10 }, (_, j) => {
+      const seq = (pageIdx - 1) * 10 + j + 1;
+      const iso = new Date(Date.UTC(2026, 10, 1, 0, Math.floor(seq / 60), seq % 60)).toISOString();
+      return { id: `conv-arch-${String(seq).padStart(3, '0')}`, annotations: { archived: true, pinned: false }, state: { summary: `Archived Item ${seq}`, updateTime: iso } };
+    });
+    const makePagedLs = (totalPages, prefix, opts = {}) => async (method, payload) => {
+      if (method === 'product.v1.ConversationService/ListConversations') {
+        const tok = String(payload?.pageToken || '');
+        const pageIdx = tok ? Number(tok.replace(prefix, '')) : 1;
+        if (opts.onCall) opts.onCall(pageIdx, payload);
+        if (opts.failAtPage && pageIdx === opts.failAtPage) throw new Error('HTTP 500: temporary upstream failure');
+        return { conversations: makePageItems(pageIdx), nextPageToken: (opts.alwaysNext || pageIdx < totalPages) ? `${prefix}${pageIdx + 1}` : '' };
+      }
+      if (opts.trajFail) throw new Error('HTTP 500: fallback unavailable');
+      return { trajectorySummaries: {} };
+    };
+
+    // 1. 超过 10 页（12 页 x 10 条 = 120 条）完整拉取，不得静默截断
+    const pages12Calls = [];
+    const fullRes = await remoteMod.listArchivedRemoteConversations({
+      stateDir: tmpRoot, limit: 200, offset: 0,
+      callLanguageServer: makePagedLs(12, 'page-', { onCall: (idx) => pages12Calls.push(idx) })
+    });
+    assert.equal(fullRes.ok, true);
+    assert.equal(fullRes.archived, true);
+    assert.equal(pages12Calls.length, 12);
+    assert.equal(fullRes.total, 120);
+    assert.equal(fullRes.conversations.length, 120);
+    assert.equal(fullRes.partial, false);
+    assert.equal(fullRes.truncated, false);
+    assert.equal(fullRes.nextCursor || '', '');
+
+    // 2. maxPages 上限触发显式截断标记，且支持 cursor 续传拉取剩余页
+    const capRes = await remoteMod.listArchivedRemoteConversations({ stateDir: tmpRoot, maxPages: 2, limit: 200, callLanguageServer: makePagedLs(5, 'p-') });
+    assert.equal(capRes.conversations.length, 20);
+    assert.equal(capRes.partial, true);
+    assert.equal(capRes.truncated, true);
+    assert.equal(capRes.nextCursor, 'p-3');
+    assert.ok(typeof capRes.warning === 'string' && capRes.warning.length > 0);
+
+    const resumedRes = await remoteMod.listArchivedRemoteConversations({ stateDir: tmpRoot, maxPages: 10, cursor: capRes.nextCursor, limit: 200, callLanguageServer: makePagedLs(5, 'p-') });
+    assert.equal(resumedRes.conversations.length, 30);
+    assert.equal(resumedRes.partial, false);
+    assert.equal(resumedRes.truncated, false);
+    const resumedIds = new Set(resumedRes.conversations.map((c) => c.id));
+    assert.equal(resumedIds.has('conv-arch-021') && resumedIds.has('conv-arch-050') && !resumedIds.has('conv-arch-001'), true);
+
+    // 3. 分页中途第 3 页失败，保留已拉取的 20 条并返回 partial + nextCursor + warning
+    const midFailRes = await remoteMod.listArchivedRemoteConversations({ stateDir: tmpRoot, limit: 200, callLanguageServer: makePagedLs(5, 'p-', { failAtPage: 3, alwaysNext: true, trajFail: true }) });
+    assert.equal(midFailRes.ok, true);
+    assert.equal(midFailRes.conversations.length, 20);
+    assert.equal(midFailRes.partial, true);
+    assert.equal(midFailRes.nextCursor, 'p-3');
+    assert.ok(typeof midFailRes.warning === 'string' && midFailRes.warning.length > 0);
+
+    // 4. 携带游标的首个请求即失败时，必须保留该失败游标并返回 partial: true + warning
+    const cursorFirstFailRes = await remoteMod.listArchivedRemoteConversations({
+      stateDir: tmpRoot, cursor: 'p-4', limit: 200,
+      callLanguageServer: makePagedLs(5, 'p-', { failAtPage: 4, onCall: (_i, p) => assert.equal(p?.pageToken, 'p-4') })
+    });
+    assert.equal(cursorFirstFailRes.ok, true);
+    assert.equal(cursorFirstFailRes.partial, true);
+    assert.equal(cursorFirstFailRes.nextCursor, 'p-4');
+    assert.ok(typeof cursorFirstFailRes.warning === 'string' && cursorFirstFailRes.warning.length > 0);
+
+    // 5. ListConversations 失败且 GetAllCascadeTrajectories 成功但缺少有效 trajectorySummaries 时，必须标记 partial: true
+    for (const badTrajResp of [{}, { trajectorySummaries: null }, { trajectorySummaries: [] }]) {
+      const missingTrajRes = await remoteMod.listArchivedRemoteConversations({
+        stateDir: tmpRoot, limit: 200,
+        callLanguageServer: async (method) => {
+          if (method === 'product.v1.ConversationService/ListConversations') throw new Error('HTTP 500: list unavailable');
+          return badTrajResp;
+        }
+      });
+      assert.equal(missingTrajRes.ok, true);
+      assert.equal(missingTrajRes.partial, true, `缺少有效 trajectorySummaries 时不可返回 partial:false: ${JSON.stringify(badTrajResp)}`);
+      assert.ok(typeof missingTrajRes.warning === 'string' && missingTrajRes.warning.length > 0);
+    }
+
+    // 6. ListConversations 返回 unauthenticated / permission_denied 时，立即终止并抛出错误，禁止调用 GetAllCascadeTrajectories 或返回本地缓存列表
+    const seededStore = remoteMod.createSessionCatalogStore();
+    seededStore.applyConversationMutation('conv-arch-cached-1', { title: 'Cached Arch', archived: true }, { stateDir: tmpRoot, configDir: tmpRoot, seedItem: { id: 'conv-arch-cached-1', projectId: 'proj-a' } });
+    for (const [errText, expectedStatus] of [
+      ['HTTP 401: {"code":"unauthenticated","message":"login required"}', 401],
+      ['HTTP 403: {"code":"permission_denied","message":"forbidden"}', 403]
+    ]) {
+      const authCalls = [];
+      await assert.rejects(
+        () => remoteMod.listArchivedRemoteConversations({
+          stateDir: tmpRoot, configDir: tmpRoot, catalogStore: seededStore, catalogOptions: { stateDir: tmpRoot, configDir: tmpRoot },
+          callLanguageServer: async (m) => { authCalls.push(m); if (m === 'product.v1.ConversationService/ListConversations') throw new Error(errText); return { trajectorySummaries: {} }; }
+        }),
+        (err) => err && err.status === expectedStatus
+      );
+      assert.deepEqual(authCalls, ['product.v1.ConversationService/ListConversations']);
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('P1 #54 / #43 / #44 / #13 (Rework #3): /api/conversations 读写路由鉴权(401)与 CSRF Origin/Token(403) 门禁', async () => {
+  const http = require('node:http');
+  const remoteMod = require('../mobile-remote');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-rework-sec-'));
+  const token = 'demo-sec-token-0123456789abcdef';
+  let rpcCount = 0;
+  const handler = remoteMod.createRemoteHttpHandler(
+    { port: 0, token, enabledChannels: ['lan'] },
+    {
+      stateDir: tmpRoot, configDir: tmpRoot, catalogStore: remoteMod.createSessionCatalogStore(), catalogOptions: { stateDir: tmpRoot, configDir: tmpRoot },
+      callLanguageServer: async (method) => { rpcCount += 1; return method === 'product.v1.ConversationService/ListConversations' ? { conversations: [], nextPageToken: '' } : {}; },
+      fetchSnapshot: async () => ({ ok: true, sessionId: 'conv-sec-1', activeConversationId: 'conv-sec-1', title: 'Safe Rename', busy: false, messages: [], conversations: [], projects: [] })
+    }
+  );
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const rawHttp = (method, reqPath, headers = {}, body = null) => new Promise((resolve, reject) => {
+    const payload = body === null ? null : (typeof body === 'string' ? body : JSON.stringify(body));
+    const req = http.request({
+      host: '127.0.0.1', port, method, path: reqPath,
+      headers: { ...(payload !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}), ...headers }
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); let json = null; try { json = JSON.parse(text); } catch {} resolve({ status: res.statusCode, text, json }); });
+    });
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+  try {
+    // 1. 未认证请求必须返回 401 且不得触达 LS RPC
+    assert.equal((await rawHttp('GET', '/api/conversations?archived=1')).status, 401);
+    assert.equal((await rawHttp('POST', '/api/conversations/update', {}, { id: 'conv-sec-1', title: 'X' })).status, 401);
+    assert.equal((await rawHttp('POST', '/api/conversations/delete', {}, { id: 'conv-sec-1', confirm: true })).status, 401);
+    assert.equal(rpcCount, 0);
+
+    // 2. Cookie 跨 Origin 或缺失 Origin 且无 X-AG-Remote-Token，必须被 CSRF 拦截返回 403 且 0 RPC
+    assert.equal((await rawHttp('POST', '/api/conversations/update', { Cookie: `ag_remote_token=${token}`, Origin: 'https://evil.example' }, { id: 'conv-sec-1', title: 'Hijack' })).status, 403);
+    assert.equal((await rawHttp('POST', '/api/conversations/delete', { Cookie: `ag_remote_token=${token}`, Origin: 'https://evil.example' }, { id: 'conv-sec-1', confirm: true })).status, 403);
+    assert.equal((await rawHttp('POST', '/api/conversations/update', { Cookie: `ag_remote_token=${token}` }, { id: 'conv-sec-1', title: 'MissingOrigin' })).status, 403);
+    assert.equal(rpcCount, 0);
+
+    // 3. 同源 Cookie 合法请求应放行并返回 200
+    const okUpd = await rawHttp('POST', '/api/conversations/update', { Cookie: `ag_remote_token=${token}`, Origin: `http://127.0.0.1:${port}` }, { id: 'conv-sec-1', title: 'Safe Rename' });
+    assert.equal(okUpd.status, 200);
+    assert.equal(okUpd.json?.ok, true);
+    const okDel = await rawHttp('POST', '/api/conversations/delete', { Cookie: `ag_remote_token=${token}`, Origin: `http://127.0.0.1:${port}` }, { id: 'conv-sec-1', confirm: true });
+    assert.equal(okDel.status, 200);
+    assert.equal(okDel.json?.ok, true);
+    assert.ok(rpcCount >= 2);
+  } finally {
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('P1 #54 / #43 / #44 / #13 (Rework #4 & #5): 真实前端状态下的切走失败防恢复与已归档游标续取/空降级闭环', async () => {
+  const remoteMod = require('../mobile-remote');
+  const jsonResp = (status, data) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (k) => (String(k || '').toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : '') },
+    json: async () => data
+  });
+  const mkSnap = (sid, title, convs, msgs = []) => ({
+    ok: true, sessionId: sid, activeConversationId: sid, title, currentProjectId: 'proj-a', currentProjectName: 'Project A',
+    busy: false, historySource: 'dom', totalMessages: msgs.length, messages: msgs,
+    projects: [{ id: 'proj-a', name: 'Project A' }], conversations: convs, pendingApprovals: [], pendingPrompts: []
+  });
+  const createFullFrontendVm = (fetchImpl) => {
+    const html = remoteMod.buildMobileAppHtml({ deviceName: 'DemoHost' });
+    const scriptBlocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    const mainScript = scriptBlocks[scriptBlocks.length - 1];
+    const byId = {};
+    const makeEl = (id) => {
+      const listeners = {};
+      const cls = new Set();
+      return {
+        id, hidden: false, disabled: false, textContent: '', innerHTML: '', value: '', scrollTop: 0, scrollHeight: 100, clientHeight: 100,
+        style: { setProperty() {}, removeProperty() {} }, dataset: {}, className: '',
+        classList: {
+          add: (...xs) => xs.forEach((x) => cls.add(x)),
+          remove: (...xs) => xs.forEach((x) => cls.delete(x)),
+          toggle: (x, f) => { if (f === undefined) { if (cls.has(x)) cls.delete(x); else cls.add(x); } else if (f) cls.add(x); else cls.delete(x); },
+          contains: (x) => cls.has(x)
+        },
+        setAttribute(k, v) { this[k] = String(v); }, getAttribute(k) { return this[k] ?? null; }, removeAttribute(k) { delete this[k]; },
+        appendChild() {}, contains: () => false, focus() {}, blur() {}, querySelector: () => null, querySelectorAll: () => [],
+        addEventListener(type, fn) { (listeners[type] || (listeners[type] = [])).push(fn); }, removeEventListener() {},
+        async dispatch(type, evt) { for (const fn of (listeners[type] || [])) await fn(evt); }
+      };
+    };
+    const getEl = (id) => (byId[id] || (byId[id] = makeEl(id)));
+    const sessionMem = new Map();
+    const localMem = new Map();
+    const timers = new Set();
+    const sandbox = {
+      console, URL, URLSearchParams, Math, Date, JSON, Promise, Set, Map, RegExp, Array, Object, Number, String, Boolean,
+      encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite, AbortController: globalThis.AbortController,
+      navigator: { userAgent: 'Mozilla/5.0 Demo', serviceWorker: null },
+      location: { origin: 'http://127.0.0.1:18765', href: 'http://127.0.0.1:18765/?t=tok-demo', search: '?t=tok-demo', pathname: '/', hash: '', protocol: 'http:', reload() {} },
+      history: { replaceState() {} },
+      localStorage: { getItem: (k) => localMem.get(k) ?? null, setItem: (k, v) => localMem.set(k, String(v)), removeItem: (k) => localMem.delete(k) },
+      sessionStorage: { getItem: (k) => sessionMem.get(k) ?? null, setItem: (k, v) => sessionMem.set(k, String(v)), removeItem: (k) => sessionMem.delete(k) },
+      document: { documentElement: getEl('html'), body: getEl('body'), activeElement: null, getElementById: getEl, querySelector: () => makeEl('__q'), querySelectorAll: () => [], createElement: makeEl, addEventListener() {} },
+      matchMedia: () => ({ matches: false, addEventListener() {} }), requestAnimationFrame: (fn) => { if (typeof fn === 'function') fn(); return 1; },
+      innerWidth: 1280, innerHeight: 800, visualViewport: null,
+      setTimeout: (fn, ms) => { const t = setTimeout(fn, Math.min(Number(ms) || 0, 20)); if (t.unref) t.unref(); timers.add(t); return t; },
+      clearTimeout: (t) => clearTimeout(t),
+      fetch: async (url, init) => await fetchImpl(String(url || ''), init || {})
+    };
+    sandbox.window = sandbox;
+    sandbox.addEventListener = () => {};
+    const tailIdx = mainScript.lastIndexOf('})();');
+    const hooked = mainScript.slice(0, tailIdx) +
+      '\nglobalThis.__testConvMgmt = { renderSnapshot, renderConversationList, enterArchivedView, loadArchivedConversations, unarchiveConversation, deleteConversationConfirmed, switchAwayFromRemovedConv, saveCurrentSessionToClientCache, restoreSessionFromClientCache, applySelectedConversation, setConvViewMode: (m) => { convViewMode = m; }, getState: () => ({ selectedConversationId, activeMsgSessionId, latestSnap, convViewMode, archivedConvsCache: archivedConvsCache.slice(), archivedNextCursor, archivedViewPartial, archivedViewWarning, archivedViewError, archivedViewLoading, archivedViewLoadingMore, archivedLoadEpoch, clientCacheKeys: Array.from(clientConvSnapCache.keys()), msgEntries: Array.from(sessionMsgsByIndex.entries()), sessionConvId: sessionStorage.getItem(CONV_ID_SESSION_KEY) }) };\n' +
+      mainScript.slice(tailIdx);
+    vm.runInNewContext(hooked, sandbox);
+    return { hooks: sandbox.__testConvMgmt, byId, cleanup: () => { for (const t of timers) clearTimeout(t); } };
+  };
+
+  // === Rework #3/#4 (真实状态): switch + new-conversation 均失败且 fallbackSnap 仍指向 removedId ===
+  const actionImplA = { mode: 'fail-both' };
+  const vmA = createFullFrontendVm(async (url, init) => {
+    if (!url.includes('/api/action')) return jsonResp(200, { ok: true });
+    const body = JSON.parse(String(init?.body || '{}'));
+    if (actionImplA.mode === 'fail-both') return jsonResp(200, { ok: false, error: 'bridge offline' });
+    if (body.action === 'switch-conversation') return jsonResp(200, { ok: true, id: body.id });
+    return jsonResp(200, { ok: true, snapshot: mkSnap('__new__', '新对话', []) });
+  });
+  try {
+    const convsAB = [
+      { id: 'conv-a', title: 'Removed Conv Title', projectId: 'proj-a', archived: false, status: 'idle' },
+      { id: 'conv-b', title: 'Remaining Conv B', projectId: 'proj-a', archived: false, status: 'idle' }
+    ];
+    const snapConvA = mkSnap('conv-a', 'Removed Conv Title', convsAB, [{ role: 'user', text: 'secret removed text', msgIndex: 0 }]);
+    vmA.hooks.renderSnapshot(snapConvA);
+    vmA.hooks.applySelectedConversation('conv-a');
+    vmA.hooks.saveCurrentSessionToClientCache();
+    assert.equal(vmA.hooks.getState().clientCacheKeys.includes('conv-a'), true);
+    assert.ok(vmA.byId['messages'].innerHTML.includes('secret removed text'));
+
+    const staleFallbackSnap = { ...snapConvA, messages: [{ role: 'user', text: 'ghost restored message', msgIndex: 0 }] };
+    const resFailBoth = await vmA.hooks.switchAwayFromRemovedConv('conv-a', staleFallbackSnap);
+    assert.equal(resFailBoth.ok, false);
+    assert.equal(resFailBoth.fallbackToDraft, true);
+    vmA.hooks.saveCurrentSessionToClientCache();
+    const stAfter = vmA.hooks.getState();
+    assert.equal(stAfter.selectedConversationId, '__new__', '真实 renderSnapshot 不得把 __new__ 翻回 conv-a');
+    assert.equal(stAfter.sessionConvId, '__new__');
+    assert.equal(stAfter.activeMsgSessionId, '__new__');
+    assert.equal(stAfter.latestSnap?.sessionId, '__new__');
+    assert.equal(stAfter.latestSnap?.conversations?.some((c) => c.id === 'conv-a'), false);
+    assert.equal(stAfter.msgEntries.length, 0);
+    assert.equal(stAfter.clientCacheKeys.includes('conv-a'), false);
+    assert.equal(vmA.byId['conv-title'].textContent, '新对话');
+    assert.equal(vmA.byId['messages'].innerHTML.includes('secret removed text') || vmA.byId['messages'].innerHTML.includes('ghost restored message'), false);
+
+    // 停留在 conv-b 时移除 conv-a（即使 fallbackSnap.sessionId 错指向 conv-a），也不得跳回 conv-a
+    const snapConvB = mkSnap('conv-b', 'Staying Conv B', convsAB, [{ role: 'assistant', text: 'stay b msg', msgIndex: 0 }]);
+    vmA.hooks.renderSnapshot(snapConvB);
+    vmA.hooks.applySelectedConversation('conv-b');
+    const stayRes = await vmA.hooks.switchAwayFromRemovedConv('conv-a', staleFallbackSnap);
+    assert.equal(stayRes.stayed, true);
+    assert.equal(vmA.hooks.getState().selectedConversationId, 'conv-b');
+    assert.equal(vmA.hooks.getState().latestSnap?.sessionId, 'conv-b');
+    assert.equal(vmA.byId['conv-title'].textContent, 'Staying Conv B');
+
+    // 正常切走（conv-a -> conv-b）与最后一条切到 '__new__'
+    actionImplA.mode = 'ok';
+    vmA.hooks.renderSnapshot(snapConvA);
+    vmA.hooks.applySelectedConversation('conv-a');
+    vmA.hooks.saveCurrentSessionToClientCache();
+    const okSwitchRes = await vmA.hooks.switchAwayFromRemovedConv('conv-a');
+    vmA.hooks.saveCurrentSessionToClientCache();
+    assert.equal(okSwitchRes.ok && okSwitchRes.switchedTo === 'conv-b', true);
+    assert.equal(vmA.hooks.getState().selectedConversationId, 'conv-b');
+    assert.equal(vmA.hooks.getState().clientCacheKeys.includes('conv-a'), false);
+
+    vmA.hooks.renderSnapshot(mkSnap('conv-b', 'Staying Conv B', [{ id: 'conv-b', title: 'Staying Conv B', projectId: 'proj-a', archived: false }]));
+    vmA.hooks.applySelectedConversation('conv-b');
+    vmA.hooks.saveCurrentSessionToClientCache();
+    const emptyToNewRes = await vmA.hooks.switchAwayFromRemovedConv('conv-b');
+    assert.equal(emptyToNewRes.ok && emptyToNewRes.switchedTo === '__new__', true);
+    assert.equal(vmA.hooks.getState().selectedConversationId, '__new__');
+    assert.equal(vmA.hooks.getState().clientCacheKeys.includes('conv-b'), false);
+  } finally {
+    vmA.cleanup();
+  }
+
+  // === Rework #1 & #2 (前端闭环): 归档视图零条 partial 提示、游标续取、去重合并、乱序版本校验与操作失效控制 ===
+  let archMockHandler = async () => jsonResp(200, { ok: true, archived: true, total: 0, partial: false, truncated: false, conversations: [] });
+  const vmB = createFullFrontendVm(async (url, init) => {
+    if (url.includes('/api/conversations?archived=1')) return archMockHandler(url, init);
+    if (url.includes('/api/conversations/update') || url.includes('/api/conversations/delete')) return jsonResp(200, { ok: true, snapshot: null });
+    return jsonResp(200, { ok: true });
+  });
+  try {
+    vmB.hooks.renderSnapshot(mkSnap('conv-live-1', 'Live Conv', [{ id: 'conv-live-1', title: 'Live Conv', projectId: 'proj-a', archived: false, status: 'idle' }]));
+    vmB.hooks.setConvViewMode('archived');
+
+    // Case 1: 0 条记录但 partial: true + nextCursor，绝不可显示「暂无已归档对话」，且渲染「继续加载更多已归档」
+    archMockHandler = async () => jsonResp(200, { ok: true, archived: true, total: 0, partial: true, truncated: false, nextCursor: 'cur-zero-1', warning: '首页游标拉取失败', conversations: [] });
+    await vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    assert.equal(vmB.byId['conv-list'].innerHTML.includes('暂无已归档对话'), false);
+    assert.ok(vmB.byId['conv-list'].innerHTML.includes('首页游标拉取失败') && vmB.byId['conv-list'].innerHTML.includes('继续加载更多已归档'));
+    assert.equal(vmB.hooks.getState().archivedNextCursor, 'cur-zero-1');
+
+    // Case 2: 0 条记录且 partial: true 无 nextCursor，同样不可显示「暂无已归档对话」
+    archMockHandler = async () => jsonResp(200, { ok: true, archived: true, total: 0, partial: true, truncated: false, warning: '语言服务缺少有效轨迹摘要', conversations: [] });
+    await vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    assert.equal(vmB.byId['conv-list'].innerHTML.includes('暂无已归档对话'), false);
+    assert.ok(vmB.byId['conv-list'].innerHTML.includes('未能完整获取已归档对话') && vmB.byId['conv-list'].innerHTML.includes('语言服务缺少有效轨迹摘要'));
+
+    // Case 3: 第 1 批返回部分结果 + nextCursor -> 点击「继续加载更多已归档」-> 发送 cursor 合并去重并清除警告
+    const requestedArchUrls = [];
+    archMockHandler = async (url) => {
+      requestedArchUrls.push(url);
+      if (!url.includes('cursor=')) {
+        return jsonResp(200, { ok: true, archived: true, total: 2, partial: true, truncated: true, nextCursor: 'cur-page-2', warning: '达到单次拉取上限', conversations: [{ id: 'conv-arch-1', title: 'Archived One', projectId: 'proj-a', updatedAt: 2000 }, { id: 'conv-arch-2', title: 'Archived Two Old', projectId: 'proj-a', updatedAt: 1500 }] });
+      }
+      assert.ok(url.includes('cursor=cur-page-2'));
+      return jsonResp(200, { ok: true, archived: true, total: 2, partial: false, truncated: false, conversations: [{ id: 'conv-arch-2', title: 'Archived Two Updated', projectId: 'proj-a', updatedAt: 1600 }, { id: 'conv-arch-3', title: 'Archived Three', projectId: 'proj-a', updatedAt: 1200 }] });
+    };
+    await vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    assert.equal(vmB.hooks.getState().archivedNextCursor, 'cur-page-2');
+    assert.ok(vmB.byId['conv-list'].innerHTML.includes('继续加载更多已归档') && vmB.byId['conv-list'].innerHTML.includes('达到单次拉取上限'));
+
+    await vmB.byId['conv-list'].dispatch('click', { target: { closest: (sel) => (sel === '.conv-more-btn' ? { getAttribute: (k) => (k === 'data-arch-more' ? '1' : null) } : null) } });
+    const stMerged = vmB.hooks.getState();
+    assert.equal(requestedArchUrls.length, 2);
+    assert.equal(stMerged.archivedConvsCache.length, 3);
+    assert.equal(stMerged.archivedConvsCache.find((c) => c.id === 'conv-arch-2')?.title, 'Archived Two Updated');
+    assert.equal(stMerged.archivedNextCursor, '');
+    assert.equal(vmB.byId['conv-list'].innerHTML.includes('继续加载更多已归档'), false);
+
+    // Case 4: 续取中途 HTTP 失败时，保留已有缓存与 nextCursor 以便重试
+    archMockHandler = async (url) => (url.includes('cursor=')
+      ? jsonResp(500, { ok: false, error: 'upstream 500' })
+      : jsonResp(200, { ok: true, archived: true, total: 1, partial: true, nextCursor: 'cur-retry-3', warning: '第2页待加载', conversations: [{ id: 'conv-arch-keep', title: 'Keep Item', projectId: 'proj-a', updatedAt: 3000 }] }));
+    await vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    await vmB.hooks.loadArchivedConversations({ append: true, cursor: vmB.hooks.getState().archivedNextCursor, toastOnError: false });
+    const stRetry = vmB.hooks.getState();
+    assert.equal(stRetry.archivedConvsCache.length === 1 && stRetry.archivedConvsCache[0].id === 'conv-arch-keep', true);
+    assert.equal(stRetry.archivedNextCursor, 'cur-retry-3');
+    assert.ok(vmB.byId['conv-list'].innerHTML.includes('继续加载更多已归档'));
+
+    // Case 5: 乱序响应（强制刷新后延迟返回的旧刷新 / 旧追加响应均被忽略，不得覆盖最新列表或游标）
+    const mkDeferred = () => { let resolve; const p = new Promise((r) => { resolve = r; }); return { p, resolve }; };
+    const d1 = mkDeferred();
+    let seqCall = 0;
+    archMockHandler = async () => (++seqCall === 1 ? d1.p : jsonResp(200, { ok: true, archived: true, total: 1, partial: true, nextCursor: 'fresh-c2', warning: 'fresh', conversations: [{ id: 'conv-fresh', title: 'Fresh', projectId: 'proj-a', updatedAt: 5000 }] }));
+    const pReq1 = vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    await vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    d1.resolve(jsonResp(200, { ok: true, archived: true, total: 1, partial: true, nextCursor: 'stale-c9', warning: 'stale', conversations: [{ id: 'conv-stale', title: 'Stale', projectId: 'proj-a', updatedAt: 1000 }] }));
+    const rReq1 = await pReq1;
+    assert.equal(rReq1?.stale, true);
+    assert.deepEqual(vmB.hooks.getState().archivedConvsCache.map((c) => c.id), ['conv-fresh']);
+    assert.equal(vmB.hooks.getState().archivedNextCursor, 'fresh-c2');
+
+    const dAppend = mkDeferred();
+    let appCall = 0;
+    archMockHandler = async (url) => (url.includes('cursor=') && ++appCall === 1 ? dAppend.p : jsonResp(200, { ok: true, archived: true, total: 1, partial: false, conversations: [{ id: 'conv-v2', title: 'V2', projectId: 'proj-a', updatedAt: 6000 }] }));
+    const pOldAppend = vmB.hooks.loadArchivedConversations({ append: true, cursor: 'fresh-c2', toastOnError: false });
+    await vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    dAppend.resolve(jsonResp(200, { ok: true, archived: true, total: 1, partial: true, nextCursor: 'old-app-cur', conversations: [{ id: 'conv-old-page', title: 'OldPage', projectId: 'proj-a', updatedAt: 500 }] }));
+    const rOldApp = await pOldAppend;
+    assert.equal(rOldApp?.stale, true);
+    assert.deepEqual(vmB.hooks.getState().archivedConvsCache.map((c) => c.id), ['conv-v2']);
+    assert.equal(vmB.hooks.getState().archivedNextCursor, '');
+
+    // Case 6: 归档查询进行期间执行「恢复」与「删除」，操作前发出的延迟查询响应不得恢复已移除条目或覆盖游标
+    const baseArch3 = [
+      { id: 'conv-restorable', title: 'Restorable', projectId: 'proj-a', projectName: 'Project A', updatedAt: 3000 },
+      { id: 'conv-deletable', title: 'Deletable', projectId: 'proj-a', projectName: 'Project A', updatedAt: 2000 },
+      { id: 'conv-stay', title: 'Stay Archived', projectId: 'proj-a', projectName: 'Project A', updatedAt: 1000 }
+    ];
+    archMockHandler = async () => jsonResp(200, { ok: true, archived: true, total: 3, partial: false, conversations: baseArch3 });
+    await vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    const dBeforeRestore = mkDeferred();
+    archMockHandler = async () => dBeforeRestore.p;
+    const pDuringRestore = vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    await vmB.hooks.unarchiveConversation({ ...baseArch3[0], archived: true });
+    vmB.hooks.setConvViewMode('archived');
+    dBeforeRestore.resolve(jsonResp(200, { ok: true, archived: true, total: 3, partial: true, nextCursor: 'stale-after-restore', conversations: baseArch3 }));
+    assert.equal((await pDuringRestore)?.stale, true);
+    assert.equal(vmB.hooks.getState().archivedConvsCache.some((c) => c.id === 'conv-restorable'), false);
+    assert.equal(vmB.hooks.getState().archivedNextCursor, '');
+    assert.equal(vmB.hooks.getState().archivedViewLoading, false);
+
+    const dBeforeDelete = mkDeferred();
+    archMockHandler = async () => dBeforeDelete.p;
+    const pDuringDelete = vmB.hooks.loadArchivedConversations({ force: true, toastOnError: false });
+    await vmB.hooks.deleteConversationConfirmed({ ...baseArch3[1], archived: true });
+    dBeforeDelete.resolve(jsonResp(200, { ok: true, archived: true, total: 2, partial: true, nextCursor: 'stale-after-delete', conversations: baseArch3.slice(1) }));
+    assert.equal((await pDuringDelete)?.stale, true);
+    assert.equal(vmB.hooks.getState().archivedConvsCache.some((c) => c.id === 'conv-deletable'), false);
+    assert.equal(vmB.hooks.getState().archivedNextCursor, '');
+  } finally {
+    vmB.cleanup();
+  }
+});

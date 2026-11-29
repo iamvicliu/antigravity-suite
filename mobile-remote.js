@@ -3282,9 +3282,9 @@ function createSessionCatalogStore() {
       }
       const projArchived = Boolean(projectId && archivedProjectIds?.has(projectId));
 
-      const archived = ((t?.annotations?.archived === true || projArchived) && !isActive)
+      const archived = (t?.annotations?.archived === true || projArchived)
         ? true
-        : ((t && !projArchived) ? false : Boolean(prev?.archived && !isActive));
+        : ((t && !projArchived) ? false : Boolean(prev?.archived));
 
       const snapTitle = String(sc?.title || '').trim();
       const isUsefulSnapTitle = Boolean(snapTitle && snapTitle !== id.slice(0, 8));
@@ -3430,10 +3430,14 @@ function createSessionCatalogStore() {
 
     // 5. 基于全量未归档会话聚合并锁定多项目列表顺序（包含空项目，过滤内部空项目；新项目默认置顶，后台活跃绝不乱跳）
     const activeConvObj = allActiveConvs.find((c) => c.active);
+    const activeStoreItem = activeSessionId ? store.map.get(activeSessionId) : null;
     const cleanSnapCurrentPid = isSyntheticProjectId(snap.currentProjectId) ? '' : String(snap.currentProjectId || '').trim();
+    const cleanStoreActivePid = (activeStoreItem && !isSyntheticProjectId(activeStoreItem.projectId))
+      ? String(activeStoreItem.projectId).trim()
+      : '';
     const cleanActiveConvPid = (activeConvObj && !isSyntheticProjectId(activeConvObj.projectId))
       ? String(activeConvObj.projectId).trim()
-      : '';
+      : cleanStoreActivePid;
     const isolatedFallbackWsPid = (!cleanActiveConvPid && !snap.isNewConversation && Array.isArray(snap.isolatedWorkspaceUris) && snap.isolatedWorkspaceUris.length > 0)
       ? matchWorkspaceToProjectId({ trajectoryMetadata: { workspaceUris: snap.isolatedWorkspaceUris } }, projectsMeta, options)
       : '';
@@ -3693,10 +3697,29 @@ function createSessionCatalogStore() {
     const _activeTrajSig = activeTraj
       ? `${activeTraj.status || ''}|${activeTraj.stepCount ?? ''}|${activeTraj.lastModifiedTime || ''}`
       : '';
+    let storeArchivedCount = 0;
+    for (const c of store.map.values()) {
+      if (c && c.archived && !store.subagentIds.has(c.id)) storeArchivedCount += 1;
+    }
+    let trajArchivedCount = 0;
+    for (const [cid, t] of Object.entries(summaries)) {
+      if (!t || typeof t !== 'object' || seenSubIds.has(cid) || store.subagentIds.has(cid)) continue;
+      if (t?.annotations?.archived === true) trajArchivedCount += 1;
+    }
+    const archivedCount = Math.max(storeArchivedCount, trajArchivedCount);
+    const isArchived = Boolean(
+      !snap.isNewConversation &&
+      activeSessionId &&
+      (activeStoreItem?.archived === true || activeTraj?.annotations?.archived === true)
+    );
+    const resolvedTitle = (activeStoreItem?.title && activeStoreItem.title !== activeSessionId.slice(0, 8))
+      ? activeStoreItem.title
+      : (snap.title || '');
     const { currentProjectPath: _dropPrevProjPath, isolatedWorkspaceUris: _dropIsoWs, ...snapBase } = snap;
 
     return {
       ...snapBase,
+      ...(resolvedTitle ? { title: resolvedTitle } : {}),
       serverBootId: REMOTE_SERVER_BOOT_ID,
       serverBootAt: REMOTE_SERVER_BOOT_AT,
       snapSeq: ++remoteServerSnapSeq,
@@ -3708,6 +3731,8 @@ function createSessionCatalogStore() {
       projectOrder: store.projectOrder.slice(),
       totalConversations: allActiveConvs.length,
       hasMoreConversations: outputConvs.length < allActiveConvs.length,
+      archivedCount,
+      isArchived,
       projects,
       conversations: outputConvs,
       _activeTrajSig
@@ -4129,7 +4154,116 @@ function createSessionCatalogStore() {
     return store.projectOrder.slice();
   }
 
-  return { enrichSnapshot, listConversations, invalidateProjectsCache, invalidateWaitingProbe, markViewed, getCachedTrajectorySig, getCachedTrajectoryMeta, getProjectOrder, registerOrderScope, setProjectOrder, reserveCreateOrderSeq, prependProjectOrder };
+  function applyConversationMutation(conversationId, patch = {}, options = {}) {
+    const cid = String(conversationId || '').trim();
+    if (!cid) return { ok: false, updated: false };
+    const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
+    trajCache.at = 0;
+    trajCache.data = null;
+    const prev = store.map.get(cid);
+    const nowMs = Date.now();
+    let changed = false;
+    if (prev) {
+      const next = { ...prev };
+      if (typeof patch.title === 'string' && patch.title.trim()) {
+        const cleanTitle = patch.title.trim().slice(0, 100);
+        if (next.title !== cleanTitle) {
+          next.title = cleanTitle;
+          changed = true;
+        }
+      }
+      if (typeof patch.archived === 'boolean' && Boolean(next.archived) !== patch.archived) {
+        next.archived = patch.archived;
+        if (patch.archived) next.pinned = false;
+        changed = true;
+      }
+      if (typeof patch.pinned === 'boolean' && Boolean(next.pinned) !== patch.pinned) {
+        next.pinned = patch.pinned;
+        changed = true;
+      }
+      if (changed) {
+        store.map.set(cid, next);
+      }
+    } else if (patch.archived === false || (options.seedItem && typeof options.seedItem === 'object')) {
+      const seed = (options.seedItem && typeof options.seedItem === 'object') ? options.seedItem : {};
+      const pid = String(seed.projectId || 'ungrouped').trim() || 'ungrouped';
+      store.map.set(cid, {
+        id: cid,
+        title: String(patch.title || seed.title || cid.slice(0, 8)).trim().slice(0, 100),
+        projectId: pid,
+        projectName: String(seed.projectName || store.projectNames.get(pid) || (pid === 'ungrouped' ? '未归属项目' : pid)),
+        pinned: typeof patch.pinned === 'boolean' ? patch.pinned : Boolean(seed.pinned),
+        archived: typeof patch.archived === 'boolean' ? patch.archived : false,
+        updatedAt: Number(seed.updatedAt) || nowMs,
+        lastViewedAt: nowMs,
+        status: 'idle',
+        statusLabel: '空闲',
+        stepCount: Number(seed.stepCount) || 0
+      });
+      changed = true;
+    }
+    if (changed) {
+      store.lastSig = '';
+      const { catalogRevision: nextRev } = buildActiveCatalogItems(store, store.lastActiveSessionId || '', null);
+      store.catalogRevision = nextRev;
+      persistCatalogStore(store, nowMs);
+    }
+    return { ok: true, updated: changed, catalogRevision: store.catalogRevision };
+  }
+
+  function removeConversationFromCatalog(conversationId, options = {}) {
+    const cid = String(conversationId || '').trim();
+    if (!cid) return { ok: false, removed: false };
+    const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
+    trajCache.at = 0;
+    trajCache.data = null;
+    invalidateWaitingProbe(cid);
+    const hadItem = store.map.delete(cid);
+    let removedSub = false;
+    for (const [subId, subRec] of Array.from(store.subagentStates.entries())) {
+      if (subRec && subRec.rootId === cid) {
+        store.subagentStates.delete(subId);
+        removedSub = true;
+      }
+    }
+    if (store.lastActiveSessionId === cid) {
+      store.lastActiveSessionId = '';
+    }
+    if (hadItem || removedSub) {
+      store.lastSig = '';
+      const { catalogRevision: nextRev } = buildActiveCatalogItems(store, store.lastActiveSessionId || '', null);
+      store.catalogRevision = nextRev;
+      persistCatalogStore(store, Date.now());
+    }
+    return { ok: true, removed: hadItem || removedSub, catalogRevision: store.catalogRevision };
+  }
+
+  function getCatalogSnapshotForDir(options = {}) {
+    const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
+    return {
+      items: Array.from(store.map.values()).map((c) => ({ ...c })),
+      subagentIds: new Set(store.subagentIds),
+      projectNames: new Map(store.projectNames)
+    };
+  }
+
+  return {
+    enrichSnapshot,
+    listConversations,
+    invalidateProjectsCache,
+    invalidateWaitingProbe,
+    markViewed,
+    getCachedTrajectorySig,
+    getCachedTrajectoryMeta,
+    getProjectOrder,
+    registerOrderScope,
+    setProjectOrder,
+    reserveCreateOrderSeq,
+    prependProjectOrder,
+    applyConversationMutation,
+    removeConversationFromCatalog,
+    getCatalogSnapshotForDir
+  };
 }
 
 const defaultCatalogStore = createSessionCatalogStore();
@@ -5309,6 +5443,425 @@ async function updateRemoteProject(payload = {}, options = {}) {
         defaultBranch: f.defaultBranch
       }))
     }
+  };
+}
+
+function validateRemoteConversationId(rawId) {
+  const cid = String(rawId || '').trim();
+  if (
+    !cid ||
+    cid.length > 128 ||
+    cid === '__new__' ||
+    cid === 'new' ||
+    cid === 'follow-desktop' ||
+    /[\s\r\n\0/\\]/.test(cid)
+  ) {
+    throw Object.assign(new Error('无效的对话 ID，无法执行该操作'), { status: 400 });
+  }
+  return cid;
+}
+
+function resolveRpcAuthErrorStatus(outcomeOrMsg) {
+  const rawMsg = String((outcomeOrMsg && typeof outcomeOrMsg === 'object') ? (outcomeOrMsg.error || outcomeOrMsg.message || '') : (outcomeOrMsg || '')).trim();
+  if (!rawMsg) return 0;
+  const m = rawMsg.match(/\{[\s\S]*\}/);
+  if (m) {
+    try {
+      const code = String(JSON.parse(m[0])?.code || '').trim().toLowerCase();
+      if (code === 'unauthenticated') return 401;
+      if (code === 'permission_denied') return 403;
+    } catch {}
+  }
+  if (/\bHTTP\s+401\b|\bunauthenticated\b|\bunauthorized\b/i.test(rawMsg)) return 401;
+  if (/\bHTTP\s+403\b|\bpermission[_ -]?denied\b/i.test(rawMsg)) return 403;
+  return 0;
+}
+
+function isRpcMethodFallbackableError(outcomeOrMsg) {
+  if (outcomeOrMsg && typeof outcomeOrMsg === 'object') {
+    const k = String(outcomeOrMsg.kind || '').toLowerCase();
+    if (k === 'timeout' || k === 'unavailable' || k === 'empty') {
+      return false;
+    }
+  }
+  const rawMsg = String(
+    (outcomeOrMsg && typeof outcomeOrMsg === 'object') ? (outcomeOrMsg.error || outcomeOrMsg.message || '') : (outcomeOrMsg || '')
+  ).trim();
+  if (!rawMsg) return false;
+  const msgLower = rawMsg.toLowerCase();
+
+  const jsonMatch = rawMsg.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]);
+      const connectCode = String(parsed?.code || '').trim().toLowerCase();
+      if (connectCode === 'unimplemented') return true;
+      if (
+        connectCode === 'not_found' ||
+        connectCode === 'invalid_argument' ||
+        connectCode === 'permission_denied' ||
+        connectCode === 'unauthenticated' ||
+        connectCode === 'failed_precondition' ||
+        connectCode === 'already_exists' ||
+        connectCode === 'resource_exhausted' ||
+        connectCode === 'aborted' ||
+        connectCode === 'canceled' ||
+        connectCode === 'deadline_exceeded'
+      ) {
+        return false;
+      }
+    } catch {}
+  }
+
+  if (
+    /timeout|timed?\s*out|unauthorized|unauthenticated|permission[_ -]?denied|\bHTTP\s+(?:400|401|403|408|409|412|422|429|500|502|503|504)\b/i.test(rawMsg)
+  ) {
+    return false;
+  }
+
+  if (/(?:conversation|cascade|trajectory|project|resource|record|item)\b[^.\n]*(?:not\s+found|does\s+not\s+exist)/i.test(rawMsg)) {
+    return false;
+  }
+
+  return (
+    msgLower.includes('unimplemented') ||
+    msgLower.includes('unknown service') ||
+    msgLower.includes('unknown method') ||
+    msgLower.includes('method not found') ||
+    msgLower.includes('not implemented') ||
+    msgLower.includes('404 page not found') ||
+    /\bHTTP\s+501\b/i.test(rawMsg)
+  );
+}
+
+async function invokeConversationLsRpc(method, body, options = {}, timeoutMs = 4500) {
+  if (typeof options.callLanguageServer === 'function') {
+    return await runRpcCallDetailed((m, b) => options.callLanguageServer(m, b), method, body, timeoutMs);
+  }
+  return await callLocalLanguageServerDetailed(method, body, timeoutMs, options);
+}
+
+async function updateRemoteConversation(payload = {}, options = {}) {
+  const conversationId = validateRemoteConversationId(payload?.conversationId || payload?.id);
+  const annotations = {};
+  let hasAny = false;
+
+  if (payload?.title !== undefined) {
+    const rawTitle = String(payload.title).replace(/[\r\n\0]+/g, ' ').trim();
+    if (!rawTitle) {
+      throw Object.assign(new Error('对话名称不能为空'), { status: 400 });
+    }
+    if (rawTitle.length > 120) {
+      throw Object.assign(new Error('对话名称不能超过 120 个字符'), { status: 400 });
+    }
+    annotations.title = rawTitle;
+    hasAny = true;
+  }
+
+  if (payload?.pinned !== undefined) {
+    if (typeof payload.pinned !== 'boolean') {
+      throw Object.assign(new Error('置顶参数必须为布尔值'), { status: 400 });
+    }
+    annotations.pinned = payload.pinned;
+    hasAny = true;
+  }
+
+  if (payload?.archived !== undefined) {
+    if (typeof payload.archived !== 'boolean') {
+      throw Object.assign(new Error('归档参数必须为布尔值'), { status: 400 });
+    }
+    annotations.archived = payload.archived;
+    hasAny = true;
+  }
+
+  if (!hasAny) {
+    throw Object.assign(new Error('缺少需要更新的对话属性（title / pinned / archived）'), { status: 400 });
+  }
+
+  const primaryMethod = 'product.v1.ConversationService/UpdateConversation';
+  let via = 'UpdateConversation';
+  let outcome = await invokeConversationLsRpc(primaryMethod, { conversationId, annotations }, options, 4500);
+  if (!outcome.ok && isRpcMethodFallbackableError(outcome)) {
+    via = 'UpdateConversationAnnotations';
+    outcome = await invokeConversationLsRpc(
+      'UpdateConversationAnnotations',
+      { cascadeId: conversationId, annotations, mergeAnnotations: true },
+      options,
+      4500
+    );
+  }
+  if (!outcome.ok) {
+    const status = outcome.kind === 'unavailable' ? 503 : (outcome.kind === 'timeout' ? 504 : 502);
+    throw Object.assign(new Error(outcome.error || '更新对话状态失败，请稍后重试'), { status });
+  }
+
+  return {
+    ok: true,
+    conversationId,
+    annotations,
+    via,
+    conversation: outcome.result?.conversation || null
+  };
+}
+
+async function deleteRemoteConversation(payload = {}, options = {}) {
+  const conversationId = validateRemoteConversationId(payload?.conversationId || payload?.id);
+  if (payload?.confirm !== true) {
+    throw Object.assign(new Error('永久删除对话必须经过二次确认（confirm: true）'), { status: 400 });
+  }
+
+  const primaryMethod = 'product.v1.ConversationService/DeleteConversation';
+  let via = 'DeleteConversation';
+  let outcome = await invokeConversationLsRpc(primaryMethod, { conversationId }, options, 5000);
+  if (!outcome.ok && isRpcMethodFallbackableError(outcome)) {
+    via = 'DeleteCascadeTrajectory';
+    outcome = await invokeConversationLsRpc('DeleteCascadeTrajectory', { cascadeId: conversationId }, options, 5000);
+  }
+  if (!outcome.ok) {
+    const status = outcome.kind === 'unavailable' ? 503 : (outcome.kind === 'timeout' ? 504 : 502);
+    throw Object.assign(new Error(outcome.error || '永久删除对话失败，请稍后重试'), { status });
+  }
+
+  return {
+    ok: true,
+    conversationId,
+    deleted: true,
+    via
+  };
+}
+
+async function listArchivedRemoteConversations(options = {}) {
+  const projectIdFilter = String(options.projectId || '').trim();
+  const offset = Math.max(0, Number.parseInt(options.offset ?? 0, 10) || 0);
+  const rawLimit = options.limit === undefined || options.limit === null || options.limit === '' ? 100 : Number.parseInt(options.limit, 10);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 0;
+  const activeSessionId = String(options.activeSessionId || '').trim();
+
+  const catStore = options.catalogStore || defaultCatalogStore;
+  const storeSnap = typeof catStore?.getCatalogSnapshotForDir === 'function'
+    ? catStore.getCatalogSnapshotForDir(options.catalogOptions || options)
+    : { items: [], subagentIds: new Set(), projectNames: new Map() };
+  const storeItemById = new Map();
+  for (const it of (storeSnap.items || [])) {
+    if (it && it.id) storeItemById.set(it.id, it);
+  }
+
+  const { metaMap: projectsMeta } = loadProjectsMetaFromDisk({
+    configDir: options.configDir,
+    homeDir: options.homeDir,
+    bypassCache: Boolean(options.bypassCache)
+  });
+
+  const rpcConversations = [];
+  let listConvOk = false;
+  let listPartial = false;
+  let listTruncated = false;
+  let listWarning = '';
+  let nextCursor = '';
+  let pageToken = String(options.pageToken || options.cursor || '').trim();
+  const maxPages = Number.isInteger(options.maxPages) && options.maxPages > 0 ? options.maxPages : 500;
+  const seenTokens = new Set();
+  if (pageToken) seenTokens.add(pageToken);
+  for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
+    const reqBody = {
+      pageSize: 100,
+      includeArchived: true,
+      parentConversationId: '',
+      ...(pageToken ? { pageToken } : {})
+    };
+    const res = await invokeConversationLsRpc('product.v1.ConversationService/ListConversations', reqBody, options, 3500);
+    if (!res.ok) {
+      const authStatus = resolveRpcAuthErrorStatus(res);
+      if (authStatus) {
+        throw Object.assign(new Error(res.error || '语言服务认证或权限失败，无法读取已归档对话'), { status: authStatus });
+      }
+      if (pageIdx > 0 || pageToken) {
+        listPartial = true;
+        nextCursor = pageToken;
+        listWarning = res.error || '分页拉取已归档对话中途失败，可点击继续加载';
+      } else {
+        listWarning = res.error || '';
+      }
+      break;
+    }
+    listConvOk = true;
+    const rows = Array.isArray(res.result?.conversations) ? res.result.conversations : [];
+    rpcConversations.push(...rows);
+    const nextToken = String(res.result?.nextPageToken || '').trim();
+    if (!nextToken) {
+      nextCursor = '';
+      break;
+    }
+    if (seenTokens.has(nextToken)) {
+      listTruncated = true;
+      listPartial = true;
+      listWarning = '分页游标重复，已停止继续拉取';
+      break;
+    }
+    if (pageIdx === maxPages - 1) {
+      listTruncated = true;
+      listPartial = true;
+      nextCursor = nextToken;
+      listWarning = '已归档对话页数达到单次拉取上限，可通过游标继续拉取';
+      break;
+    }
+    seenTokens.add(nextToken);
+    pageToken = nextToken;
+  }
+
+  const trajOutcome = await invokeConversationLsRpc('GetAllCascadeTrajectories', {}, options, 3000);
+  if (!trajOutcome.ok) {
+    const trajAuthStatus = resolveRpcAuthErrorStatus(trajOutcome);
+    if (trajAuthStatus && !listConvOk) {
+      throw Object.assign(new Error(trajOutcome.error || '语言服务认证或权限失败，无法读取已归档对话'), { status: trajAuthStatus });
+    }
+  }
+  const rawTrajSummaries = trajOutcome.ok ? trajOutcome.result?.trajectorySummaries : null;
+  const trajSummaries = (rawTrajSummaries && typeof rawTrajSummaries === 'object' && !Array.isArray(rawTrajSummaries))
+    ? rawTrajSummaries
+    : null;
+  if (!listConvOk && (!trajOutcome.ok || !trajSummaries)) {
+    listPartial = true;
+    if (!listWarning) {
+      listWarning = trajOutcome.error || '语言服务暂不可达或缺少有效轨迹摘要，当前仅展示本地已缓存记录';
+    }
+  }
+
+  const mergedById = new Map();
+  const explicitNonArchived = new Set();
+
+  for (const conv of rpcConversations) {
+    if (!conv || typeof conv !== 'object') continue;
+    const cid = String(conv.id || '').trim();
+    if (!cid) continue;
+    const meta = conv.metadata && typeof conv.metadata === 'object' ? conv.metadata : {};
+    const parentId = String(meta.parentConversationId || '').trim();
+    const rootId = String(meta.rootConversationId || '').trim();
+    if (parentId || (rootId && rootId !== cid) || storeSnap.subagentIds.has(cid)) continue;
+    const isArch = conv.annotations?.archived === true;
+    if (!isArch) {
+      explicitNonArchived.add(cid);
+      continue;
+    }
+    const traj = trajSummaries ? trajSummaries[cid] : null;
+    const storeItem = storeItemById.get(cid);
+    const rawPid = String(meta.projectId || traj?.trajectoryMetadata?.projectId || '').trim();
+    const cleanMetaPid = (!isSyntheticProjectId(rawPid) && rawPid) ? rawPid : '';
+    const wsPid = traj ? matchWorkspaceToProjectId(traj, projectsMeta, options) : '';
+    const storePid = (storeItem?.projectId && !isSyntheticProjectId(storeItem.projectId) && storeItem.projectId !== 'ungrouped')
+      ? storeItem.projectId
+      : '';
+    const effPid = cleanMetaPid || wsPid || storePid || 'ungrouped';
+    const effProjName = String(
+      projectsMeta.get(effPid)?.name ||
+      storeSnap.projectNames.get(effPid) ||
+      storeItem?.projectName ||
+      (effPid === 'outside-of-project' || effPid === 'standalone' ? '独立对话' : (effPid === 'ungrouped' ? '未归属项目' : effPid))
+    );
+    const title = String(conv.annotations?.title || traj?.annotations?.title || conv.state?.summary || traj?.summary || storeItem?.title || cid.slice(0, 8)).trim().slice(0, 100);
+    const updatedAt = Math.max(
+      parseIsoTimestampMs(conv.state?.updateTime),
+      parseIsoTimestampMs(traj?.lastModifiedTime),
+      parseIsoTimestampMs(meta.createTime),
+      Number(storeItem?.updatedAt) || 0
+    );
+    mergedById.set(cid, {
+      id: cid,
+      title,
+      active: Boolean(activeSessionId && cid === activeSessionId),
+      projectId: effPid,
+      projectName: effProjName,
+      status: 'idle',
+      statusLabel: '已归档',
+      unread: false,
+      completedUnread: false,
+      pinned: Boolean(conv.annotations?.pinned),
+      archived: true,
+      updatedAt
+    });
+  }
+
+  if (trajSummaries) {
+    for (const [cid, traj] of Object.entries(trajSummaries)) {
+      if (!cid || !traj || typeof traj !== 'object') continue;
+      if (explicitNonArchived.has(cid)) continue;
+      const subCheck = inspectSubagentRecord(cid, traj, null, storeSnap.subagentIds, null);
+      if (subCheck.isSub) continue;
+      if (traj?.annotations?.archived !== true) {
+        explicitNonArchived.add(cid);
+        continue;
+      }
+      if (mergedById.has(cid)) continue;
+      const storeItem = storeItemById.get(cid);
+      const rawPid = String(traj?.trajectoryMetadata?.projectId || '').trim();
+      const cleanTrajPid = (!isSyntheticProjectId(rawPid) && rawPid) ? rawPid : '';
+      const wsPid = matchWorkspaceToProjectId(traj, projectsMeta, options);
+      const storePid = (storeItem?.projectId && !isSyntheticProjectId(storeItem.projectId) && storeItem.projectId !== 'ungrouped')
+        ? storeItem.projectId
+        : '';
+      const effPid = cleanTrajPid || wsPid || storePid || 'ungrouped';
+      const effProjName = String(
+        projectsMeta.get(effPid)?.name ||
+        storeSnap.projectNames.get(effPid) ||
+        storeItem?.projectName ||
+        (effPid === 'outside-of-project' || effPid === 'standalone' ? '独立对话' : (effPid === 'ungrouped' ? '未归属项目' : effPid))
+      );
+      const title = String(traj?.annotations?.title || traj?.summary || storeItem?.title || cid.slice(0, 8)).trim().slice(0, 100);
+      const updatedAt = Math.max(parseIsoTimestampMs(traj?.lastModifiedTime), Number(storeItem?.updatedAt) || 0);
+      mergedById.set(cid, {
+        id: cid,
+        title,
+        active: Boolean(activeSessionId && cid === activeSessionId),
+        projectId: effPid,
+        projectName: effProjName,
+        status: 'idle',
+        statusLabel: '已归档',
+        unread: false,
+        completedUnread: false,
+        pinned: Boolean(traj?.annotations?.pinned),
+        archived: true,
+        updatedAt
+      });
+    }
+  }
+
+  if (!listConvOk && !trajSummaries) {
+    for (const it of (storeSnap.items || [])) {
+      if (!it || !it.id || !it.archived || storeSnap.subagentIds.has(it.id)) continue;
+      if (explicitNonArchived.has(it.id)) continue;
+      const pid = it.projectId || 'ungrouped';
+      mergedById.set(it.id, {
+        id: it.id,
+        title: it.title || it.id.slice(0, 8),
+        active: Boolean(activeSessionId && it.id === activeSessionId),
+        projectId: pid,
+        projectName: it.projectName || projectsMeta.get(pid)?.name || storeSnap.projectNames.get(pid) || (pid === 'ungrouped' ? '未归属项目' : pid),
+        status: 'idle',
+        statusLabel: '已归档',
+        unread: false,
+        completedUnread: false,
+        pinned: Boolean(it.pinned),
+        archived: true,
+        updatedAt: Number(it.updatedAt) || 0
+      });
+    }
+  }
+
+  const allItems = Array.from(mergedById.values()).sort((a, b) => (b.updatedAt - a.updatedAt) || a.id.localeCompare(b.id));
+  const filtered = projectIdFilter ? allItems.filter((c) => c.projectId === projectIdFilter) : allItems;
+  const total = filtered.length;
+  const sliced = limit > 0 ? filtered.slice(offset, offset + limit) : filtered.slice(offset);
+  return {
+    ok: true,
+    archived: true,
+    total,
+    offset,
+    hasMore: offset + sliced.length < total,
+    partial: listPartial,
+    truncated: listTruncated,
+    ...(nextCursor ? { nextCursor } : {}),
+    ...(listWarning && (listPartial || listTruncated) ? { warning: listWarning } : {}),
+    conversations: sliced
   };
 }
 
@@ -11338,13 +11891,78 @@ function buildMobileAppHtml() {
     .proj-item-right{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;color:var(--muted);font-size:13px}
     @keyframes agconvfade{from{opacity:0;transform:translateX(8px)}to{opacity:1;transform:translateX(0)}}
     .conv-list.anim-enter{animation:agconvfade .18s ease}
+    .conv-row-wrap{
+      position:relative;display:flex;align-items:center;min-width:0;border-radius:8px;
+      border:1px solid transparent;background:var(--surface-subtle);
+      transition:background-color .14s ease,border-color .14s ease;
+    }
+    .conv-row-wrap.active{border-color:var(--accent);background:var(--accent-bg)}
+    .conv-row-wrap.menu-open{border-color:var(--accent-border);background:var(--surface-hover)}
     .conv-item{
       width:100%;text-align:left;padding:9px 11px;border-radius:8px;border:1px solid transparent;
       background:var(--surface-subtle);color:var(--fg);font-size:13.5px;cursor:pointer;
-      display:flex;flex-direction:column;gap:3px;
+      display:flex;flex-direction:column;gap:3px;user-select:none;-webkit-user-select:none;
+    }
+    .conv-row-wrap>.conv-item{
+      flex:1 1 auto;min-width:0;width:auto;padding:9px 4px 9px 10px;border:none;border-radius:0;background:transparent;
     }
     .conv-item.active{border-color:var(--accent);background:var(--accent-bg);font-weight:600}
+    .conv-row-wrap>.conv-item.active{border:none;background:transparent;font-weight:600}
     .conv-item.is-unread .c-title{font-weight:600;color:var(--fg-strong)}
+    .conv-more-trigger{appearance:none;width:30px;height:30px;margin:0 5px 0 0;padding:0;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--muted);opacity:.78;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;transition:background-color .12s ease,border-color .12s ease,color .12s ease,opacity .12s ease}
+    .conv-row-wrap:hover .conv-more-trigger,.conv-row-wrap.active .conv-more-trigger{opacity:1}
+    .conv-more-trigger:active,.conv-row-wrap.menu-open .conv-more-trigger{opacity:1;background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+    .c-pin-ico{display:inline-flex;align-items:center;justify-content:center;color:var(--accent);flex-shrink:0}
+    .c-arch-meta{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);min-width:0}
+    .c-proj-pill{padding:0 6px;border-radius:999px;background:var(--surface-soft);border:1px solid var(--border-subtle);color:var(--fg-sub);font-size:10.5px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .new-proj-mini-btn{position:relative}
+    .new-proj-mini-btn.active{background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+    .archive-nav-bar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:10px;flex-shrink:0;background:var(--accent-bg);border:1px solid var(--accent-border)}
+    .archive-nav-bar[hidden]{display:none}
+    .archive-back-btn,.archive-refresh-btn{appearance:none;height:28px;padding:0 9px;border-radius:8px;border:1px solid var(--border);background:var(--drawer-bg);color:var(--fg-strong);font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px;flex-shrink:0;white-space:nowrap}
+    .archive-nav-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:700;color:var(--accent-strong-fg)}
+    .conv-archived-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:var(--warn-card-bg);border:1px solid var(--warn-card-border);color:var(--warn-card-fg);flex-shrink:0;white-space:nowrap}
+    .conv-archived-pill[hidden]{display:none}
+    .top-restore-btn{appearance:none;height:26px;padding:0 9px;border-radius:999px;border:1px solid var(--accent-border);background:var(--accent-bg);color:var(--accent-strong-fg);font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;white-space:nowrap}
+    .top-restore-btn[hidden]{display:none}
+    .conv-popover{position:fixed;z-index:95;width:210px;padding:5px;border-radius:12px;background:var(--drawer-bg);border:1px solid var(--border-strong);box-shadow:var(--pop-shadow);display:flex;flex-direction:column;gap:2px}
+    .conv-popover[hidden]{display:none}
+    .conv-menu-item{appearance:none;width:100%;border:1px solid transparent;background:transparent;color:var(--fg);border-radius:8px;padding:8px 10px;font-size:13px;font-weight:500;text-align:left;display:flex;align-items:center;gap:9px;cursor:pointer;transition:background-color .12s ease}
+    .conv-menu-item:active{background:var(--surface-hover)}
+    .conv-menu-item.accent-item{color:var(--accent-strong-fg)}
+    .conv-menu-item.danger-item{color:var(--red)}
+    .conv-menu-divider{height:1px;background:var(--border-subtle);margin:4px}
+    .conv-dialog-backdrop{position:fixed;inset:0;z-index:96;background:var(--backdrop-bg);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:18px}
+    .conv-dialog-backdrop[hidden]{display:none}
+    .conv-dialog-backdrop.is-sheet-bottom{align-items:flex-end;padding:0}
+    .conv-action-sheet{width:100%;max-width:440px;background:var(--drawer-bg);border:1px solid var(--border-strong);border-top-left-radius:20px;border-top-right-radius:20px;padding:10px 14px calc(16px + env(safe-area-inset-bottom,0px));box-shadow:var(--sheet-shadow);display:flex;flex-direction:column;gap:4px}
+    .conv-sheet-grab{width:36px;height:4px;border-radius:99px;background:var(--border-strong);margin:0 auto 6px}
+    .conv-sheet-head{padding:4px 6px 8px;border-bottom:1px solid var(--border-subtle);margin-bottom:4px}
+    .conv-sheet-title{font-size:14px;font-weight:700;color:var(--fg-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .conv-sheet-sub{font-size:11.5px;color:var(--muted);margin-top:2px}
+    .conv-action-sheet .conv-menu-item{padding:11px 12px;font-size:14.5px;border-radius:10px}
+    .conv-dialog-card{width:100%;max-width:400px;background:var(--drawer-bg);border:1px solid var(--border-strong);border-radius:18px;padding:16px;box-shadow:var(--sheet-shadow);display:flex;flex-direction:column;gap:12px}
+    .conv-dialog-card.is-danger{border-color:var(--risk-border)}
+    .conv-dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+    .conv-dialog-title-row{display:flex;align-items:center;gap:9px;min-width:0}
+    .conv-dialog-icon{width:32px;height:32px;border-radius:10px;background:var(--accent-bg);border:1px solid var(--accent-border);color:var(--accent-strong-fg);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+    .conv-dialog-card.is-danger .conv-dialog-icon{background:var(--risk-bg);border-color:var(--risk-border);color:var(--red)}
+    .conv-dialog-title{margin:0;font-size:15px;font-weight:700;color:var(--fg-strong)}
+    .conv-dialog-close{appearance:none;width:28px;height:28px;border-radius:8px;border:1px solid var(--border-subtle);background:transparent;color:var(--muted);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+    .conv-dialog-target{padding:9px 11px;border-radius:10px;background:var(--surface-subtle);border:1px solid var(--border);display:flex;flex-direction:column;gap:3px}
+    .conv-dialog-target-title{font-size:13px;font-weight:700;color:var(--fg-strong);word-break:break-word}
+    .conv-dialog-target-meta{font-size:11.5px;color:var(--muted)}
+    .conv-dialog-desc{margin:0;font-size:12.5px;line-height:1.55;color:var(--fg-sub)}
+    .conv-dialog-desc strong{color:var(--risk-fg)}
+    .conv-dialog-label{font-size:12px;font-weight:600;color:var(--muted);margin-bottom:-6px}
+    .conv-dialog-input{width:100%;height:38px;padding:0 11px;border-radius:10px;border:1px solid var(--border-strong);background:var(--input-bg);color:var(--fg-strong);font-size:16px;outline:none}
+    .conv-dialog-input:focus{border-color:var(--accent)}
+    .conv-dialog-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:2px;flex-wrap:wrap}
+    .conv-btn-ghost{appearance:none;height:36px;padding:0 13px;border-radius:10px;border:1px solid var(--border);background:var(--surface-subtle);color:var(--fg);font-size:13px;font-weight:600;cursor:pointer}
+    .conv-btn-soft{appearance:none;height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--accent-border);background:var(--accent-bg);color:var(--accent-strong-fg);font-size:13px;font-weight:600;cursor:pointer;margin-right:auto}
+    .conv-btn-primary{appearance:none;height:36px;padding:0 15px;border-radius:10px;border:none;background:var(--btn-primary-bg);color:var(--send-ready-fg);font-size:13px;font-weight:700;cursor:pointer}
+    .conv-btn-primary:disabled,.conv-btn-danger:disabled{opacity:.48;cursor:default}
+    .conv-btn-danger{appearance:none;height:36px;padding:0 15px;border-radius:10px;border:1px solid var(--risk-border);background:var(--risk-bg);color:var(--risk-fg);font-size:13px;font-weight:700;cursor:pointer}
     .c-row{display:flex;align-items:center;gap:6px;min-width:0;width:100%}
     .c-dot{width:7px;height:7px;border-radius:99px;flex-shrink:0;background:var(--border-strong)}
     .c-dot.running{background:var(--green);animation:pulse 1.1s infinite ease-in-out}
@@ -11511,10 +12129,18 @@ function buildMobileAppHtml() {
       .proj-root-pill:hover,.proj-act-btn:hover,.proj-dir-item:hover{background:var(--surface-hover);border-color:var(--border-strong)}
       .proj-primary-btn:hover{filter:brightness(1.08)}
       .conv-more-btn:hover{background:var(--surface-hover);color:var(--fg-secondary)}
-      .conv-item:hover,.proj-item:hover,.usage-src-btn:hover,.conv-search-item:hover{background:var(--surface-hover);border-color:var(--border-strong)}
+      .conv-row-wrap:hover,.proj-item:hover,.usage-src-btn:hover,.conv-search-item:hover{background:var(--surface-hover);border-color:var(--border-strong)}
+      .conv-item:not(.in-row-wrap):hover{background:var(--surface-hover);border-color:var(--border-strong)}
+      .conv-more-trigger:hover{opacity:1;background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+      .conv-menu-item:hover{background:var(--surface-hover)}
+      .conv-menu-item.accent-item:hover{background:var(--accent-bg)}
+      .conv-menu-item.danger-item:hover{background:var(--risk-bg)}
+      .archive-back-btn:hover,.archive-refresh-btn:hover,.conv-btn-ghost:hover{background:var(--surface-hover)}
+      .top-restore-btn:hover,.conv-btn-soft:hover{filter:brightness(1.06)}
+      .conv-btn-danger:hover:not(:disabled){background:var(--risk-border);color:var(--fg-strong)}
       .conv-scope-btn:not(.active):hover{background:var(--surface-hover);color:var(--fg)}
       .conv-search-clear:hover{background:var(--surface-hover);color:var(--fg-strong)}
-      .conv-item.active:hover,.proj-item.active:hover{background:var(--accent-bg)}
+      .conv-row-wrap.active:hover,.conv-item.active:not(.in-row-wrap):hover,.proj-item.active:hover{background:var(--accent-bg)}
       .drawer-back-btn:hover,.sheet-back-btn:hover{background:var(--surface-hover);color:var(--fg-strong)}
       .sheet-opt:hover{background:var(--surface-hover);border-color:var(--border-strong)}
       .sheet-opt.active:hover{background:var(--accent-bg)}
@@ -11566,6 +12192,9 @@ function buildMobileAppHtml() {
         padding:7px 10px;font-size:12.5px;border-radius:8px;
         transition:background-color .14s ease,border-color .14s ease;
       }
+      .conv-row-wrap>.conv-item{padding:7px 4px 7px 9px;font-size:12.5px}
+      .conv-more-trigger{width:24px;height:24px;margin:0 4px 0 0;opacity:.72}
+      .conv-dialog-input{font-size:14px}
       .messages{
         padding:24px max(36px,calc(50% - 410px)) 18px;gap:18px;
       }
@@ -11750,6 +12379,8 @@ function buildMobileAppHtml() {
         <div class="title-row">
           <span id="status-dot" class="dot"></span>
           <span id="conv-title" class="conv-title">正在连接电脑端…</span>
+          <span id="conv-archived-pill" class="conv-archived-pill" hidden>已归档</span>
+          <button id="btn-restore-archived" class="top-restore-btn" type="button" hidden>恢复对话</button>
         </div>
         <div class="sub-row">
           <span id="conv-project-badge" class="conv-project-badge" hidden></span>
@@ -11907,9 +12538,17 @@ function buildMobileAppHtml() {
           <button class="conv-tab active" data-conv-view="projects" type="button" role="tab" aria-selected="true">按项目 <span id="tab-proj-count" class="tab-count"></span></button>
           <button class="conv-tab" data-conv-view="recent" type="button" role="tab" aria-selected="false">活跃 <span id="tab-conv-count" class="tab-count"></span></button>
         </div>
+        <button id="btn-archived-view" class="new-proj-mini-btn" type="button" title="查看已归档对话" aria-label="查看已归档对话">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1.2"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+        </button>
         <button id="btn-new-project" class="new-proj-mini-btn" type="button" title="新建项目（选择电脑目录）" aria-label="新建项目">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 19H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v3.5"/><path d="M18 15v6"/><path d="M15 18h6"/></svg>
         </button>
+      </div>
+      <div id="archive-nav-bar" class="archive-nav-bar" hidden>
+        <button id="btn-archive-back" class="archive-back-btn" type="button">‹ 返回</button>
+        <span id="archive-nav-title" class="archive-nav-title">已归档对话</span>
+        <button id="btn-archive-refresh" class="archive-refresh-btn" type="button" title="刷新已归档对话列表">刷新</button>
       </div>
       <div id="conv-search-wrap" class="conv-search-wrap">
         <div class="conv-search-box">
@@ -11949,6 +12588,8 @@ function buildMobileAppHtml() {
     </div>
   </div>
 
+  <div id="conv-popover" class="conv-popover" hidden role="menu" aria-label="对话操作菜单"></div>
+  <div id="conv-dialog-backdrop" class="conv-dialog-backdrop" hidden></div>
   <div id="toast" class="toast" hidden></div>
   <div id="media-lightbox" class="media-lightbox" hidden>
     <button id="media-lightbox-close" class="media-lightbox-close" type="button" aria-label="关闭预览">✕</button>
@@ -15539,16 +16180,22 @@ function buildMobileAppHtml() {
         if (matchedProj?.name) return String(matchedProj.name).trim();
       }
       const activeCid = String(snap.activeConversationId || snap.sessionId || '').trim();
-      if (activeCid && Array.isArray(snap.conversations)) {
-        const matchedConv = snap.conversations.find((c) => c && c.id === activeCid);
-        if (matchedConv) {
-          const rawConvPid = String(matchedConv.projectId || '').trim();
+      if (activeCid) {
+        const matchedConv = Array.isArray(snap.conversations)
+          ? snap.conversations.find((c) => c && c.id === activeCid)
+          : null;
+        const matchedArch = !matchedConv && Array.isArray(archivedConvsCache)
+          ? archivedConvsCache.find((c) => c && c.id === activeCid)
+          : null;
+        const resolvedConv = matchedConv || matchedArch;
+        if (resolvedConv) {
+          const rawConvPid = String(resolvedConv.projectId || '').trim();
           if (rawConvPid === 'ungrouped' || rawConvPid === 'outside-of-project' || rawConvPid === 'standalone') {
             return '';
           }
-          const convProjName = String(matchedConv.projectName || '').trim();
+          const convProjName = String(resolvedConv.projectName || '').trim();
           if (!isPlaceholderLabel(convProjName)) return convProjName;
-          const convPid = normalizeProjectId(matchedConv.projectId);
+          const convPid = normalizeProjectId(resolvedConv.projectId);
           if (convPid) {
             const pByConv = projects.find((p) => p && p.id === convPid && !isPlaceholderLabel(p.name));
             if (pByConv?.name) return String(pByConv.name).trim();
@@ -15680,6 +16327,10 @@ function buildMobileAppHtml() {
       if (typeof applyRemoteLongFoldPref === 'function') applyRemoteLongFoldPref(snap);
       $('status-dot').className = snap.busy ? 'dot busy' : 'dot';
       $('conv-title').textContent = snap.title || 'Antigravity';
+      const activeIsArchived = Boolean(!snap.isNewConversation && (snap.isArchived || archivedConvsCache.some((x) => x && x.id === String(snap.sessionId || ''))));
+      if ($('conv-archived-pill')) $('conv-archived-pill').hidden = !activeIsArchived;
+      if ($('btn-restore-archived')) $('btn-restore-archived').hidden = !activeIsArchived;
+      if (typeof syncArchiveBadgeUi === 'function') syncArchiveBadgeUi(snap);
       syncTopbarProjectBadge(resolveConversationProjectName(snap));
       const fvCtxChanged = typeof ensureFvContextFresh === 'function' && ensureFvContextFresh();
       if (typeof maybeAutoDockWidePreviewSidebar === 'function' && maybeAutoDockWidePreviewSidebar()) {
@@ -16858,6 +17509,19 @@ function buildMobileAppHtml() {
     let lastSyncedCatalogRev = '';
     let syncingExtraConvs = false;
     let pendingCatalogRev = '';
+    let archivedConvsCache = [];
+    let archivedConvsTotal = 0;
+    let archivedViewLoading = false;
+    let archivedViewLoadingMore = false;
+    let archivedViewError = '';
+    let archivedViewWarning = '';
+    let archivedViewPartial = false;
+    let archivedNextCursor = '';
+    let archivedLoadEpoch = 0;
+    let archivedStartedReqSeq = 0;
+    let archivedViewLoadedOnce = false;
+    let openMenuConvId = '';
+    let convMutationBusy = false;
     const ORDER_SEQ_SESSION_KEY = 'ag_remote_proj_order_seq_v1';
     let projSortMode = false;
     let localOptimisticProjectOrder = null;
@@ -17142,19 +17806,36 @@ function buildMobileAppHtml() {
 
     function saveConvUiPrefs() {
       try {
-        localStorage.setItem(CONV_VIEW_KEY, convViewMode);
+        if (convViewMode === 'projects' || convViewMode === 'recent') {
+          localStorage.setItem(CONV_VIEW_KEY, convViewMode);
+        }
         localStorage.setItem(COLLAPSED_PROJ_KEY, JSON.stringify(collapsedProjMap));
       } catch {}
     }
 
+    function syncArchiveBadgeUi(snap) {
+      const navTitle = $('archive-nav-title');
+      if (!navTitle) return;
+      const snapCnt = Number(snap?.archivedCount);
+      const count = archivedViewLoadedOnce
+        ? Math.max(archivedConvsCache.length, Number(archivedConvsTotal) || 0)
+        : (Number.isFinite(snapCnt) && snapCnt >= 0 ? snapCnt : Math.max(archivedConvsCache.length, Number(archivedConvsTotal) || 0));
+      navTitle.textContent = count > 0 ? ('已归档对话 (' + count + ')') : '已归档对话';
+    }
+
     function syncConvTabsUi() {
       const tabsEl = $('conv-view-tabs');
-      if (!tabsEl) return;
-      tabsEl.querySelectorAll('.conv-tab').forEach((btn) => {
-        const isActive = btn.getAttribute('data-conv-view') === convViewMode;
-        btn.classList.toggle('active', isActive);
-        btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
-      });
+      if (tabsEl) {
+        tabsEl.querySelectorAll('.conv-tab').forEach((btn) => {
+          const isActive = btn.getAttribute('data-conv-view') === convViewMode;
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        });
+      }
+      const archBtn = $('btn-archived-view');
+      if (archBtn) archBtn.classList.toggle('active', convViewMode === 'archived');
+      const archNav = $('archive-nav-bar');
+      if (archNav) archNav.hidden = convViewMode !== 'archived';
     }
 
     function getMergedConversations(snap) {
@@ -17315,32 +17996,56 @@ function buildMobileAppHtml() {
     }
 
     const WAIT_Q_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M9.5 9.2a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2.2-2.5 3.6"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg>';
+    const CONV_PIN_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+    const CONV_PIN_OUTLINE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+    const CONV_DOTS_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+    const CONV_EDIT_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    const CONV_ARCHIVE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
+    const CONV_RESTORE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
+    const CONV_TRASH_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
+    const CONV_WARN_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
 
-    function renderConvItemHtml(c, showProjectName) {
-      const isUnreadCompleted = Boolean((c.completedUnread ?? c.unread) && c.status !== 'running' && c.status !== 'waiting' && c.status !== 'error' && c.status !== 'unknown');
-      const cls = 'conv-item' + (c.active ? ' active' : '') + (c.unread ? ' is-unread' : '');
-      const titleText = (c.pinned ? '📌 ' : '') + String(c.title || c.id || '');
+    function renderConvItemHtml(c, showProjectName, opts) {
+      const isArchivedView = Boolean(opts?.archivedView || c.archived);
+      const isUnreadCompleted = Boolean(!isArchivedView && (c.completedUnread ?? c.unread) && c.status !== 'running' && c.status !== 'waiting' && c.status !== 'error' && c.status !== 'unknown');
+      const isMenuOpen = typeof openMenuConvId !== 'undefined' && Boolean(openMenuConvId && openMenuConvId === c.id);
+      const rowCls = 'conv-row-wrap' + (c.active ? ' active' : '') + (isMenuOpen ? ' menu-open' : '');
+      const cls = 'conv-item in-row-wrap' + (c.active ? ' active' : '') + (c.unread ? ' is-unread' : '');
+      const rawTitle = String(c.title || c.id || '');
       const rel = formatRelTime(c.updatedAt);
+      const pinHtml = (!isArchivedView && c.pinned)
+        ? '<span class="c-pin-ico" title="已置顶">' + CONV_PIN_SVG + '</span>'
+        : '';
       let stateHtml = '';
-      if (c.status === 'waiting') {
-        stateHtml = '<span class="conv-wait-indicator" title="' + esc(c.statusLabel || '待确认 / 待审批') + '" aria-label="待用户确认或审批">' + WAIT_Q_ICON_SVG + '<i class="conv-wait-dot"></i></span>';
-      } else if (c.status === 'running') {
-        stateHtml = '<span class="conv-run-dots" title="' + esc(c.statusLabel || '运行中') + '" aria-label="运行中"><i></i><i></i><i></i><i></i></span>';
-      } else if (c.status === 'error') {
-        stateHtml = '<span class="c-badge error">' + esc(c.statusLabel || '异常') + '</span>';
-      } else if (c.status === 'unknown') {
-        stateHtml = '<span class="c-badge unknown">' + esc(c.statusLabel || '未知') + '</span>';
-      } else if (isUnreadCompleted) {
-        stateHtml = '<span class="conv-unread-dot" title="已完成 · 有新产出" aria-label="未读新产出"></span>';
-      } else if (rel) {
-        stateHtml = '<span class="c-time">' + esc(rel) + '</span>';
+      if (!isArchivedView) {
+        if (c.status === 'waiting') {
+          stateHtml = '<span class="conv-wait-indicator" title="' + esc(c.statusLabel || '待确认 / 待审批') + '" aria-label="待用户确认或审批">' + WAIT_Q_ICON_SVG + '<i class="conv-wait-dot"></i></span>';
+        } else if (c.status === 'running') {
+          stateHtml = '<span class="conv-run-dots" title="' + esc(c.statusLabel || '运行中') + '" aria-label="运行中"><i></i><i></i><i></i><i></i></span>';
+        } else if (c.status === 'error') {
+          stateHtml = '<span class="c-badge error">' + esc(c.statusLabel || '异常') + '</span>';
+        } else if (c.status === 'unknown') {
+          stateHtml = '<span class="c-badge unknown">' + esc(c.statusLabel || '未知') + '</span>';
+        } else if (isUnreadCompleted) {
+          stateHtml = '<span class="conv-unread-dot" title="已完成 · 有新产出" aria-label="未读新产出"></span>';
+        } else if (rel) {
+          stateHtml = '<span class="c-time">' + esc(rel) + '</span>';
+        }
       }
+      const archMetaHtml = isArchivedView
+        ? '<div class="c-arch-meta"><span class="c-proj-pill">' + esc(c.projectName || '未归属项目') + '</span>' + (rel ? '<span>' + esc(rel) + '</span>' : '') + '</div>'
+        : '';
       const btnTitle = (showProjectName && c.projectName)
-        ? (String(c.projectName) + ' · ' + titleText)
-        : titleText;
-      return '<button class="' + cls + '" data-cid="' + esc(c.id) + '" title="' + esc(btnTitle) + '" type="button">' +
-        '<div class="c-row"><span class="c-title">' + esc(titleText) + '</span><span class="c-state-slot">' + stateHtml + '</span></div>' +
-        '</button>';
+        ? (String(c.projectName) + ' · ' + rawTitle)
+        : rawTitle;
+      const cidAttr = esc(c.id);
+      return '<div class="' + rowCls + '" data-row-cid="' + cidAttr + '">' +
+        '<button class="' + cls + '" data-cid="' + cidAttr + '" title="' + esc(btnTitle) + '" type="button">' +
+          '<div class="c-row">' + pinHtml + '<span class="c-title">' + esc(rawTitle) + '</span>' + (stateHtml ? ('<span class="c-state-slot">' + stateHtml + '</span>') : '') + '</div>' +
+          archMetaHtml +
+        '</button>' +
+        '<button class="conv-more-trigger" data-conv-more-menu="' + cidAttr + '" type="button" title="对话操作" aria-label="对话操作 · ' + esc(rawTitle) + '">' + CONV_DOTS_SVG + '</button>' +
+      '</div>';
     }
 
     const FOLDER_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
@@ -17451,11 +18156,63 @@ function buildMobileAppHtml() {
       if (projCountEl) projCountEl.textContent = projMap.size ? ('(' + projMap.size + ')') : '';
       if (convCountEl) convCountEl.textContent = totalAllCount ? ('(' + totalAllCount + ')') : '';
       syncConvTabsUi();
-      syncSortProjectsButtonUi(orderedReal.length);
+      syncArchiveBadgeUi(snap);
+      syncSortProjectsButtonUi(convViewMode === 'projects' ? orderedReal.length : 0);
       convList.classList?.toggle?.('is-proj-sorting', Boolean(projSortMode && convViewMode === 'projects'));
 
       let html = '';
-      if (convViewMode === 'recent') {
+      if (convViewMode === 'archived') {
+        const curSid = String(snap?.sessionId || '');
+        const warnHtml = archivedViewWarning
+          ? '<div class="arch-partial-warn" style="padding:7px 9px;border-radius:9px;border:1px solid var(--warn-card-border);background:var(--warn-card-bg);color:var(--warn-card-fg);font-size:11.5px;line-height:1.45;margin-bottom:6px">' + esc(archivedViewWarning) + '</div>'
+          : '';
+        const loadMoreArchHtml = archivedNextCursor
+          ? '<button class="conv-more-btn" id="btn-load-more-archived" data-arch-more="1" type="button"' + (archivedViewLoadingMore ? ' disabled' : '') + '>' + (archivedViewLoadingMore ? '正在继续加载已归档…' : '继续加载更多已归档') + '</button>'
+          : '';
+        if (archivedViewLoading && !archivedConvsCache.length) {
+          html = typeof renderSkeletonRowsHtml === 'function'
+            ? renderSkeletonRowsHtml(5)
+            : '<div class="empty-tip">正在加载已归档对话…</div>';
+        } else if (archivedViewError && !archivedConvsCache.length) {
+          html = renderPanelStateHtml({
+            icon: CONV_ARCHIVE_SVG,
+            compact: true,
+            title: '加载已归档对话失败',
+            desc: archivedViewError,
+            actionLabel: '重新加载',
+            actionAttr: 'data-empty-action="retry-archived"'
+          });
+        } else if (!archivedConvsCache.length && (archivedViewPartial || archivedViewWarning || archivedNextCursor)) {
+          const incompleteDesc = archivedViewWarning || '部分已归档对话暂不可用，未获取完整列表';
+          html = warnHtml + (
+            archivedNextCursor
+              ? '<div class="empty-tip" style="padding:10px 8px">' + esc(incompleteDesc) + '</div>' + loadMoreArchHtml
+              : renderPanelStateHtml({
+                  icon: CONV_ARCHIVE_SVG,
+                  compact: true,
+                  title: '未能完整获取已归档对话',
+                  desc: incompleteDesc,
+                  actionLabel: '重新加载',
+                  actionAttr: 'data-empty-action="retry-archived"'
+                })
+          );
+        } else if (!archivedConvsCache.length) {
+          html = renderPanelStateHtml({
+            icon: CONV_ARCHIVE_SVG,
+            compact: true,
+            title: '暂无已归档对话',
+            desc: '归档后的历史对话会集中保存在这里，可随时查阅或恢复',
+            actionLabel: '返回项目列表',
+            actionAttr: 'data-empty-action="back-projects"'
+          });
+        } else {
+          html = warnHtml + archivedConvsCache.map((c) => renderConvItemHtml({
+            ...c,
+            archived: true,
+            active: Boolean(curSid && c.id === curSid)
+          }, true, { archivedView: true })).join('') + loadMoreArchHtml;
+        }
+      } else if (convViewMode === 'recent') {
         if (!convs.length && !totalAllCount) {
           html = renderPanelStateHtml({
             icon: EMPTY_CHAT_ICON_SVG,
@@ -18478,7 +19235,7 @@ function buildMobileAppHtml() {
       'serverBootId', 'serverBootAt', 'snapSeq', 'currentTargetId', 'windows',
       'clientId', 'desktopSessionId', 'hosts', 'endpoints', 'enabledChannels',
       'projects', 'projectOrder', 'projectGroups', 'catalogRevision',
-      'totalConversations', 'hasMoreConversations', 'completedUnreadCount',
+      'totalConversations', 'hasMoreConversations', 'archivedCount', 'completedUnreadCount',
       'displayConfig', 'showApiReferenceCost', 'longFold', 'transcriptSearch', 'quickPrompts',
       'pushPrefs', 'modelOptions', 'orchestratorConfig', 'permissionKey',
       'permissionLabel', 'permissionOptions', 'quota', 'usageSummary', 'autoAccept'
@@ -21147,13 +21904,19 @@ function buildMobileAppHtml() {
             applySelectedConversation(String(r?.snapshot?.activeConversationId || r?.snapshot?.sessionId || '__new__'));
             showToast(projectName ? ('已在「' + projectName + '」中新建对话') : '已新建对话');
           }
-        } else if (isCurrentNav) {
-          showToast(r?.error || r?.actionResult?.error || '新建对话失败，请确认电脑端窗口已打开后重试');
+          return { ok: true, id: String(r?.snapshot?.activeConversationId || r?.snapshot?.sessionId || '__new__') };
         }
+        const errMsg = r?.error || r?.actionResult?.error || '新建对话失败，请确认电脑端窗口已打开后重试';
+        if (isCurrentNav) {
+          showToast(errMsg);
+        }
+        return { ok: false, error: errMsg };
       } catch (err) {
+        const errMsg = humanizeRemoteError(err?.message, '新建对话失败，请确认电脑端窗口已打开后重试');
         if (mySelEpoch === selectedProjectEpoch && lastNavActionSeq === myNavSeqSnapshot + 1) {
-          showToast(humanizeRemoteError(err?.message, '新建对话失败，请确认电脑端窗口已打开后重试'));
+          showToast(errMsg);
         }
+        return { ok: false, error: errMsg };
       }
     }
 
@@ -22052,6 +22815,707 @@ function buildMobileAppHtml() {
       setProjectSortMode(!projSortMode);
     });
 
+    let lastReturnViewMode = (convViewMode === 'recent' ? 'recent' : 'projects');
+    let convLongPressState = null;
+    let suppressNextConvClick = false;
+
+    function findConvByIdAny(cid) {
+      const targetId = String(cid || '').trim();
+      if (!targetId) return null;
+      const fromActive = getMergedConversations(latestSnap).find((x) => x && x.id === targetId);
+      if (fromActive) return fromActive;
+      const fromArchived = archivedConvsCache.find((x) => x && x.id === targetId);
+      if (fromArchived) return fromArchived;
+      if (latestSnap && String(latestSnap.sessionId || '') === targetId) {
+        return {
+          id: targetId,
+          title: latestSnap.title || targetId.slice(0, 8),
+          projectId: latestSnap.currentProjectId || 'ungrouped',
+          projectName: latestSnap.currentProjectName || '未归属项目',
+          pinned: false,
+          archived: Boolean(latestSnap.isArchived),
+          updatedAt: Date.now()
+        };
+      }
+      return null;
+    }
+
+    function invalidateArchivedAfterMutation(cid, action = '') {
+      archivedLoadEpoch += 1;
+      archivedViewLoading = false;
+      archivedViewLoadingMore = false;
+      if (cid && action === 'remove') {
+        archivedConvsCache = archivedConvsCache.filter((x) => x && x.id !== cid);
+      }
+    }
+
+    async function loadArchivedConversations(opts = {}) {
+      const explicitCursor = typeof opts.cursor === 'string' ? opts.cursor.trim() : '';
+      const isAppend = Boolean(!opts.reset && (opts.append || explicitCursor));
+      const reqCursor = isAppend ? (explicitCursor || archivedNextCursor) : '';
+      if (isAppend && !reqCursor) return null;
+      if (!opts.force) {
+        if (isAppend && (archivedViewLoading || archivedViewLoadingMore)) return null;
+        if (!isAppend && archivedViewLoading) return null;
+      }
+      const myEpoch = isAppend ? archivedLoadEpoch : (++archivedLoadEpoch);
+      const myReqSeq = ++archivedStartedReqSeq;
+      if (isAppend) {
+        archivedViewLoadingMore = true;
+        archivedViewError = '';
+      } else {
+        archivedViewLoading = true;
+        archivedViewLoadingMore = false;
+        archivedViewError = '';
+        archivedViewWarning = '';
+        archivedViewPartial = false;
+        archivedNextCursor = '';
+      }
+      if (convViewMode === 'archived' && latestSnap) {
+        renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+      }
+      try {
+        const reqUrl = '/api/conversations?archived=1&limit=0' + (reqCursor ? ('&cursor=' + encodeURIComponent(reqCursor)) : '');
+        const data = await fetchPagedConversations(reqUrl);
+        if (myEpoch !== archivedLoadEpoch || myReqSeq !== archivedStartedReqSeq) {
+          return { stale: true, ignored: true };
+        }
+        if (!data || data.ok === false) {
+          throw new Error(data?.error || '读取已归档对话失败');
+        }
+        const incoming = Array.isArray(data.conversations) ? data.conversations.map((c) => ({ ...c, archived: true })) : [];
+        const mergedMap = new Map();
+        if (isAppend) {
+          for (const prev of archivedConvsCache) {
+            if (prev && prev.id) mergedMap.set(prev.id, prev);
+          }
+        }
+        for (const item of incoming) {
+          if (!item || !item.id) continue;
+          const prev = mergedMap.get(item.id);
+          mergedMap.set(item.id, prev ? { ...prev, ...item, archived: true } : item);
+        }
+        archivedConvsCache = Array.from(mergedMap.values()).sort((a, b) => (
+          ((Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)) || String(a.id).localeCompare(String(b.id))
+        ));
+        archivedNextCursor = String(data.nextCursor || '').trim();
+        archivedViewPartial = Boolean(data.partial || data.truncated || archivedNextCursor);
+        archivedViewWarning = archivedViewPartial
+          ? String(data.warning || '部分已归档对话未能完整拉取，可点击继续加载或重试')
+          : '';
+        archivedConvsTotal = Math.max(archivedConvsCache.length, Number(data.total) || 0);
+        archivedViewLoadedOnce = true;
+        archivedViewError = '';
+        syncArchiveBadgeUi(latestSnap);
+        return { ok: true, count: archivedConvsCache.length, nextCursor: archivedNextCursor };
+      } catch (err) {
+        if (myEpoch !== archivedLoadEpoch || myReqSeq !== archivedStartedReqSeq) {
+          return { stale: true, ignored: true };
+        }
+        const errMsg = humanizeRemoteError(err?.message, '读取已归档对话失败，请重试');
+        if (isAppend) {
+          archivedViewPartial = true;
+          archivedViewWarning = errMsg;
+          if (!archivedNextCursor && reqCursor) archivedNextCursor = reqCursor;
+        } else {
+          archivedViewError = errMsg;
+        }
+        if (opts.toastOnError !== false) showToast(errMsg);
+        return { ok: false, error: errMsg };
+      } finally {
+        if (myReqSeq === archivedStartedReqSeq && myEpoch === archivedLoadEpoch) {
+          archivedViewLoading = false;
+          archivedViewLoadingMore = false;
+          if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+        }
+      }
+    }
+
+    function enterArchivedView() {
+      if (convViewMode !== 'archived') {
+        lastReturnViewMode = convViewMode === 'recent' ? 'recent' : 'projects';
+      }
+      convViewMode = 'archived';
+      if (projSortMode) projSortMode = false;
+      closeConvActionMenu();
+      if (typeof resetConvSearchAndRestoreList === 'function' && convSearchQuery.trim()) {
+        resetConvSearchAndRestoreList(false);
+      }
+      syncConvTabsUi();
+      void loadArchivedConversations({ force: true });
+    }
+
+    function exitArchivedView(targetMode) {
+      convViewMode = (targetMode === 'recent' || targetMode === 'projects') ? targetMode : (lastReturnViewMode || 'projects');
+      saveConvUiPrefs();
+      closeConvActionMenu();
+      syncConvTabsUi();
+      if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+    }
+
+    function buildConvMenuItemsHtml(c) {
+      const isArch = Boolean(c?.archived);
+      const cidAttr = esc(c.id);
+      if (isArch) {
+        return '<button class="conv-menu-item accent-item" data-conv-act="unarchive" data-cid="' + cidAttr + '" type="button">' + CONV_RESTORE_SVG + '<span>恢复到原项目</span></button>' +
+          '<button class="conv-menu-item" data-conv-act="rename" data-cid="' + cidAttr + '" type="button">' + CONV_EDIT_SVG + '<span>重命名</span></button>' +
+          '<div class="conv-menu-divider"></div>' +
+          '<button class="conv-menu-item danger-item" data-conv-act="delete" data-cid="' + cidAttr + '" type="button">' + CONV_TRASH_SVG + '<span>彻底删除…</span></button>';
+      }
+      return '<button class="conv-menu-item" data-conv-act="rename" data-cid="' + cidAttr + '" type="button">' + CONV_EDIT_SVG + '<span>重命名</span></button>' +
+        '<button class="conv-menu-item" data-conv-act="toggle-pin" data-cid="' + cidAttr + '" type="button">' + CONV_PIN_OUTLINE_SVG + '<span>' + (c.pinned ? '取消置顶' : '置顶对话') + '</span></button>' +
+        '<button class="conv-menu-item" data-conv-act="archive" data-cid="' + cidAttr + '" type="button">' + CONV_ARCHIVE_SVG + '<span>归档对话…</span></button>' +
+        '<div class="conv-menu-divider"></div>' +
+        '<button class="conv-menu-item danger-item" data-conv-act="delete" data-cid="' + cidAttr + '" type="button">' + CONV_TRASH_SVG + '<span>彻底删除…</span></button>';
+    }
+
+    function closeConvDialog() {
+      const bd = $('conv-dialog-backdrop');
+      if (!bd) return;
+      if (bd.contains(document.activeElement)) {
+        try { document.activeElement.blur(); } catch {}
+      }
+      bd.hidden = true;
+      bd.innerHTML = '';
+      bd.classList.remove('is-sheet-bottom');
+      delete bd.dataset.kind;
+    }
+
+    function closeConvActionMenu() {
+      const hadMenu = Boolean(openMenuConvId);
+      openMenuConvId = '';
+      const pop = $('conv-popover');
+      if (pop) {
+        pop.hidden = true;
+        pop.innerHTML = '';
+      }
+      const bd = $('conv-dialog-backdrop');
+      if (bd && bd.dataset.kind === 'sheet') {
+        closeConvDialog();
+      }
+      if (hadMenu) {
+        $('conv-list')?.querySelectorAll?.('.conv-row-wrap.menu-open')?.forEach?.((el) => el.classList.remove('menu-open'));
+      }
+    }
+
+    function openConvActionMenu(conv, anchorEl, clientPt) {
+      if (!conv || !conv.id) return;
+      openMenuConvId = conv.id;
+      $('conv-list')?.querySelectorAll?.('.conv-row-wrap')?.forEach?.((el) => {
+        el.classList.toggle('menu-open', el.getAttribute('data-row-cid') === conv.id);
+      });
+
+      const usePopover = isDesktopLayout() && isDesktopPointerFineEnv();
+      if (!usePopover) {
+        const pop = $('conv-popover');
+        if (pop) { pop.hidden = true; pop.innerHTML = ''; }
+        const bd = $('conv-dialog-backdrop');
+        if (!bd) return;
+        bd.dataset.kind = 'sheet';
+        bd.classList.add('is-sheet-bottom');
+        bd.innerHTML =
+          '<div class="conv-action-sheet" role="dialog" aria-modal="true" aria-label="对话操作菜单">' +
+            '<div class="conv-sheet-grab"></div>' +
+            '<div class="conv-sheet-head">' +
+              '<div class="conv-sheet-title">' + esc(conv.title || conv.id) + '</div>' +
+              '<div class="conv-sheet-sub">' + esc(conv.projectName || '未归属项目') + (conv.archived ? ' · 已归档' : '') + '</div>' +
+            '</div>' +
+            buildConvMenuItemsHtml(conv) +
+            '<div class="conv-menu-divider"></div>' +
+            '<button class="conv-menu-item" data-conv-dialog-close="1" type="button" style="justify-content:center;color:var(--muted);font-weight:600">取消</button>' +
+          '</div>';
+        bd.hidden = false;
+        return;
+      }
+
+      const pop = $('conv-popover');
+      if (!pop) return;
+      pop.innerHTML = buildConvMenuItemsHtml(conv);
+      pop.hidden = false;
+      const popW = pop.offsetWidth || 210;
+      const popH = pop.offsetHeight || 190;
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      let left = 240;
+      let top = 160;
+      if (clientPt && Number.isFinite(clientPt.x) && Number.isFinite(clientPt.y)) {
+        left = clientPt.x + 4;
+        top = clientPt.y + 4;
+      } else if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+        const rect = anchorEl.getBoundingClientRect();
+        left = rect.right + 6;
+        top = rect.top - 4;
+        if (left + popW > vw - 10) {
+          left = Math.max(10, rect.left - popW - 6);
+        }
+      }
+      left = Math.min(Math.max(10, left), Math.max(10, vw - popW - 10));
+      top = Math.min(Math.max(10, top), Math.max(10, vh - popH - 10));
+      pop.style.left = left + 'px';
+      pop.style.top = top + 'px';
+    }
+
+    async function postConversationApi(endpoint, payload, timeoutMs = 8000) {
+      const res = await fetchWithTimeout((apiBase || '') + endpoint, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          ...(payload && typeof payload === 'object' ? payload : {}),
+          targetId: currentTargetId || undefined,
+          clientId
+        })
+      }, timeoutMs);
+      if (res.status === 401) { location.reload(); return null; }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error(data?.error || ('操作失败 (HTTP ' + res.status + ')'));
+      }
+      return data;
+    }
+
+    function applyLocalConvPatch(cid, patch) {
+      if (extraConvMap.has(cid)) {
+        const prev = extraConvMap.get(cid);
+        if (prev) extraConvMap.set(cid, { ...prev, ...patch });
+      }
+      if (latestSnap && Array.isArray(latestSnap.conversations)) {
+        for (const item of latestSnap.conversations) {
+          if (item && item.id === cid) Object.assign(item, patch);
+        }
+      }
+      let touchedArchived = false;
+      for (const item of archivedConvsCache) {
+        if (item && item.id === cid) {
+          Object.assign(item, patch);
+          touchedArchived = true;
+        }
+      }
+      if (touchedArchived) invalidateArchivedAfterMutation(cid, 'patch');
+      const cachedRec = clientConvSnapCache.get(cid);
+      if (cachedRec?.snap && typeof patch.title === 'string') {
+        cachedRec.snap.title = patch.title;
+      }
+      if (latestSnap && String(latestSnap.sessionId || '') === cid && typeof patch.title === 'string') {
+        latestSnap.title = patch.title;
+        if ($('conv-title')) $('conv-title').textContent = patch.title;
+      }
+    }
+
+    function buildClearedDraftSnap(snap, removedId, forceDraft = false) {
+      const base = (snap && typeof snap === 'object') ? snap : {};
+      const filteredConvs = Array.isArray(base.conversations)
+        ? base.conversations.filter((x) => x && x.id !== removedId)
+        : [];
+      const pointsToRemoved = Boolean(
+        forceDraft ||
+        !snap ||
+        String(base.sessionId || '') === removedId ||
+        String(base.activeConversationId || '') === removedId
+      );
+      if (!pointsToRemoved) {
+        return { ...base, conversations: filteredConvs };
+      }
+      return {
+        ...base,
+        ok: true,
+        sessionId: '__new__',
+        activeConversationId: '__new__',
+        isNewConversation: true,
+        isArchived: false,
+        isolated: true,
+        title: '新对话',
+        busy: false,
+        messages: [],
+        totalMessages: 0,
+        historySource: 'dom',
+        contextBadge: '--%',
+        contextPanel: null,
+        pendingPrompts: [],
+        pendingApprovals: [],
+        conversations: filteredConvs
+      };
+    }
+
+    async function switchAwayFromRemovedConv(removedId, fallbackSnap) {
+      clientConvSnapCache.delete(removedId);
+      extraConvMap.delete(removedId);
+      if (activeMsgSessionId === removedId) {
+        activeMsgSessionId = '';
+      }
+      if (latestSnap && Array.isArray(latestSnap.conversations)) {
+        latestSnap.conversations = latestSnap.conversations.filter((x) => x && x.id !== removedId);
+      }
+      const safeFallbackSnap = (fallbackSnap && fallbackSnap.ok !== false)
+        ? buildClearedDraftSnap(fallbackSnap, removedId, false)
+        : null;
+      const curSelected = String(selectedConversationId || latestSnap?.sessionId || '');
+      if (curSelected !== removedId) {
+        if (safeFallbackSnap && String(safeFallbackSnap.sessionId || '') !== '__new__') {
+          renderSnapshot(safeFallbackSnap, { advanceFloorOnApply: true });
+        } else if (latestSnap) {
+          if (safeFallbackSnap && Array.isArray(safeFallbackSnap.conversations)) {
+            latestSnap.conversations = safeFallbackSnap.conversations;
+          }
+          renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+        }
+        return { ok: true, stayed: true };
+      }
+      const remaining = getMergedConversations(safeFallbackSnap || latestSnap).filter((x) => x && x.id && x.id !== removedId && !x.archived);
+      if (remaining.length > 0) {
+        const swRes = await switchConversationById(remaining[0].id);
+        if (swRes && swRes.ok === false) {
+          clientConvSnapCache.delete(removedId);
+          extraConvMap.delete(removedId);
+          if (activeMsgSessionId === removedId) activeMsgSessionId = '';
+          const eff = getEffectiveSelectedProject(safeFallbackSnap || latestSnap);
+          const draftRes = await startNewConversationInProject(eff.id, eff.name);
+          if (!draftRes || draftRes.ok === false) {
+            applySelectedConversation('__new__');
+            const draftSnap = buildClearedDraftSnap(safeFallbackSnap || latestSnap, removedId, true);
+            if (draftSnap && draftSnap.ok !== false) {
+              renderSnapshot(draftSnap, { advanceFloorOnApply: true });
+            } else if (latestSnap) {
+              renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+            }
+          }
+          showToast(humanizeRemoteError(swRes.error, '已移除当前对话，自动切换下一条失败，已进入新对话'));
+          return { ok: false, switchedTo: remaining[0].id, fallbackToDraft: true, error: swRes.error || 'switch failed' };
+        }
+        return { ok: true, switchedTo: remaining[0].id };
+      }
+      const eff = getEffectiveSelectedProject(safeFallbackSnap || latestSnap);
+      const draftRes = await startNewConversationInProject(eff.id, eff.name);
+      if (!draftRes || draftRes.ok === false) {
+        applySelectedConversation('__new__');
+        const draftSnap = buildClearedDraftSnap(safeFallbackSnap || latestSnap, removedId, true);
+        if (draftSnap && draftSnap.ok !== false) {
+          renderSnapshot(draftSnap, { advanceFloorOnApply: true });
+        } else if (latestSnap) {
+          renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+        }
+        return { ok: false, switchedTo: '__new__', error: draftRes?.error || 'new-conversation failed' };
+      }
+      return { ok: true, switchedTo: '__new__' };
+    }
+
+    function openRenameConvDialog(conv) {
+      if (!conv || !conv.id) return;
+      closeConvActionMenu();
+      const bd = $('conv-dialog-backdrop');
+      if (!bd) return;
+      bd.dataset.kind = 'dialog';
+      bd.classList.remove('is-sheet-bottom');
+      bd.innerHTML =
+        '<div class="conv-dialog-card" role="dialog" aria-modal="true" aria-label="重命名对话">' +
+          '<div class="conv-dialog-head">' +
+            '<div class="conv-dialog-title-row">' +
+              '<span class="conv-dialog-icon">' + CONV_EDIT_SVG + '</span>' +
+              '<h2 class="conv-dialog-title">重命名对话</h2>' +
+            '</div>' +
+            '<button class="conv-dialog-close" data-conv-dialog-close="1" type="button" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div class="conv-dialog-label">新对话名称（' + esc(conv.projectName || '未归属项目') + '）</div>' +
+          '<input id="conv-rename-input" class="conv-dialog-input" type="text" maxlength="120" value="' + esc(conv.title || '') + '" placeholder="输入对话名称…" autocomplete="off" />' +
+          '<div class="conv-dialog-actions">' +
+            '<button class="conv-btn-ghost" data-conv-dialog-close="1" type="button">取消</button>' +
+            '<button id="conv-rename-submit" class="conv-btn-primary" type="button">保存名称</button>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      const inp = $('conv-rename-input');
+      const saveBtn = $('conv-rename-submit');
+      const syncValid = () => {
+        if (saveBtn) saveBtn.disabled = convMutationBusy || !String(inp?.value || '').trim();
+      };
+      inp?.addEventListener('input', syncValid);
+      const submitRename = async () => {
+        if (convMutationBusy) return;
+        const nextTitle = String(inp?.value || '').replace(/[\\r\\n\\0]+/g, ' ').trim();
+        if (!nextTitle) return;
+        if (nextTitle === String(conv.title || '').trim()) {
+          closeConvDialog();
+          return;
+        }
+        convMutationBusy = true;
+        if (saveBtn) {
+          saveBtn.disabled = true;
+          saveBtn.textContent = '保存中…';
+        }
+        try {
+          const data = await postConversationApi('/api/conversations/update', {
+            conversationId: conv.id,
+            title: nextTitle,
+            seedItem: conv
+          });
+          if (!data) return;
+          applyLocalConvPatch(conv.id, { title: nextTitle });
+          if (data.snapshot && data.snapshot.ok !== false) {
+            renderSnapshot(data.snapshot, { advanceFloorOnApply: true });
+          } else if (latestSnap) {
+            renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+          }
+          closeConvDialog();
+          showToast('已重命名为「' + nextTitle + '」');
+        } catch (err) {
+          showToast(humanizeRemoteError(err?.message, '重命名对话失败，请重试'));
+          if (saveBtn) {
+            saveBtn.textContent = '保存名称';
+            syncValid();
+          }
+        } finally {
+          convMutationBusy = false;
+        }
+      };
+      bindSafeImeEnter(inp, () => { void submitRename(); });
+      saveBtn?.addEventListener('click', () => { void submitRename(); });
+      setTimeout(() => { inp?.focus?.(); inp?.select?.(); syncValid(); }, 20);
+    }
+
+    async function togglePinConversation(conv) {
+      if (!conv || !conv.id || convMutationBusy) return;
+      closeConvActionMenu();
+      const prevPinned = Boolean(conv.pinned);
+      const nextPinned = !prevPinned;
+      convMutationBusy = true;
+      applyLocalConvPatch(conv.id, { pinned: nextPinned });
+      if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+      try {
+        const data = await postConversationApi('/api/conversations/update', {
+          conversationId: conv.id,
+          pinned: nextPinned,
+          seedItem: conv
+        });
+        if (!data) return;
+        if (data.snapshot && data.snapshot.ok !== false) {
+          renderSnapshot(data.snapshot, { advanceFloorOnApply: true });
+        }
+        showToast(nextPinned ? ('已置顶「' + (conv.title || '') + '」') : '已取消置顶');
+      } catch (err) {
+        applyLocalConvPatch(conv.id, { pinned: prevPinned });
+        if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+        showToast(humanizeRemoteError(err?.message, '更新置顶状态失败，请重试'));
+      } finally {
+        convMutationBusy = false;
+      }
+    }
+
+    function openArchiveConvConfirmDialog(conv) {
+      if (!conv || !conv.id) return;
+      closeConvActionMenu();
+      const bd = $('conv-dialog-backdrop');
+      if (!bd) return;
+      bd.dataset.kind = 'dialog';
+      bd.classList.remove('is-sheet-bottom');
+      bd.innerHTML =
+        '<div class="conv-dialog-card" role="dialog" aria-modal="true" aria-label="确认归档对话">' +
+          '<div class="conv-dialog-head">' +
+            '<div class="conv-dialog-title-row">' +
+              '<span class="conv-dialog-icon">' + CONV_ARCHIVE_SVG + '</span>' +
+              '<h2 class="conv-dialog-title">确认归档此对话？</h2>' +
+            '</div>' +
+            '<button class="conv-dialog-close" data-conv-dialog-close="1" type="button" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div class="conv-dialog-target">' +
+            '<div class="conv-dialog-target-title">' + esc(conv.title || conv.id) + '</div>' +
+            '<div class="conv-dialog-target-meta">所属项目：' + esc(conv.projectName || '未归属项目') + '</div>' +
+          '</div>' +
+          '<p class="conv-dialog-desc">归档后将从活跃列表隐藏，聊天记录与文件变更完整保留。你随时可在侧边栏归档箱中查看或恢复到原项目。</p>' +
+          '<div class="conv-dialog-actions">' +
+            '<button class="conv-btn-ghost" data-conv-dialog-close="1" type="button">取消</button>' +
+            '<button id="conv-archive-confirm" class="conv-btn-primary" type="button">确认归档</button>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      const btn = $('conv-archive-confirm');
+      btn?.addEventListener('click', async () => {
+        if (convMutationBusy) return;
+        convMutationBusy = true;
+        btn.disabled = true;
+        btn.textContent = '归档中…';
+        try {
+          const data = await postConversationApi('/api/conversations/update', {
+            conversationId: conv.id,
+            archived: true,
+            seedItem: conv
+          });
+          if (!data) return;
+          invalidateArchivedAfterMutation(conv.id, 'archive');
+          archivedConvsCache = [{ ...conv, archived: true, pinned: false, updatedAt: Date.now() }, ...archivedConvsCache.filter((x) => x && x.id !== conv.id)];
+          archivedConvsTotal = Math.max(archivedConvsTotal + 1, archivedConvsCache.length);
+          archivedViewLoadedOnce = true;
+          closeConvDialog();
+          await switchAwayFromRemovedConv(conv.id, data.snapshot);
+          syncArchiveBadgeUi(data.snapshot || latestSnap);
+          showToast('已归档「' + (conv.title || '') + '」，可在归档箱恢复');
+        } catch (err) {
+          showToast(humanizeRemoteError(err?.message, '归档对话失败，请重试'));
+          btn.disabled = false;
+          btn.textContent = '确认归档';
+        } finally {
+          convMutationBusy = false;
+        }
+      });
+    }
+
+    async function unarchiveConversation(conv) {
+      if (!conv || !conv.id || convMutationBusy) return null;
+      closeConvActionMenu();
+      convMutationBusy = true;
+      try {
+        const data = await postConversationApi('/api/conversations/update', {
+          conversationId: conv.id,
+          archived: false,
+          seedItem: conv
+        });
+        if (!data) return null;
+        invalidateArchivedAfterMutation(conv.id, 'remove');
+        archivedConvsTotal = Math.max(0, archivedConvsTotal - 1);
+        const restoredItem = { ...conv, archived: false, status: 'idle', statusLabel: '空闲' };
+        extraConvMap.set(conv.id, restoredItem);
+        if (data.snapshot && data.snapshot.ok !== false) {
+          renderSnapshot(data.snapshot, { advanceFloorOnApply: true });
+        }
+        syncArchiveBadgeUi(data.snapshot || latestSnap);
+        if (convViewMode === 'archived') {
+          exitArchivedView('projects');
+        } else if (latestSnap) {
+          renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+        }
+        showToast('已恢复「' + (conv.title || '') + '」到 ' + (conv.projectName || '原项目'));
+        return { ok: true, id: conv.id };
+      } catch (err) {
+        const msg = humanizeRemoteError(err?.message, '恢复对话失败，请重试');
+        showToast(msg);
+        return { ok: false, error: msg };
+      } finally {
+        convMutationBusy = false;
+      }
+    }
+
+    async function deleteConversationConfirmed(conv) {
+      if (!conv || !conv.id || convMutationBusy) return null;
+      convMutationBusy = true;
+      try {
+        const data = await postConversationApi('/api/conversations/delete', {
+          conversationId: conv.id,
+          confirm: true
+        }, 10000);
+        if (!data) return null;
+        invalidateArchivedAfterMutation(conv.id, 'remove');
+        if (conv.archived) archivedConvsTotal = Math.max(0, archivedConvsTotal - 1);
+        closeConvDialog();
+        await switchAwayFromRemovedConv(conv.id, data.snapshot);
+        syncArchiveBadgeUi(data.snapshot || latestSnap);
+        showToast('已永久删除「' + (conv.title || '') + '」');
+        return { ok: true, id: conv.id };
+      } finally {
+        convMutationBusy = false;
+      }
+    }
+
+    function openDeleteConvConfirmDialog(conv) {
+      if (!conv || !conv.id) return;
+      closeConvActionMenu();
+      const bd = $('conv-dialog-backdrop');
+      if (!bd) return;
+      bd.dataset.kind = 'dialog';
+      bd.classList.remove('is-sheet-bottom');
+      bd.innerHTML =
+        '<div class="conv-dialog-card is-danger" role="dialog" aria-modal="true" aria-label="永久删除对话确认">' +
+          '<div class="conv-dialog-head">' +
+            '<div class="conv-dialog-title-row">' +
+              '<span class="conv-dialog-icon">' + CONV_WARN_SVG + '</span>' +
+              '<h2 class="conv-dialog-title">永久删除对话？</h2>' +
+            '</div>' +
+            '<button class="conv-dialog-close" data-conv-dialog-close="1" type="button" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div class="conv-dialog-target">' +
+            '<div class="conv-dialog-target-title">' + esc(conv.title || conv.id) + '</div>' +
+            '<div class="conv-dialog-target-meta">所属项目：' + esc(conv.projectName || '未归属项目') + (conv.archived ? ' · 当前处于已归档状态' : '') + '</div>' +
+          '</div>' +
+          '<p class="conv-dialog-desc"><strong>此操作不可恢复</strong>，将彻底清除该对话的全部消息轨迹与记录。如果只是想暂时清理列表，建议改用「归档」。</p>' +
+          '<div class="conv-dialog-actions">' +
+            (!conv.archived ? '<button id="conv-delete-to-archive" class="conv-btn-soft" type="button">改为归档</button>' : '') +
+            '<button id="conv-delete-cancel" class="conv-btn-ghost" data-conv-dialog-close="1" type="button">取消</button>' +
+            '<button id="conv-delete-confirm" class="conv-btn-danger" type="button">永久删除</button>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      $('conv-delete-to-archive')?.addEventListener('click', () => {
+        openArchiveConvConfirmDialog(conv);
+      });
+      const delBtn = $('conv-delete-confirm');
+      delBtn?.addEventListener('click', async () => {
+        if (convMutationBusy) return;
+        delBtn.disabled = true;
+        delBtn.textContent = '删除中…';
+        try {
+          await deleteConversationConfirmed(conv);
+        } catch (err) {
+          showToast(humanizeRemoteError(err?.message, '永久删除对话失败，请重试'));
+          delBtn.disabled = false;
+          delBtn.textContent = '永久删除';
+        }
+      });
+      setTimeout(() => { $('conv-delete-cancel')?.focus?.(); }, 20);
+    }
+
+    function handleConvMenuAction(act, cid) {
+      const conv = findConvByIdAny(cid);
+      if (!conv) {
+        closeConvActionMenu();
+        return;
+      }
+      if (act === 'rename') openRenameConvDialog(conv);
+      else if (act === 'toggle-pin') void togglePinConversation(conv);
+      else if (act === 'archive') openArchiveConvConfirmDialog(conv);
+      else if (act === 'unarchive') void unarchiveConversation(conv);
+      else if (act === 'delete') openDeleteConvConfirmDialog(conv);
+    }
+
+    $('btn-archived-view')?.addEventListener('click', () => {
+      if (convViewMode === 'archived') exitArchivedView();
+      else enterArchivedView();
+    });
+    $('btn-archive-back')?.addEventListener('click', () => { exitArchivedView(); });
+    $('btn-archive-refresh')?.addEventListener('click', () => { void loadArchivedConversations({ force: true }); });
+    $('btn-restore-archived')?.addEventListener('click', () => {
+      const sid = String(latestSnap?.sessionId || selectedConversationId || '').trim();
+      const conv = findConvByIdAny(sid);
+      if (conv) void unarchiveConversation({ ...conv, archived: true });
+    });
+    $('conv-popover')?.addEventListener('click', (e) => {
+      const actBtn = e.target?.closest?.('[data-conv-act]');
+      if (!actBtn) return;
+      e.stopPropagation();
+      handleConvMenuAction(actBtn.getAttribute('data-conv-act'), actBtn.getAttribute('data-cid'));
+    });
+    $('conv-dialog-backdrop')?.addEventListener('click', (e) => {
+      const bd = $('conv-dialog-backdrop');
+      if (e.target === bd || e.target?.closest?.('[data-conv-dialog-close]')) {
+        closeConvActionMenu();
+        closeConvDialog();
+        return;
+      }
+      const actBtn = e.target?.closest?.('[data-conv-act]');
+      if (actBtn) {
+        e.stopPropagation();
+        handleConvMenuAction(actBtn.getAttribute('data-conv-act'), actBtn.getAttribute('data-cid'));
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (openMenuConvId && !e.target?.closest?.('#conv-popover') && !e.target?.closest?.('.conv-more-trigger')) {
+        const bd = $('conv-dialog-backdrop');
+        if (!bd || bd.hidden) closeConvActionMenu();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (openMenuConvId) closeConvActionMenu();
+      const bd = $('conv-dialog-backdrop');
+      if (bd && !bd.hidden) closeConvDialog();
+    });
+
     const convViewTabsEl = $('conv-view-tabs');
     if (convViewTabsEl) {
       convViewTabsEl.addEventListener('click', (e) => {
@@ -22061,7 +23525,9 @@ function buildMobileAppHtml() {
         if (nextMode !== 'projects' && nextMode !== 'recent') return;
         if (convViewMode === nextMode) return;
         convViewMode = nextMode;
+        lastReturnViewMode = nextMode;
         if (convViewMode !== 'projects' && projSortMode) projSortMode = false;
+        closeConvActionMenu();
         saveConvUiPrefs();
         if (typeof resetConvSearchAndRestoreList === 'function' && convSearchQuery.trim()) {
           resetConvSearchAndRestoreList(false);
@@ -22164,20 +23630,45 @@ function buildMobileAppHtml() {
     });
 
     $('conv-list').addEventListener('pointerdown', (e) => {
-      if (!projSortMode) return;
-      const handleEl = e.target?.closest?.('[data-proj-drag-handle]');
-      if (!handleEl) return;
-      const pid = handleEl.getAttribute('data-proj-drag-handle') || '';
-      if (!pid || isNonProjectBucket(pid)) return;
-      e.preventDefault?.();
-      e.stopPropagation?.();
-      try { handleEl.setPointerCapture?.(e.pointerId); } catch {}
-      const grp = handleEl.closest?.('.proj-group[data-orderable-proj="1"]');
-      grp?.classList?.add?.('is-dragging');
-      touchDragState = { pointerId: e.pointerId, srcPid: pid, targetPid: '', placement: 'before' };
+      if (projSortMode) {
+        const handleEl = e.target?.closest?.('[data-proj-drag-handle]');
+        if (!handleEl) return;
+        const pid = handleEl.getAttribute('data-proj-drag-handle') || '';
+        if (!pid || isNonProjectBucket(pid)) return;
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        try { handleEl.setPointerCapture?.(e.pointerId); } catch {}
+        const grp = handleEl.closest?.('.proj-group[data-orderable-proj="1"]');
+        grp?.classList?.add?.('is-dragging');
+        touchDragState = { pointerId: e.pointerId, srcPid: pid, targetPid: '', placement: 'before' };
+        return;
+      }
+      if (e.target?.closest?.('.conv-more-trigger')) return;
+      if (isDesktopPointerFineEnv() && e.pointerType === 'mouse') return;
+      const convBtn = e.target?.closest?.('.conv-item');
+      const cid = convBtn?.getAttribute?.('data-cid') || '';
+      if (!convBtn || !cid) return;
+      if (convLongPressState?.timer) clearTimeout(convLongPressState.timer);
+      const startX = Number(e.clientX) || 0;
+      const startY = Number(e.clientY) || 0;
+      const timer = setTimeout(() => {
+        convLongPressState = null;
+        suppressNextConvClick = true;
+        const conv = findConvByIdAny(cid);
+        if (conv) openConvActionMenu(conv, convBtn);
+      }, 420);
+      convLongPressState = { pointerId: e.pointerId, startX, startY, timer };
     });
 
     $('conv-list').addEventListener('pointermove', (e) => {
+      if (convLongPressState && e.pointerId === convLongPressState.pointerId) {
+        const dx = Math.abs((Number(e.clientX) || 0) - convLongPressState.startX);
+        const dy = Math.abs((Number(e.clientY) || 0) - convLongPressState.startY);
+        if (dx > 8 || dy > 8) {
+          clearTimeout(convLongPressState.timer);
+          convLongPressState = null;
+        }
+      }
       if (!touchDragState || e.pointerId !== touchDragState.pointerId) return;
       e.preventDefault?.();
       const hit = resolveDropTargetFromClientY(e.clientY, touchDragState.srcPid);
@@ -22194,7 +23685,14 @@ function buildMobileAppHtml() {
       }
     });
 
+    const cancelConvLongPress = () => {
+      if (convLongPressState?.timer) {
+        clearTimeout(convLongPressState.timer);
+        convLongPressState = null;
+      }
+    };
     const finishTouchProjectDrag = (e) => {
+      cancelConvLongPress();
       if (!touchDragState || (e?.pointerId !== undefined && e.pointerId !== touchDragState.pointerId)) return;
       const { srcPid, targetPid, placement } = touchDragState;
       touchDragState = null;
@@ -22209,12 +23707,25 @@ function buildMobileAppHtml() {
     };
     $('conv-list').addEventListener('pointerup', finishTouchProjectDrag);
     $('conv-list').addEventListener('pointercancel', () => {
+      cancelConvLongPress();
       touchDragState = null;
       clearProjectDragVisuals();
       if (pendingConvListRerender) {
         pendingConvListRerender = false;
         if (latestSnap) renderConversationList(latestSnap);
       }
+    });
+    $('conv-list').addEventListener('scroll', cancelConvLongPress, { passive: true });
+    $('conv-list').addEventListener('contextmenu', (e) => {
+      if (projSortMode) return;
+      const convBtn = e.target?.closest?.('.conv-item');
+      const cid = convBtn?.getAttribute?.('data-cid') || '';
+      if (!convBtn || !cid) return;
+      const conv = findConvByIdAny(cid);
+      if (!conv) return;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      openConvActionMenu(conv, convBtn, { x: e.clientX, y: e.clientY });
     });
 
     try {
@@ -22246,6 +23757,20 @@ function buildMobileAppHtml() {
         return;
       }
 
+      const convMenuTrigger = e.target?.closest?.('.conv-more-trigger');
+      if (convMenuTrigger) {
+        e.stopPropagation();
+        e.preventDefault();
+        const cid = convMenuTrigger.getAttribute('data-conv-more-menu') || '';
+        if (cid && openMenuConvId === cid) {
+          closeConvActionMenu();
+        } else if (cid) {
+          const conv = findConvByIdAny(cid);
+          if (conv) openConvActionMenu(conv, convMenuTrigger);
+        }
+        return;
+      }
+
       const emptyActBtn = e.target?.closest?.('[data-empty-action]');
       if (emptyActBtn) {
         const act = emptyActBtn.getAttribute('data-empty-action');
@@ -22254,6 +23779,10 @@ function buildMobileAppHtml() {
         } else if (act === 'new-chat') {
           const eff = getEffectiveSelectedProject(latestSnap);
           await startNewConversationInProject(eff.id, eff.name);
+        } else if (act === 'retry-archived') {
+          void loadArchivedConversations({ force: true });
+        } else if (act === 'back-projects') {
+          exitArchivedView('projects');
         }
         return;
       }
@@ -22302,6 +23831,10 @@ function buildMobileAppHtml() {
 
       const moreBtn = e.target?.closest?.('.conv-more-btn');
       if (moreBtn) {
+        if (moreBtn.getAttribute('data-arch-more') === '1') {
+          await loadArchivedConversations({ append: true, cursor: archivedNextCursor });
+          return;
+        }
         const projMorePid = moreBtn.getAttribute('data-proj-more') || '';
         if (projMorePid) {
           await loadMoreConversations({ projectId: projMorePid });
@@ -22321,9 +23854,13 @@ function buildMobileAppHtml() {
       function applyOptimisticSidebarConvClick(clickedBtn) {
         const convListEl = $('conv-list');
         if (!convListEl || !clickedBtn) return;
+        convListEl.querySelectorAll('.conv-row-wrap').forEach((el) => {
+          el.classList.remove('active');
+        });
         convListEl.querySelectorAll('.conv-item').forEach((el) => {
           if (el !== clickedBtn) el.classList.remove('active');
         });
+        clickedBtn.closest?.('.conv-row-wrap')?.classList?.add?.('active');
         clickedBtn.classList.add('active');
         clickedBtn.classList.remove('is-unread');
         clickedBtn.querySelector?.('.conv-unread-dot')?.remove?.();
@@ -22350,10 +23887,14 @@ function buildMobileAppHtml() {
         return;
       }
 
+      if (suppressNextConvClick) {
+        suppressNextConvClick = false;
+        return;
+      }
       const btn = e.target?.closest?.('.conv-item');
       const cid = btn?.getAttribute('data-cid') || btn?.dataset?.cid || '';
       if (!btn || !cid) return;
-      const matchedConv = getMergedConversations(latestSnap).find((x) => x && x.id === cid);
+      const matchedConv = findConvByIdAny(cid);
       const mySwitchSelEpoch = matchedConv
         ? setUserSelectedProject(matchedConv.projectId, matchedConv.projectName)
         : selectedProjectEpoch;
@@ -22434,7 +23975,7 @@ function buildMobileAppHtml() {
     });
     async function switchConversationById(cid) {
       const targetId = String(cid || '').trim();
-      if (!targetId) return;
+      if (!targetId) return { ok: false, error: '缺少会话 ID' };
       const matchedConv = getMergedConversations(latestSnap).find((x) => x && x.id === targetId);
       if (matchedConv) {
         matchedConv.unread = false;
@@ -22445,8 +23986,14 @@ function buildMobileAppHtml() {
       restoreSessionFromClientCache(targetId);
       applySelectedConversation(targetId);
       try {
-        await apiAction({ action: 'switch-conversation', id: targetId, isolated: true });
-      } catch {}
+        const r = await apiAction({ action: 'switch-conversation', id: targetId, isolated: true });
+        if (!r || r.ok === false) {
+          return { ok: false, error: r?.error || r?.actionResult?.error || '切换会话失败' };
+        }
+        return r;
+      } catch (err) {
+        return { ok: false, error: err?.message || '切换会话失败' };
+      }
     }
 
     let convSearchQuery = '';
@@ -25949,11 +27496,121 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         const offset = Math.max(0, Number.parseInt(urlObj.searchParams.get('offset') || '0', 10) || 0);
         const rawLimit = urlObj.searchParams.get('limit') || '100';
         const limit = (rawLimit === 'all' || rawLimit === '0') ? 0 : Math.max(1, Number.parseInt(rawLimit, 10) || 100);
-        const page = listCatalogConversations({ projectId, offset, limit });
+        const rawArchived = String(urlObj.searchParams.get('archived') || '').trim().toLowerCase();
+        const wantArchived = rawArchived === '1' || rawArchived === 'true';
+        const pageToken = String(urlObj.searchParams.get('cursor') || '').trim();
+        const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const page = wantArchived
+          ? await listArchivedRemoteConversations({
+              projectId,
+              offset,
+              limit,
+              ...(pageToken ? { pageToken } : {}),
+              catalogStore: activeCatStore,
+              catalogOptions: options.catalogOptions || {},
+              ...(options.configDir ? { configDir: options.configDir } : {}),
+              ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+              ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
+              ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
+            })
+          : activeCatStore.listConversations({ ...(options.catalogOptions || {}), projectId, offset, limit });
         sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(page));
       } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.writeHead(err?.status || 500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ ok: false, error: err?.message || '读取会话列表失败' }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/conversations/update') {
+      try {
+        const payload = await readJsonBody(req);
+        const clientId = extractRequestClientId(req, urlObj, payload);
+        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const result = await updateRemoteConversation(payload, {
+          ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
+          ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
+        });
+        const cid = result.conversationId;
+        activeCatStore.applyConversationMutation?.(cid, result.annotations, {
+          ...(options.catalogOptions || {}),
+          ...(payload?.seedItem && typeof payload.seedItem === 'object' ? { seedItem: payload.seedItem } : {})
+        });
+        historyManager.invalidateSession?.(cid);
+        if (result.annotations.archived === true && session && session.conversationId === cid) {
+          session.conversationId = '';
+          session.navEpoch = (session.navEpoch || 0) + 1;
+        }
+        const doFetchSnapshot = typeof options.fetchSnapshot === 'function' ? options.fetchSnapshot : fetchSnapshot;
+        const nextSnapConvId = (session && session.conversationId) ? session.conversationId : '';
+        let snapshot = await doFetchSnapshot(payload?.targetId || session?.targetId || '', {
+          ...(nextSnapConvId ? { conversationId: nextSnapConvId } : {}),
+          convLimit: 100,
+          msgLimit: 30,
+          bypassCache: true,
+          bypassCatalogCache: true,
+          clientId
+        }).catch(() => null);
+        if (snapshot && snapshot.ok !== false) {
+          const usageSummary = !snapshot.usageSummary ? await getCachedUsageSummary() : null;
+          snapshot = enrichSnapshotPayload(snapshot, config, activeTunnelUrl, clientId, usageSummary);
+        }
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+          ...result,
+          snapshot
+        }));
+      } catch (err) {
+        const errHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (err?.status === 413) errHeaders.Connection = 'close';
+        res.writeHead(err?.status || 400, errHeaders);
+        res.end(JSON.stringify({ ok: false, error: err?.message || '更新对话状态失败' }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/conversations/delete') {
+      try {
+        const payload = await readJsonBody(req);
+        const clientId = extractRequestClientId(req, urlObj, payload);
+        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const result = await deleteRemoteConversation(payload, {
+          ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
+          ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
+        });
+        const cid = result.conversationId;
+        activeCatStore.removeConversationFromCatalog?.(cid, options.catalogOptions || {});
+        historyManager.invalidateSession?.(cid);
+        for (const s of remoteClientSessions.values()) {
+          if (s && s.conversationId === cid) {
+            s.conversationId = '';
+            s.navEpoch = (s.navEpoch || 0) + 1;
+          }
+        }
+        const doFetchSnapshot = typeof options.fetchSnapshot === 'function' ? options.fetchSnapshot : fetchSnapshot;
+        const nextSnapConvId = (session && session.conversationId) ? session.conversationId : '';
+        let snapshot = await doFetchSnapshot(payload?.targetId || session?.targetId || '', {
+          ...(nextSnapConvId ? { conversationId: nextSnapConvId } : {}),
+          convLimit: 100,
+          msgLimit: 30,
+          bypassCache: true,
+          bypassCatalogCache: true,
+          clientId
+        }).catch(() => null);
+        if (snapshot && snapshot.ok !== false) {
+          const usageSummary = !snapshot.usageSummary ? await getCachedUsageSummary() : null;
+          snapshot = enrichSnapshotPayload(snapshot, config, activeTunnelUrl, clientId, usageSummary);
+        }
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+          ...result,
+          snapshot
+        }));
+      } catch (err) {
+        const errHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (err?.status === 413) errHeaders.Connection = 'close';
+        res.writeHead(err?.status || 400, errHeaders);
+        res.end(JSON.stringify({ ok: false, error: err?.message || '永久删除对话失败' }));
       }
       return;
     }
@@ -28637,6 +30294,11 @@ module.exports = {
   createRemoteProject,
   readRemoteProjectDetail,
   updateRemoteProject,
+  validateRemoteConversationId,
+  isRpcMethodFallbackableError,
+  updateRemoteConversation,
+  deleteRemoteConversation,
+  listArchivedRemoteConversations,
   evalInCdpTarget,
   evalInPickedTarget,
   buildEnrichFallbackSnapshot,

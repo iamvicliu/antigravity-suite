@@ -39,6 +39,14 @@ function normalizeLoopbackOrigin(rawOrigin) {
   }
 }
 
+function resolveConnectEndpoint(baseOrigin, method) {
+  const cleanOrigin = String(baseOrigin || '').replace(/\/+$/, '');
+  const cleanMethod = String(method || '').replace(/^\/+/, '');
+  return cleanMethod.includes('/')
+    ? `${cleanOrigin}/${cleanMethod}`
+    : `${cleanOrigin}/exa.language_server_pb.LanguageServerService/${cleanMethod}`;
+}
+
 function request(url, body, token, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -62,7 +70,14 @@ function request(url, body, token, timeoutMs = 20000) {
         rejectUnauthorized: false,
         agent: isHttps ? loopbackHttpsAgent : loopbackHttpAgent,
         method: body ? 'POST' : 'GET',
-        headers: body ? { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-codeium-csrf-token': token } : {}
+        headers: body
+          ? {
+              'Content-Type': 'application/json',
+              'Connect-Protocol-Version': '1',
+              'x-codeium-csrf-token': token,
+              'x-antigravity-csrf-token': token
+            }
+          : {}
       }, response => {
         resRef = response;
         const chunks = [];
@@ -753,7 +768,7 @@ async function connectOrigin(rawOrigin, page = null, origins = null, extraMeta =
     ...(mergedMeta.port ? { port: mergedMeta.port } : {}),
     ...(Array.isArray(mergedMeta.pages) ? { pages: mergedMeta.pages } : {}),
     call: async (method, body) => {
-      const endpoint = `${origin}/exa.language_server_pb.LanguageServerService/${method}`;
+      const endpoint = resolveConnectEndpoint(origin, method);
       try {
         return JSON.parse(await request(endpoint, body, activeToken));
       } catch (err) {
@@ -794,7 +809,7 @@ function discoverFromHubDaemonFiles(options = {}) {
       },
       page: null,
       call: async (method, body) => {
-        const endpoint = `${item.origin}/exa.language_server_pb.LanguageServerService/${method}`;
+        const endpoint = resolveConnectEndpoint(item.origin, method);
         try {
           return JSON.parse(await request(endpoint, body, activeToken));
         } catch (err) {
@@ -895,6 +910,7 @@ async function connect(options = {}) {
 module.exports = {
   connect,
   connectOrigin,
+  resolveConnectEndpoint,
   probeAntigravityOrigin,
   resolveOriginCsrfToken,
   resolveAuthBootstrapForOrigin,
