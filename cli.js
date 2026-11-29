@@ -103,6 +103,7 @@ async function ensureLiveBridgeIfNeeded(options = {}) {
     'meter-cli-launcher.js',
     'meter-terminals.js',
     'meter-core.js',
+    'meter-search.js',
     'meter-proxy.js',
     'modules-config.js'
   ];

@@ -27,6 +27,7 @@ const COMMON_FILES = [
   'meter-core.js',
   'meter-renderer.js',
   'meter-collector.js',
+  'meter-search.js',
   'meter-storage.js',
   'meter-proxy.js',
   'meter-cli-launcher.js',

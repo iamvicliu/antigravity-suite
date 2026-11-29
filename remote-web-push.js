@@ -5,6 +5,7 @@ const dns = require('node:dns');
 const fs = require('node:fs');
 const https = require('node:https');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
@@ -553,10 +554,21 @@ function sanitizePushPrefs(raw) {
   };
 }
 
+function resolveDefaultPushStateDir() {
+  try {
+    const asar = require('./asar-engine');
+    if (asar && typeof asar.getStateDir === 'function') {
+      const d = asar.getStateDir();
+      if (d) return d;
+    }
+  } catch {}
+  return os.tmpdir();
+}
+
 function createWebPushManager(options = {}) {
   const getStateFilePath = typeof options.getStateFilePath === 'function'
     ? options.getStateFilePath
-    : () => path.join(options.stateDir || process.cwd(), 'remote-push-state.json');
+    : () => path.join(options.stateDir || resolveDefaultPushStateDir(), 'remote-push-state.json');
   const customFetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : null;
   const dnsLookup = typeof options.dnsLookup === 'function' ? options.dnsLookup : null;
   const debounceMs = Number.isFinite(options.debounceMs) ? Math.max(0, options.debounceMs) : DEFAULT_DEBOUNCE_MS;

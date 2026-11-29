@@ -18,6 +18,9 @@
   const DOC_STYLE_ID = 'ag-enhancer-doc-style';
   const QUICK_BAR_ID = 'ag-quick-capsule-bar';
   const CHAT_NAV_ID = 'ag-chat-nav-float';
+  const TRANSCRIPT_SEARCH_MODAL_ID = 'ag-transcript-search-modal';
+  const NATIVE_SEARCH_PANEL_ID = 'ag-native-search-panel';
+  const INLINE_EDIT_BOX_ID = 'ag-inline-edit-box';
   const FILE_EDITOR_CONTROLS_ID = 'ag-file-editor-controls';
   const FILE_EDITOR_WRAP_ID = 'ag-inline-file-editor-wrap';
   const FILE_CTX_MENU_ID = 'ag-file-link-context-menu';
@@ -25,6 +28,7 @@
   const NEXT_STEP_GHOST_ID = 'ag-next-step-ghost';
   const NEXT_STEP_TOOLTIP_ID = 'ag-next-step-tooltip';
   const QUICK_BAR_TOOLTIP_ID = 'ag-quickbar-tooltip';
+  const TURN_FOOTER_TOOLTIP_ID = 'ag-turn-footer-tooltip';
   const QUICK_RIGHT_SLOT_ID = 'ag-qcap-right-slot';
   const PROMPT_OPT_WRAP_ID = 'ag-prompt-opt-wrap';
   const PROMPT_OPT_BTN_ID = 'ag-prompt-opt-btn';
@@ -100,6 +104,10 @@
   let ghostSuggestEnabled = true;
   let autoCompactEnabled = true;
   let longFoldEnabled = true;
+  let transcriptSearchEnabled = true;
+  let inlineMessageEditEnabled = true;
+  let turnFooterStatsEnabled = false;
+  let showApiReferenceCostPref = true;
   const foldUserStateMap = new WeakMap();
   const foldNaturalHeightMap = new WeakMap();
   let quickBuiltinAutoSendEnabled = false;
@@ -486,6 +494,46 @@
         const rawFold = localStorage.getItem('ag_suite_long_fold');
         if (rawFold === 'true' || rawFold === 'false') {
           longFoldEnabled = rawFold !== 'false';
+        }
+      }
+    } catch {}
+    try {
+      if (detail && typeof detail.transcriptSearch === 'boolean') {
+        transcriptSearchEnabled = detail.transcriptSearch;
+      } else if (typeof localStorage !== 'undefined') {
+        const rawSearch = localStorage.getItem('ag_suite_transcript_search');
+        if (rawSearch === 'true' || rawSearch === 'false') {
+          transcriptSearchEnabled = rawSearch !== 'false';
+        }
+      }
+    } catch {}
+    try {
+      if (detail && typeof detail.inlineMessageEdit === 'boolean') {
+        inlineMessageEditEnabled = detail.inlineMessageEdit;
+      } else if (typeof localStorage !== 'undefined') {
+        const rawInlineEdit = localStorage.getItem('ag_suite_inline_message_edit');
+        if (rawInlineEdit === 'true' || rawInlineEdit === 'false') {
+          inlineMessageEditEnabled = rawInlineEdit !== 'false';
+        }
+      }
+    } catch {}
+    try {
+      if (detail && typeof detail.turnFooterStats === 'boolean') {
+        turnFooterStatsEnabled = detail.turnFooterStats;
+      } else if (typeof localStorage !== 'undefined') {
+        const rawTurnFooter = localStorage.getItem('ag_suite_turn_footer_stats');
+        if (rawTurnFooter === 'true' || rawTurnFooter === 'false') {
+          turnFooterStatsEnabled = rawTurnFooter === 'true';
+        }
+      }
+    } catch {}
+    try {
+      if (detail && typeof detail.showApiReferenceCost === 'boolean') {
+        showApiReferenceCostPref = detail.showApiReferenceCost;
+      } else if (typeof localStorage !== 'undefined') {
+        const rawRefCost = localStorage.getItem('ag_suite_show_api_ref_cost');
+        if (rawRefCost === 'true' || rawRefCost === 'false') {
+          showApiReferenceCostPref = rawRefCost !== 'false';
         }
       }
     } catch {}
@@ -3488,8 +3536,9 @@
           pointer-events: none;
         }
         #${NEXT_STEP_TOOLTIP_ID}:not([hidden]),
-        #${QUICK_BAR_TOOLTIP_ID}:not([hidden]) {
-          animation: ag-pop-in 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+        #${QUICK_BAR_TOOLTIP_ID}:not([hidden]),
+        #${TURN_FOOTER_TOOLTIP_ID}:not([hidden]) {
+          animation: ag-pop-in 0.12s cubic-bezier(0.22, 1, 0.36, 1);
         }
         #${NEXT_STEP_TOOLTIP_ID}[hidden] {
           display: none !important;
@@ -3968,6 +4017,7 @@
           #${CHAT_NAV_ID},
           #${NEXT_STEP_TOOLTIP_ID},
           #${QUICK_BAR_TOOLTIP_ID},
+          #${TURN_FOOTER_TOOLTIP_ID},
           #${FILE_CTX_MENU_ID} {
             corner-shape: superellipse(1.25);
           }
@@ -3983,14 +4033,513 @@
           #${FILE_CTX_MENU_ID} .ag-fctx-item,
           #${NEXT_STEP_TOOLTIP_ID},
           #${QUICK_BAR_TOOLTIP_ID},
+          #${TURN_FOOTER_TOOLTIP_ID},
           #${PROMPT_OPT_WRAP_ID} .ag-prompt-opt-btn,
           #${PROMPT_OPT_WRAP_ID} .ag-prompt-undo-btn,
           #${PROMPT_OPT_WRAP_ID} .ag-opt-spin,
-          .ag-fold-bar .ag-fold-btn {
+          .ag-fold-bar .ag-fold-btn,
+          .ag-search-jump-flash {
             animation: none !important;
             transition: none !important;
             transform: none !important;
           }
+        }
+        /* ===== 全文检索增强 + 原位编辑重发 + 每轮耗费统计条 ===== */
+        @keyframes ag-jump-flash {
+          0%, 100% { box-shadow: none; }
+          25%, 70% { box-shadow: 0 0 0 2px var(--ag-effective-accent, rgba(167, 139, 250, 0.72)); border-radius: 10px; }
+        }
+        .ag-search-jump-flash {
+          animation: ag-jump-flash 1.4s ease;
+        }
+        #${TRANSCRIPT_SEARCH_MODAL_ID} {
+          position: fixed;
+          inset: 0;
+          z-index: 2147483646;
+          background: rgba(15, 23, 42, 0.48);
+          display: flex;
+          align-items: flex-start;
+          justify-content: center;
+          padding-top: 9vh;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        .ag-search-card {
+          width: min(640px, calc(100vw - 32px));
+          max-height: 74vh;
+          display: flex;
+          flex-direction: column;
+          border-radius: 14px;
+          background: var(--ag-bg-panel, #18181b);
+          color: #f4f4f5;
+          border: 1px solid var(--ag-border-panel, rgba(255, 255, 255, 0.14));
+          box-shadow: var(--ag-shadow-panel, 0 24px 64px rgba(0, 0, 0, 0.45));
+          overflow: hidden;
+        }
+        [data-ag-theme="light"] .ag-search-card,
+        #${TRANSCRIPT_SEARCH_MODAL_ID}[data-ag-theme="light"] .ag-search-card {
+          background: var(--ag-bg-panel, #ffffff);
+          color: #18181b;
+          border-color: var(--ag-border-panel, rgba(15, 23, 42, 0.12));
+          box-shadow: var(--ag-shadow-panel, 0 20px 54px rgba(15, 23, 42, 0.16));
+        }
+        #${NATIVE_SEARCH_PANEL_ID}[data-ag-theme="light"] {
+          background: transparent;
+          color: #18181b;
+        }
+        #${NATIVE_SEARCH_PANEL_ID}:empty {
+          display: none;
+        }
+        .ag-native-search-hdr {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 11px;
+          font-weight: 600;
+          opacity: 0.72;
+          padding: 2px 4px;
+        }
+        .ag-search-summary {
+          font-size: 11px;
+          opacity: 0.72;
+          padding: 2px 4px 4px;
+        }
+        .ag-search-top {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 10px 12px;
+          border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+        }
+        .ag-search-input {
+          flex: 1;
+          min-width: 0;
+          background: transparent;
+          border: none;
+          outline: none;
+          font-size: 13.5px;
+          color: inherit;
+        }
+        .ag-search-input::-webkit-search-cancel-button {
+          -webkit-appearance: none;
+          appearance: none;
+        }
+        .ag-search-scopes {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          padding: 7px 12px;
+          border-bottom: 1px solid rgba(128, 128, 128, 0.14);
+        }
+        .ag-search-scope-btn {
+          border: 1px solid rgba(128, 128, 128, 0.24);
+          background: transparent;
+          color: inherit;
+          opacity: 0.78;
+          border-radius: 999px;
+          padding: 3px 10px;
+          font-size: 11.5px;
+          cursor: pointer;
+        }
+        .ag-search-scope-btn:hover {
+          opacity: 1;
+          background: rgba(128, 128, 128, 0.1);
+        }
+        .ag-search-scope-btn[data-active="true"] {
+          opacity: 1;
+          background: var(--ag-accent-bg, rgba(167, 139, 250, 0.18));
+          border-color: var(--ag-accent-border, rgba(167, 139, 250, 0.55));
+          color: var(--ag-effective-accent, inherit);
+        }
+        .ag-search-results {
+          overflow-y: auto;
+          padding: 8px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          max-height: 48vh;
+        }
+        #${NATIVE_SEARCH_PANEL_ID} {
+          margin-top: 6px;
+          border-top: 1px solid rgba(128, 128, 128, 0.18);
+          padding-top: 6px;
+          max-height: 220px;
+          overflow-y: auto;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .ag-search-hit {
+          width: 100%;
+          text-align: left;
+          border: 1px solid rgba(128, 128, 128, 0.16);
+          background: rgba(128, 128, 128, 0.06);
+          color: inherit;
+          border-radius: 8px;
+          padding: 7px 9px;
+          cursor: pointer;
+          display: flex;
+          flex-direction: column;
+          gap: 3px;
+        }
+        .ag-search-hit:hover,
+        .ag-search-hit[data-selected="true"] {
+          border-color: var(--ag-accent-border-hover, var(--ag-accent-border, rgba(167, 139, 250, 0.52)));
+          background: var(--ag-accent-bg, rgba(167, 139, 250, 0.1));
+        }
+        .ag-search-hit-hdr {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 12px;
+          font-weight: 600;
+          min-width: 0;
+        }
+        .ag-search-hit-title {
+          flex: 1 1 auto;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .ag-search-hit-kind {
+          font-size: 10.5px;
+          opacity: 0.75;
+          padding: 1px 6px;
+          border-radius: 999px;
+          border: 1px solid rgba(128, 128, 128, 0.24);
+          flex-shrink: 0;
+        }
+        .ag-search-hit-snippet {
+          font-size: 11.5px;
+          opacity: 0.86;
+          line-height: 1.4;
+          word-break: break-word;
+          overflow-wrap: anywhere;
+          display: -webkit-box;
+          -webkit-line-clamp: 3;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+        }
+        #${NATIVE_SEARCH_PANEL_ID} .ag-search-hit-snippet {
+          -webkit-line-clamp: 2;
+        }
+        .ag-search-hit-snippet mark {
+          background: var(--ag-accent-bg, rgba(167, 139, 250, 0.28));
+          color: var(--ag-effective-accent, inherit);
+          border-radius: 3px;
+          padding: 0 2px;
+          font-weight: 600;
+        }
+        .ag-search-empty {
+          font-size: 12px;
+          opacity: 0.65;
+          padding: 12px 8px;
+          text-align: center;
+        }
+        .ag-inline-edit-btn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 26px;
+          height: 26px;
+          flex-shrink: 0;
+          border-radius: 6px;
+          border: none;
+          background: transparent;
+          color: inherit;
+          opacity: 0.68;
+          cursor: pointer;
+          padding: 0;
+          transition: opacity 0.14s ease, background-color 0.14s ease;
+        }
+        .ag-inline-edit-btn:hover {
+          opacity: 1;
+          background: rgba(128, 128, 128, 0.14);
+        }
+        #${INLINE_EDIT_BOX_ID} {
+          margin-top: 8px;
+          padding: 10px 12px;
+          border-radius: 10px;
+          border: 1px solid var(--ag-accent-border, rgba(167, 139, 250, 0.42));
+          background: rgba(24, 24, 27, 0.92);
+          color: #f4f4f5;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          width: 100%;
+          box-sizing: border-box;
+        }
+        #${INLINE_EDIT_BOX_ID}[data-ag-theme="light"] {
+          background: #fafafa;
+          color: #18181b;
+          border-color: var(--ag-accent-border, rgba(109, 40, 217, 0.28));
+        }
+        .ag-inline-edit-tip {
+          font-size: 11.5px;
+          opacity: 0.78;
+        }
+        .ag-inline-edit-ta {
+          width: 100%;
+          min-height: 78px;
+          max-height: 240px;
+          resize: vertical;
+          border-radius: 8px;
+          border: 1px solid rgba(128, 128, 128, 0.28);
+          background: rgba(128, 128, 128, 0.08);
+          color: inherit;
+          padding: 8px 10px;
+          font: inherit;
+          font-size: 13px;
+          line-height: 1.45;
+          box-sizing: border-box;
+          outline: none;
+        }
+        .ag-inline-edit-ta:focus {
+          border-color: var(--ag-accent-border-hover, var(--ag-accent-border, rgba(167, 139, 250, 0.7)));
+        }
+        .ag-inline-edit-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .ag-inline-edit-opt {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          font-size: 11.5px;
+          opacity: 0.85;
+          cursor: pointer;
+          user-select: none;
+        }
+        .ag-inline-edit-btns {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .ag-inline-edit-cancel, .ag-inline-edit-submit {
+          border-radius: 7px;
+          padding: 4px 10px;
+          font-size: 12px;
+          font-weight: 500;
+          cursor: pointer;
+          border: 1px solid rgba(128, 128, 128, 0.28);
+        }
+        .ag-inline-edit-cancel {
+          background: transparent;
+          color: inherit;
+        }
+        .ag-inline-edit-cancel:hover:not(:disabled) {
+          background: rgba(128, 128, 128, 0.12);
+        }
+        .ag-inline-edit-submit {
+          background: var(--ag-accent-bg, rgba(167, 139, 250, 0.22));
+          border-color: var(--ag-accent-border, rgba(167, 139, 250, 0.6));
+          color: inherit;
+        }
+        .ag-inline-edit-submit:hover:not(:disabled) {
+          background: var(--ag-accent-bg-hover, var(--ag-accent-bg, rgba(167, 139, 250, 0.3)));
+          border-color: var(--ag-accent-border-hover, var(--ag-accent-border, rgba(167, 139, 250, 0.75)));
+        }
+        .ag-inline-edit-submit[data-danger-confirm="1"] {
+          background: rgba(239, 68, 68, 0.2);
+          border-color: rgba(239, 68, 68, 0.72);
+          color: #f87171;
+        }
+        #${INLINE_EDIT_BOX_ID}[data-ag-theme="light"] .ag-inline-edit-submit[data-danger-confirm="1"] {
+          color: #dc2626;
+        }
+        .ag-inline-edit-submit:disabled,
+        .ag-inline-edit-cancel:disabled {
+          opacity: 0.5;
+          cursor: default;
+        }
+        .ag-inline-edit-err {
+          font-size: 11.5px;
+          color: #f87171;
+        }
+        #${INLINE_EDIT_BOX_ID}[data-ag-theme="light"] .ag-inline-edit-err {
+          color: #dc2626;
+        }
+        .ag-inline-edit-recovery-banner {
+          position: fixed;
+          bottom: 18px;
+          right: 18px;
+          z-index: 2147483647;
+          max-width: min(380px, calc(100vw - 32px));
+          padding: 10px 12px;
+          border-radius: 10px;
+          background: var(--ag-bg-panel, #18181b);
+          color: #f4f4f5;
+          border: 1px solid rgba(239, 68, 68, 0.52);
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          font-size: 12px;
+        }
+        .ag-inline-edit-recovery-banner[data-ag-theme="light"] {
+          background: #ffffff;
+          color: #18181b;
+        }
+        .ag-inline-edit-recovery-acts {
+          display: flex;
+          align-items: center;
+          justify-content: flex-end;
+          gap: 6px;
+        }
+        .ag-search-scope-btn:focus-visible,
+        .ag-search-hit:focus-visible,
+        .ag-inline-edit-btn:focus-visible,
+        .ag-inline-edit-cancel:focus-visible,
+        .ag-inline-edit-submit:focus-visible,
+        .ag-turn-footer-bar:focus-visible {
+          outline: 2px solid var(--ag-effective-accent, #a78bfa);
+          outline-offset: 2px;
+          border-radius: 6px;
+        }
+        .ag-turn-footer-host {
+          flex-wrap: wrap !important;
+        }
+        .ag-turn-footer-bar {
+          flex: 0 0 100%;
+          width: 100%;
+          max-width: 100%;
+          min-width: 0;
+          margin-top: 4px;
+          padding: 2px 2px 0;
+          font-size: 11px;
+          line-height: 1.4;
+          opacity: 0.68;
+          font-variant-numeric: tabular-nums;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+          user-select: none;
+          cursor: default;
+        }
+        .ag-turn-footer-bar:hover,
+        .ag-turn-footer-bar:focus-visible {
+          opacity: 0.95;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} {
+          position: fixed;
+          z-index: 2147483646;
+          min-width: min(224px, calc(100vw - 24px));
+          max-width: min(390px, calc(100vw - 24px));
+          padding: 9px 12px;
+          border-radius: 10px;
+          border: 1px solid var(--ag-accent-border, rgba(167, 139, 250, 0.38));
+          background: rgba(20, 20, 23, 0.97);
+          color: #f4f4f5;
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 28px rgba(0, 0, 0, 0.5);
+          font-size: 11.5px;
+          line-height: 1.48;
+          font-variant-numeric: tabular-nums;
+          white-space: normal;
+          word-break: break-word;
+          pointer-events: none;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID}[hidden] {
+          display: none !important;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID}[data-ag-theme="light"] {
+          border-color: var(--ag-accent-border, rgba(124, 58, 237, 0.32));
+          background: rgba(255, 255, 255, 0.98);
+          color: #18181b;
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 14px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
+        }
+        #${TURN_FOOTER_TOOLTIP_ID}[data-mode="compact"] {
+          min-width: 0;
+          max-width: min(320px, calc(100vw - 24px));
+          padding: 5px 9px;
+          border-radius: 7px;
+          font-size: 11.5px;
+          line-height: 1.35;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          margin-bottom: 6px;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-title {
+          font-size: 12px;
+          font-weight: 600;
+          color: inherit;
+          min-width: 0;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-badge {
+          font-size: 10.5px;
+          font-weight: 600;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: var(--ag-accent-bg, rgba(167, 139, 250, 0.14));
+          border: 1px solid var(--ag-accent-border, rgba(167, 139, 250, 0.34));
+          color: var(--ag-effective-accent, #a78bfa);
+          flex-shrink: 0;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID}[data-ag-theme="light"] .ag-tftip-badge {
+          background: var(--ag-accent-bg, rgba(124, 58, 237, 0.10));
+          border-color: var(--ag-accent-border, rgba(124, 58, 237, 0.28));
+          color: var(--ag-effective-accent, #7c3aed);
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-sublist {
+          margin: 0 0 6px;
+          padding: 5px 7px;
+          border-radius: 6px;
+          background: rgba(255, 255, 255, 0.045);
+          border: 1px solid rgba(255, 255, 255, 0.06);
+          display: flex;
+          flex-direction: column;
+          gap: 3px;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID}[data-ag-theme="light"] .ag-tftip-sublist {
+          background: rgba(24, 24, 27, 0.035);
+          border-color: rgba(24, 24, 27, 0.07);
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-subrow {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          font-size: 11px;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-subname {
+          opacity: 0.92;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-subval {
+          opacity: 0.72;
+          flex-shrink: 0;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-grid {
+          display: flex;
+          flex-direction: column;
+          gap: 3px;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-row {
+          display: flex;
+          align-items: baseline;
+          justify-content: space-between;
+          gap: 12px;
+          font-size: 11.5px;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-k {
+          opacity: 0.68;
+          flex-shrink: 0;
+        }
+        #${TURN_FOOTER_TOOLTIP_ID} .ag-tftip-v {
+          text-align: right;
+          font-weight: 500;
         }
       `;
       document.head.appendChild(styleEl);
@@ -4073,7 +4622,7 @@
   async function fillComposerText(text, opts = {}) {
     const ed = getComposerEditor() || document.querySelector('[contenteditable="true"]');
     if (!ed) {
-      showQuickToast('未找到聊天输入框');
+      showQuickToast(tr('未找到聊天输入框', 'Chat composer not found'));
       return false;
     }
 
@@ -4209,7 +4758,7 @@
       syncPromptOptimizerUI();
       return convertedSlashPill ? 'slash_pill' : true;
     } catch {
-      showQuickToast('填入输入框失败');
+      showQuickToast(tr('填入输入框失败', 'Failed to fill composer input'));
       return false;
     }
   }
@@ -4245,6 +4794,8 @@
   function findComposerSendButton() {
     return (
       document.querySelector('.surface-composer [data-testid="send-button"]') ||
+      document.querySelector('.surface-composer [data-testid="input-send-button"]') ||
+      document.querySelector('[data-testid="input-send-button"]') ||
       document.querySelector('.surface-composer .agy-send-button') ||
       document.querySelector('.surface-composer button[aria-label*="Send"], .surface-composer button[aria-label*="发送"]')
     );
@@ -4272,13 +4823,13 @@
       return { ok: true, method: 'button' };
     }
     if (sendBtn && isComposerSendButtonDisabled(sendBtn) && !allowEnterOnDisabled) {
-      return { ok: false, confirmedNotExecuted: true, reason: 'send_disabled', error: '当前发送按钮不可用' };
+      return { ok: false, confirmedNotExecuted: true, reason: 'send_disabled', error: tr('当前发送按钮不可用', 'Send button is disabled') };
     }
     if (!allowEnterFallback) {
-      return { ok: false, confirmedNotExecuted: true, reason: 'no_send_button', error: '未找到发送按钮' };
+      return { ok: false, confirmedNotExecuted: true, reason: 'no_send_button', error: tr('未找到发送按钮', 'Send button not found') };
     }
     if (checkBusyOnEnter && isAssistantBusy()) {
-      return { ok: false, confirmedNotExecuted: true, reason: 'assistant_busy', error: '智能体正在响应中' };
+      return { ok: false, confirmedNotExecuted: true, reason: 'assistant_busy', error: tr('智能体正在响应中', 'Assistant is currently busy') };
     }
     const ed = getComposerEditor();
     if (ed) {
@@ -4295,7 +4846,7 @@
       hideNextStepGhost();
       return { ok: true, method: 'enter' };
     }
-    return { ok: false, confirmedNotExecuted: true, reason: 'no_composer', error: '未找到发送按钮或输入框' };
+    return { ok: false, confirmedNotExecuted: true, reason: 'no_composer', error: tr('未找到发送按钮或输入框', 'Send button or composer not found') };
   }
 
   function showQuickFillSuccessToast({ id, slash, label, fillRes }) {
@@ -5056,7 +5607,7 @@
     const now = Date.now();
     const buttons = container.querySelectorAll('button');
     for (const btn of buttons) {
-      if (btn.closest(`#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_CTX_MENU_ID}, .ag-fold-bar, [data-ag-fold-ui="1"], [data-agy-hans-ui], [data-agy-context-capsule], [data-testid="interaction-takeover-card"], [data-testid="ask-question-entry-readonly"], [data-testid="inline-permission-card"], [data-testid="ask-question-card"], [data-testid="user-question-card"]`)) continue;
+      if (btn.closest(`#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_CTX_MENU_ID}, #${TRANSCRIPT_SEARCH_MODAL_ID}, #${NATIVE_SEARCH_PANEL_ID}, #${INLINE_EDIT_BOX_ID}, [data-ag-enhancer], .ag-fold-bar, [data-ag-fold-ui="1"], [data-agy-hans-ui], [data-agy-context-capsule], [data-testid="interaction-takeover-card"], [data-testid="ask-question-entry-readonly"], [data-testid="inline-permission-card"], [data-testid="ask-question-card"], [data-testid="user-question-card"]`)) continue;
       if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
       if (btn.offsetWidth <= 0 || btn.offsetHeight <= 0) continue;
       const rawText = (btn.textContent || '').replace(/\s+/g, ' ').trim();
@@ -7671,7 +8222,7 @@
     revealFinder: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>'
   };
   const FILE_CTX_CHAT_ROOT_SEL = '[data-testid="autoscroll-viewport"], [data-testid="agent-response"], [data-testid="user-message"], [data-markdown-root]';
-  const FILE_CTX_EXCLUDE_SEL = `#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_EDITOR_CONTROLS_ID}, #${FILE_EDITOR_WRAP_ID}, #${FILE_CTX_MENU_ID}, .ag-fold-bar, [data-ag-fold-ui="1"], .surface-composer, [data-testid="conversation-row-sidebar"], [data-testid="conversation-list-sidebar"], [data-testid="settings-sidebar"], .settings-modal-backdrop, [aria-label="File Viewer header"], [aria-label="文件查看器标题栏"], [data-testid="quote-scope-pill"]`;
+  const FILE_CTX_EXCLUDE_SEL = `#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_EDITOR_CONTROLS_ID}, #${FILE_EDITOR_WRAP_ID}, #${FILE_CTX_MENU_ID}, #${TRANSCRIPT_SEARCH_MODAL_ID}, #${NATIVE_SEARCH_PANEL_ID}, #${INLINE_EDIT_BOX_ID}, [data-ag-enhancer], .ag-fold-bar, [data-ag-fold-ui="1"], .surface-composer, [data-testid="conversation-row-sidebar"], [data-testid="conversation-list-sidebar"], [data-testid="settings-sidebar"], .settings-modal-backdrop, [aria-label="File Viewer header"], [aria-label="文件查看器标题栏"], [data-testid="quote-scope-pill"]`;
   const FILE_CTX_SENTINEL_URIS = new Set(['file:///quote', '/quote']);
 
   let fileCtxToastTimer = null;
@@ -8201,6 +8752,7 @@
   }
 
   function onDocScrollForFileMenu(e) {
+    hideTurnFooterTooltip();
     if (!fileCtxMenuState.open) return;
     const menu = document.getElementById(FILE_CTX_MENU_ID);
     const target = (e.target && e.target.nodeType === 1) ? e.target : e.target?.parentElement;
@@ -8392,15 +8944,38 @@
         }
       }
     }
-    if (e.key === 'Escape' && (popoverOpen || remotePopoverOpen)) {
+    if (e.key === 'Escape' && (popoverOpen || remotePopoverOpen || document.getElementById(TRANSCRIPT_SEARCH_MODAL_ID) || document.getElementById(INLINE_EDIT_BOX_ID))) {
+      const hasSearchModal = Boolean(document.getElementById(TRANSCRIPT_SEARCH_MODAL_ID));
+      const hasInlineBox = Boolean(document.getElementById(INLINE_EDIT_BOX_ID));
+      if (hasSearchModal) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTranscriptSearchModal();
+      } else if (hasInlineBox && !inlineEditSubmitting) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeInlineEditBox();
+      }
       if (popoverOpen) toggleQuotaPopover(false);
       if (remotePopoverOpen) toggleRemotePopover(false);
       return;
     }
     if (disposed || e.isComposing || isComposerComposing) return;
+    if (transcriptSearchEnabled && (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey &&
+        (e.key === 'f' || e.key === 'F' || e.code === 'KeyF')) {
+      const targetEl = (e.target && e.target.nodeType === 1) ? e.target : e.target?.parentElement;
+      if (!targetEl?.closest?.('[data-testid="fast-pick-viewport"]')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        if (document.getElementById(TRANSCRIPT_SEARCH_MODAL_ID)) closeTranscriptSearchModal();
+        else openTranscriptSearchModal();
+        return;
+      }
+    }
     const target = (e.target && e.target.nodeType === 1) ? e.target : e.target?.parentElement;
     const inShortcutSafeField = Boolean(
-      target?.closest?.('[data-testid="conversation-row-sidebar"] input, [data-testid="conversation-row-sidebar"] textarea, #ag-inline-file-textarea')
+      target?.closest?.(`[data-testid="conversation-row-sidebar"] input, [data-testid="conversation-row-sidebar"] textarea, #ag-inline-file-textarea, #${TRANSCRIPT_SEARCH_MODAL_ID} input, #${INLINE_EDIT_BOX_ID} textarea`)
     );
     if (!inShortcutSafeField) {
       if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
@@ -8512,11 +9087,13 @@
   function onWindowBlur() {
     syncCmdModifierState(false);
     closeFileContextMenu();
+    hideTurnFooterTooltip();
   }
 
   function onWindowResize() {
     positionChatNavFloat(document.getElementById(CHAT_NAV_ID));
     closeFileContextMenu();
+    hideTurnFooterTooltip();
   }
 
   function applyEnhancerFeatureVisibility() {
@@ -8906,7 +9483,30 @@
     const prevLang = uiLang;
     const prevDockEnabled = dockBadgeEnabled;
     const prevDockAutoClear = dockBadgeAutoClear;
+    const prevTranscriptSearch = transcriptSearchEnabled;
+    const prevInlineEdit = inlineMessageEditEnabled;
+    const prevTurnFooter = turnFooterStatsEnabled;
+    const prevShowCost = showApiReferenceCostPref;
     syncSuitePrefsFromStorage(ev?.detail || null);
+    if (!transcriptSearchEnabled && prevTranscriptSearch) {
+      clearSearchEnhancerUi();
+    } else if (transcriptSearchEnabled) {
+      scanNativeSearchOverlay();
+    }
+    if (!inlineMessageEditEnabled && prevInlineEdit) {
+      clearInlineEditUi();
+    } else if (inlineMessageEditEnabled) {
+      scanInlineMessageEditButtons();
+    }
+    if (!turnFooterStatsEnabled && prevTurnFooter) {
+      clearTurnFooterUi();
+    } else if (turnFooterStatsEnabled && (!prevTurnFooter || prevShowCost !== showApiReferenceCostPref || prevLang !== uiLang)) {
+      if (prevShowCost !== showApiReferenceCostPref || prevLang !== uiLang) {
+        hideTurnFooterTooltip();
+        document.querySelectorAll('[data-ag-turn-footer="1"]').forEach(safeRemove);
+      }
+      void scanTurnFooterStats(true);
+    }
     if (!autoCompactEnabled) autoCompactState.idleSince = 0;
     if (!longFoldEnabled) {
       clearAllLongFolds();
@@ -8943,8 +9543,19 @@
     renderFileEditorControls(getFileViewerContext());
     const { host } = getMeterHostAndShadow();
     const panelTheme = resolveHostTheme(host);
+    const surfaceTheme = resolveSurfaceTheme(host);
     document.getElementById(QUICK_BAR_TOOLTIP_ID)?.setAttribute('data-ag-theme', panelTheme);
     document.getElementById(NEXT_STEP_TOOLTIP_ID)?.setAttribute('data-ag-theme', panelTheme);
+    document.getElementById(TURN_FOOTER_TOOLTIP_ID)?.setAttribute('data-ag-theme', panelTheme);
+    document.getElementById(TRANSCRIPT_SEARCH_MODAL_ID)?.setAttribute('data-ag-theme', panelTheme);
+    document.getElementById(NATIVE_SEARCH_PANEL_ID)?.setAttribute('data-ag-theme', surfaceTheme);
+    document.getElementById(INLINE_EDIT_BOX_ID)?.setAttribute('data-ag-theme', surfaceTheme);
+    if (prevLang !== uiLang) {
+      closeTranscriptSearchModal();
+      if (!inlineEditSubmitting) closeInlineEditBox();
+      hideTurnFooterTooltip();
+      scanInlineMessageEditButtons();
+    }
     updateAutoAcceptBtn();
     updateRemoteBtnLanguage();
     renderQuotaUI();
@@ -8982,15 +9593,1313 @@
   document.addEventListener('visibilitychange', onVisibilityChangeForDock);
   window.addEventListener('beforeunload', onWindowBeforeUnloadForDock);
 
+  // ==================== 全文检索增强 + 原位编辑重发 + 每轮耗费统计条 ====================
+
+  function findReactFiberNode(el) {
+    let cur = el && el.nodeType === 3 ? el.parentElement : el;
+    while (cur) {
+      try {
+        for (const k of Object.keys(cur)) {
+          if (k.startsWith('__reactFiber') && cur[k]) return cur[k];
+        }
+      } catch {}
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function inspectUserStepFiber(stepEl) {
+    const out = {
+      cascadeId: '',
+      stepIndex: null,
+      step: null,
+      metadata: null,
+      stepHandler: null,
+      rawText: ''
+    };
+    let f = findReactFiberNode(stepEl);
+    let steps = 0;
+    let targetStepObj = null;
+    while (f && steps < 220) {
+      steps++;
+      const p = f.memoizedProps;
+      if (p && typeof p === 'object') {
+        if (!out.cascadeId && typeof p.cascadeId === 'string' && p.cascadeId) {
+          out.cascadeId = p.cascadeId;
+        }
+        if (p.step && !targetStepObj) {
+          targetStepObj = p.step;
+          out.step = p.step;
+        }
+        if (p.metadata && !out.metadata) {
+          out.metadata = p.metadata;
+          const sIdx = p.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+          if (Number.isInteger(Number(sIdx)) && Number(sIdx) >= 0) {
+            out.stepIndex = Number(sIdx);
+          }
+        }
+        if (out.stepIndex === null && Number.isInteger(Number(p.stepIndex)) && Number(p.stepIndex) >= 0) {
+          out.stepIndex = Number(p.stepIndex);
+        }
+        if (out.stepIndex === null && Array.isArray(p.trajectorySteps) && targetStepObj) {
+          const idx = p.trajectorySteps.findIndex(s => s === targetStepObj || s?.userInput === targetStepObj);
+          if (idx >= 0) out.stepIndex = idx;
+        }
+        if (p.value?.stepHandler && !out.stepHandler) {
+          out.stepHandler = p.value.stepHandler;
+        }
+      }
+      f = f.return;
+    }
+    if (!out.cascadeId) out.cascadeId = getSessionIdFromLocation() || '';
+    if (out.step) {
+      if (typeof out.step.userResponse === 'string' && out.step.userResponse.trim()) {
+        out.rawText = out.step.userResponse;
+      } else if (Array.isArray(out.step.items) && out.step.items.length) {
+        const parts = [];
+        for (const it of out.step.items) {
+          const val = it?.chunk?.case === 'text' ? it.chunk.value : (typeof it?.text === 'string' ? it.text : '');
+          if (val) parts.push(val);
+        }
+        if (parts.length) out.rawText = parts.join('');
+      }
+    }
+    if (!out.rawText && stepEl) {
+      const bubble = stepEl.querySelector?.('[data-testid="user-message-content"], [data-testid="user-message-bubble"]');
+      if (bubble) out.rawText = cleanUserMessageText(bubble.textContent || '');
+    }
+    return out;
+  }
+
+  function findOpenConversationHandlerFromPage() {
+    const probes = [
+      document.querySelector?.('[data-testid="user-input-step"]'),
+      document.querySelector?.('[data-testid="conversation-view"]'),
+      document.querySelector?.('main')
+    ].filter(Boolean);
+    for (const node of probes) {
+      let f = findReactFiberNode(node);
+      let steps = 0;
+      while (f && steps < 220) {
+        steps++;
+        const fn = f.memoizedProps?.value?.stepHandler?.openConversation;
+        if (typeof fn === 'function') return fn;
+        f = f.return;
+      }
+    }
+    return null;
+  }
+
+  // ---- 1) 桌面端全文检索增强 ----
+  let activeSearchTimer = 0;
+  let activeSearchToken = 0;
+  let activeSearchScope = 'all';
+  let lastSearchModalTriggerEl = null;
+
+  function isSearchQueryReady(q) {
+    const s = String(q || '').trim();
+    if (!s) return false;
+    if (/[^\x00-\x7f]/.test(s)) return s.length >= 1;
+    return s.length >= 2;
+  }
+
+  function escapeCssAttrVal(val) {
+    const s = String(val || '');
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(s);
+    return s.replace(/["\\]/g, '\\$&');
+  }
+
+  function clearSearchEnhancerUi() {
+    clearTimeout(activeSearchTimer);
+    activeSearchToken++;
+    safeRemove(document.getElementById?.(TRANSCRIPT_SEARCH_MODAL_ID));
+    safeRemove(document.getElementById?.(NATIVE_SEARCH_PANEL_ID));
+  }
+
+  function closeTranscriptSearchModal() {
+    clearTimeout(activeSearchTimer);
+    activeSearchToken++;
+    const modal = document.getElementById?.(TRANSCRIPT_SEARCH_MODAL_ID);
+    const hadModal = Boolean(modal);
+    safeRemove(modal);
+    const prevTrigger = lastSearchModalTriggerEl;
+    lastSearchModalTriggerEl = null;
+    if (hadModal && prevTrigger && prevTrigger.isConnected !== false && typeof prevTrigger.focus === 'function') {
+      try { prevTrigger.focus(); } catch {}
+    }
+  }
+
+  function buildSearchSnippetElement(container, snippet, matchIndex, matchLength) {
+    const raw = String(snippet || '');
+    const idx = Number(matchIndex);
+    const len = Number(matchLength);
+    if (!Number.isInteger(idx) || !Number.isInteger(len) || idx < 0 || len <= 0 || idx + len > raw.length) {
+      container.textContent = raw;
+      return;
+    }
+    if (idx > 0) container.appendChild(document.createTextNode(raw.slice(0, idx)));
+    const mark = document.createElement('mark');
+    mark.textContent = raw.slice(idx, idx + len);
+    container.appendChild(mark);
+    if (idx + len < raw.length) container.appendChild(document.createTextNode(raw.slice(idx + len)));
+  }
+
+  function locateMessageNodeBySearchHit(hit) {
+    const viewport = getScrollViewport() || document.querySelector?.('main') || document.body;
+    if (!viewport || !hit) return null;
+    if (Number.isInteger(hit.stepIndex) && hit.stepIndex >= 0) {
+      const stepsEls = Array.from(viewport.querySelectorAll?.('[data-testid="user-input-step"], [data-testid="agent-response"]') || []);
+      for (const el of stepsEls) {
+        let f = findReactFiberNode(el);
+        let hops = 0;
+        while (f && hops < 40) {
+          hops++;
+          const metaIdx = f.memoizedProps?.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+          const propIdx = f.memoizedProps?.stepIndex;
+          if (Number(metaIdx) === hit.stepIndex || Number(propIdx) === hit.stepIndex) {
+            return el;
+          }
+          f = f.return;
+        }
+      }
+    }
+    const rawSeg = String(hit.snippet || '').replace(/^…|…$/g, '').trim();
+    const probe = rawSeg.slice(0, 26).toLowerCase();
+    const msgNodes = Array.from(viewport.querySelectorAll?.('[data-testid="user-message"], [data-testid="agent-response"]') || []);
+    if (probe && probe.length >= 4) {
+      const match = msgNodes.find(n => (n.textContent || '').toLowerCase().includes(probe));
+      if (match) return match;
+    }
+    if (Number.isInteger(hit.turnIndex) && hit.turnIndex >= 0) {
+      const userSteps = Array.from(viewport.querySelectorAll?.('[data-testid="user-input-step"]') || []);
+      if (userSteps[hit.turnIndex]) return userSteps[hit.turnIndex];
+    }
+    return null;
+  }
+
+  async function jumpToDesktopSearchHit(hit) {
+    const cid = typeof hit?.conversationId === 'string' ? hit.conversationId.trim() : '';
+    if (!cid || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{3,127}$/.test(cid)) return;
+    closeTranscriptSearchModal();
+    try {
+      const fastViewport = document.querySelector?.('[data-testid="fast-pick-viewport"]');
+      if (fastViewport) {
+        const escEv = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
+        document.dispatchEvent(escEv);
+      }
+    } catch {}
+
+    const currentId = getSessionIdFromLocation() || '';
+    if (currentId !== cid) {
+      let switched = false;
+      try {
+        const openFn = findOpenConversationHandlerFromPage();
+        if (openFn) {
+          openFn(cid);
+          switched = true;
+        }
+      } catch {}
+      if (!switched) {
+        const escCid = escapeCssAttrVal(cid);
+        const row = document.querySelector?.(`[data-testid="conversation-row-sidebar"][data-cascade-id="${escCid}"], [data-cascade-id="${escCid}"]`);
+        if (row && typeof row.click === 'function') {
+          row.click();
+          switched = true;
+        }
+      }
+      if (!switched) {
+        try {
+          const url = new URL(window.location.href);
+          url.pathname = `/c/${encodeURIComponent(cid)}`;
+          window.history.pushState({}, '', url.toString());
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        } catch {}
+      }
+    }
+
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const target = locateMessageNodeBySearchHit(hit);
+      if (target) {
+        try { target.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); } catch {}
+        try {
+          target.classList?.add('ag-search-jump-flash');
+          setTimeout(() => { try { target.classList?.remove('ag-search-jump-flash'); } catch {} }, 1500);
+        } catch {}
+        return;
+      }
+      await new Promise(r => setTimeout(r, 200));
+    }
+    showQuickToast(tr('已切换到该对话，但这条较早消息暂未加载，请向上滚动查看', 'Switched to conversation, but this older message is not loaded yet—scroll up to find it'));
+  }
+
+  function renderSearchHitsIntoList(listEl, results, emptyMsg, opts = {}) {
+    if (!listEl) return;
+    clearDomChildren(listEl);
+    const items = Array.isArray(results) ? results : [];
+    if (!items.length) {
+      if (opts.isNativePanel && !emptyMsg) return;
+      const empty = document.createElement('div');
+      empty.className = 'ag-search-empty';
+      empty.textContent = emptyMsg;
+      listEl.appendChild(empty);
+      return;
+    }
+    if (opts.isNativePanel) {
+      const hdrBar = document.createElement('div');
+      hdrBar.className = 'ag-native-search-hdr';
+      const titleEl = document.createElement('span');
+      titleEl.textContent = tr('历史对话内容匹配', 'Conversation Content Matches');
+      const countEl = document.createElement('span');
+      countEl.textContent = opts.truncated
+        ? tr(`前 ${items.length} 条`, `Top ${items.length}`)
+        : tr(`${items.length} 条`, `${items.length}`);
+      hdrBar.appendChild(titleEl);
+      hdrBar.appendChild(countEl);
+      listEl.appendChild(hdrBar);
+    } else {
+      const sumEl = document.createElement('div');
+      sumEl.className = 'ag-search-summary';
+      sumEl.textContent = tr(
+        `找到 ${items.length} 条${opts.truncated ? '（仅展示前 24 条，可细化关键词）' : ''}`,
+        `${items.length} match(es)${opts.truncated ? ' (first 24 shown—refine query)' : ''}`
+      );
+      listEl.appendChild(sumEl);
+    }
+    const kindLabels = {
+      prompt: tr('提问', 'Prompt'),
+      response: tr('回复', 'Reply'),
+      code: tr('代码', 'Code'),
+      command: tr('命令', 'Cmd'),
+      output: tr('输出', 'Output')
+    };
+    items.forEach((hit, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ag-search-hit';
+      btn.setAttribute('data-ag-enhancer', '1');
+      btn.setAttribute('data-ag-search-ui', '1');
+      if (idx === 0 && !opts.isNativePanel) {
+        btn.setAttribute('data-selected', 'true');
+      }
+
+      const hdr = document.createElement('div');
+      hdr.className = 'ag-search-hit-hdr';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'ag-search-hit-title';
+      titleSpan.textContent = hit.title || String(hit.conversationId || '').slice(0, 8);
+      const kindSpan = document.createElement('span');
+      kindSpan.className = 'ag-search-hit-kind';
+      kindSpan.textContent = kindLabels[hit.kind] || tr('内容', 'Text');
+      hdr.appendChild(titleSpan);
+      hdr.appendChild(kindSpan);
+
+      const snip = document.createElement('div');
+      snip.className = 'ag-search-hit-snippet';
+      buildSearchSnippetElement(snip, hit.snippet, hit.matchIndex, hit.matchLength);
+
+      btn.appendChild(hdr);
+      btn.appendChild(snip);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void jumpToDesktopSearchHit(hit);
+      });
+      listEl.appendChild(btn);
+    });
+  }
+
+  async function runDesktopSearchQuery(query, scope, listEl, opts = {}) {
+    const q = String(query || '').trim();
+    if (!isSearchQueryReady(q)) {
+      renderSearchHitsIntoList(
+        listEl,
+        [],
+        opts.isNativePanel ? '' : tr('输入关键词开始搜索（英文至少 2 个字符）', 'Type at least 2 characters to search'),
+        opts
+      );
+      return;
+    }
+    const tok = ++activeSearchToken;
+    renderSearchHitsIntoList(listEl, [], tr('正在检索历史对话…', 'Searching conversation history…'), opts);
+    const res = await postToLiveHost('/search-transcripts', { query: q, scope, limit: 24 });
+    if (tok !== activeSearchToken) return;
+    if (!res || !res.ok) {
+      renderSearchHitsIntoList(
+        listEl,
+        [],
+        tr('搜索服务暂未就绪，请稍后重试（不影响当前对话）', 'Search service is temporarily unavailable. Please try again shortly.'),
+        opts
+      );
+      return;
+    }
+    renderSearchHitsIntoList(
+      listEl,
+      res.results,
+      tr('未找到匹配的正文、代码或命令', 'No matching text, code, or commands found'),
+      { ...opts, truncated: Boolean(res.truncated) }
+    );
+  }
+
+  function openTranscriptSearchModal(initialQuery = '') {
+    if (!transcriptSearchEnabled || !document.body) return;
+    ensureDocStyle();
+    if (popoverOpen) toggleQuotaPopover(false);
+    if (remotePopoverOpen) toggleRemotePopover(false);
+    closeFileContextMenu();
+    hideQuickBarTooltip();
+    hideTurnFooterTooltip();
+    const prevFocus = (typeof document.activeElement === 'object' ? document.activeElement : null);
+    closeTranscriptSearchModal();
+    lastSearchModalTriggerEl = prevFocus;
+    const { host } = getMeterHostAndShadow();
+    const theme = resolveHostTheme(host);
+
+    const overlay = document.createElement('div');
+    overlay.id = TRANSCRIPT_SEARCH_MODAL_ID;
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', tr('全文检索历史对话', 'Full-text conversation search'));
+    overlay.setAttribute('data-ag-enhancer', '1');
+    overlay.setAttribute('data-ag-search-ui', '1');
+    overlay.setAttribute('data-ag-theme', theme);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) closeTranscriptSearchModal();
+    });
+
+    const card = document.createElement('div');
+    card.className = 'ag-search-card';
+
+    const top = document.createElement('div');
+    top.className = 'ag-search-top';
+    const inp = document.createElement('input');
+    inp.className = 'ag-search-input';
+    inp.type = 'search';
+    inp.placeholder = tr('全文检索历史对话正文、代码块与命令… (Esc 关闭)', 'Search prompts, replies, code blocks, & commands… (Esc)');
+    inp.setAttribute('aria-label', tr('搜索历史对话关键词', 'Search conversation history keywords'));
+    inp.value = String(initialQuery || '');
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ag-search-scope-btn';
+    closeBtn.setAttribute('aria-label', tr('关闭搜索弹窗', 'Close search dialog'));
+    closeBtn.title = tr('关闭 (Esc)', 'Close (Esc)');
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', closeTranscriptSearchModal);
+    top.appendChild(inp);
+    top.appendChild(closeBtn);
+
+    const scopesRow = document.createElement('div');
+    scopesRow.className = 'ag-search-scopes';
+    const scopes = [
+      ['all', tr('全部', 'All')],
+      ['text', tr('正文', 'Text')],
+      ['code', tr('代码与命令', 'Code & Cmd')]
+    ];
+    for (const [val, lbl] of scopes) {
+      const sb = document.createElement('button');
+      sb.type = 'button';
+      sb.className = 'ag-search-scope-btn';
+      sb.setAttribute('data-active', activeSearchScope === val ? 'true' : 'false');
+      sb.textContent = lbl;
+      sb.addEventListener('click', () => {
+        activeSearchScope = val;
+        scopesRow.querySelectorAll('.ag-search-scope-btn').forEach((el, idx) => {
+          el.setAttribute('data-active', scopes[idx][0] === val ? 'true' : 'false');
+        });
+        void runDesktopSearchQuery(inp.value, activeSearchScope, listEl);
+      });
+      scopesRow.appendChild(sb);
+    }
+
+    const listEl = document.createElement('div');
+    listEl.className = 'ag-search-results';
+    renderSearchHitsIntoList(listEl, [], tr('输入关键词开始搜索（英文至少 2 个字符）', 'Type at least 2 characters to search'));
+
+    const moveSelectedHit = (delta) => {
+      const hits = Array.from(listEl.querySelectorAll?.('.ag-search-hit') || []);
+      if (!hits.length) return;
+      let curIdx = hits.findIndex(el => el.getAttribute('data-selected') === 'true');
+      if (curIdx < 0) curIdx = 0;
+      const nextIdx = (curIdx + delta + hits.length) % hits.length;
+      hits.forEach((el, i) => el.setAttribute('data-selected', i === nextIdx ? 'true' : 'false'));
+      try { hits[nextIdx].scrollIntoView?.({ block: 'nearest' }); } catch {}
+    };
+
+    inp.addEventListener('input', () => {
+      clearTimeout(activeSearchTimer);
+      activeSearchTimer = setTimeout(() => {
+        void runDesktopSearchQuery(inp.value, activeSearchScope, listEl);
+      }, 220);
+    });
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTranscriptSearchModal();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        moveSelectedHit(1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        moveSelectedHit(-1);
+      } else if (e.key === 'Enter' && !e.isComposing) {
+        const sel = listEl.querySelector?.('.ag-search-hit[data-selected="true"]') || listEl.querySelector?.('.ag-search-hit');
+        if (sel && typeof sel.click === 'function') {
+          e.preventDefault();
+          sel.click();
+        }
+      }
+    });
+
+    card.appendChild(top);
+    card.appendChild(scopesRow);
+    card.appendChild(listEl);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    setTimeout(() => { try { inp.focus(); } catch {} }, 10);
+    if (isSearchQueryReady(inp.value)) {
+      void runDesktopSearchQuery(inp.value, activeSearchScope, listEl);
+    }
+  }
+
+  function scanNativeSearchOverlay() {
+    if (!transcriptSearchEnabled || !document.querySelector) {
+      safeRemove(document.getElementById?.(NATIVE_SEARCH_PANEL_ID));
+      return;
+    }
+    const viewport = document.querySelector('[data-testid="fast-pick-viewport"]');
+    if (!viewport) {
+      safeRemove(document.getElementById?.(NATIVE_SEARCH_PANEL_ID));
+      return;
+    }
+    const input = viewport.querySelector?.('input');
+    if (!input) return;
+    ensureDocStyle();
+    let card = input.parentElement;
+    while (card && card.parentElement && card !== viewport && !card.querySelector?.('[role="listbox"]')) {
+      card = card.parentElement;
+    }
+    if (!card || card === viewport) card = input.parentElement;
+    if (!card) return;
+
+    let panel = document.getElementById?.(NATIVE_SEARCH_PANEL_ID);
+    const { host } = getMeterHostAndShadow();
+    const surfaceTheme = resolveSurfaceTheme(host);
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = NATIVE_SEARCH_PANEL_ID;
+      panel.setAttribute('data-ag-enhancer', '1');
+      panel.setAttribute('data-ag-search-ui', '1');
+      panel.setAttribute('data-ag-theme', surfaceTheme);
+      card.appendChild(panel);
+    } else if (panel.getAttribute('data-ag-theme') !== surfaceTheme) {
+      panel.setAttribute('data-ag-theme', surfaceTheme);
+    }
+    if (!input.dataset.agTranscriptBound) {
+      input.dataset.agTranscriptBound = '1';
+      input.addEventListener('input', () => {
+        clearTimeout(activeSearchTimer);
+        const q = String(input.value || '').trim();
+        if (!isSearchQueryReady(q)) {
+          const p = document.getElementById?.(NATIVE_SEARCH_PANEL_ID);
+          if (p) clearDomChildren(p);
+          return;
+        }
+        activeSearchTimer = setTimeout(() => {
+          const p = document.getElementById?.(NATIVE_SEARCH_PANEL_ID);
+          if (p) void runDesktopSearchQuery(q, 'all', p, { isNativePanel: true });
+        }, 220);
+      });
+    }
+  }
+
+  // ---- 2) 已发消息原地编辑重发 ----
+  let inlineEditSubmitting = false;
+
+  function clearInlineEditUi() {
+    hideTurnFooterTooltip();
+    if (!inlineEditSubmitting) safeRemove(document.getElementById?.(INLINE_EDIT_BOX_ID));
+    document.querySelectorAll?.('.ag-inline-edit-btn').forEach(safeRemove);
+    document.querySelectorAll?.('.ag-inline-edit-recovery-banner').forEach(safeRemove);
+  }
+
+  function closeInlineEditBox(force = false) {
+    if (inlineEditSubmitting && !force) return;
+    safeRemove(document.getElementById?.(INLINE_EDIT_BOX_ID));
+  }
+
+  function showInlineEditRecoveryBanner(text, theme) {
+    if (!document.body) return;
+    document.querySelectorAll?.('.ag-inline-edit-recovery-banner').forEach(safeRemove);
+    const banner = document.createElement('div');
+    banner.className = 'ag-inline-edit-recovery-banner';
+    banner.setAttribute('data-ag-enhancer', '1');
+    banner.setAttribute('data-ag-edit-ui', '1');
+    banner.setAttribute('data-ag-theme', theme || 'dark');
+
+    const msgEl = document.createElement('div');
+    msgEl.textContent = tr(
+      '旧对话已撤回，但自动重发失败。为避免丢失你的修改内容，请点击下方按钮复制：',
+      'Previous turns were reverted, but auto-resend failed. Copy your edited text below so it is not lost:'
+    );
+
+    const acts = document.createElement('div');
+    acts.className = 'ag-inline-edit-recovery-acts';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'ag-inline-edit-submit';
+    copyBtn.textContent = tr('复制修改内容', 'Copy Edited Text');
+    copyBtn.addEventListener('click', async () => {
+      const ok = await copyToClipboard(text);
+      showQuickToast(
+        ok ? tr('已复制到剪贴板，粘贴到输入框即可发送', 'Copied to clipboard—paste into the composer') : tr('复制受限，请手动全选下方草稿', 'Copy failed'),
+        { isError: !ok, durationMs: 5000 }
+      );
+      if (ok) safeRemove(banner);
+    });
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'ag-inline-edit-cancel';
+    dismissBtn.textContent = tr('关闭', 'Dismiss');
+    dismissBtn.addEventListener('click', () => safeRemove(banner));
+    acts.appendChild(dismissBtn);
+    acts.appendChild(copyBtn);
+
+    banner.appendChild(msgEl);
+    banner.appendChild(acts);
+    document.body.appendChild(banner);
+  }
+
+  function openInlineEditForStep(stepEl) {
+    if (!inlineMessageEditEnabled || !stepEl) return;
+    if (inlineEditSubmitting) {
+      showQuickToast(tr('正在处理上一条重发，请稍候…', 'Previous resend is still in progress…'));
+      return;
+    }
+    ensureDocStyle();
+    closeInlineEditBox();
+    const info = inspectUserStepFiber(stepEl);
+    if (!info.cascadeId || info.stepIndex === null || typeof info.stepHandler?.revertToIndex !== 'function') {
+      showQuickToast(tr('当前消息暂不支持原地编辑', 'This message cannot be edited right now'));
+      return;
+    }
+    const { host } = getMeterHostAndShadow();
+    const theme = resolveSurfaceTheme(host);
+    const initialLocCid = getSessionIdFromLocation() || '';
+
+    const box = document.createElement('div');
+    box.id = INLINE_EDIT_BOX_ID;
+    box.setAttribute('data-ag-enhancer', '1');
+    box.setAttribute('data-ag-edit-ui', '1');
+    box.setAttribute('data-ag-theme', theme);
+
+    const tip = document.createElement('div');
+    tip.className = 'ag-inline-edit-tip';
+    tip.textContent = tr(
+      '重发会撤回此条之后的全部对话记录，再按新内容重新生成（默认保留本地代码改动）',
+      'Resending reverts this turn and all later messages before regenerating (keeps local files by default)'
+    );
+
+    const ta = document.createElement('textarea');
+    ta.className = 'ag-inline-edit-ta';
+    ta.setAttribute('aria-label', tr('编辑已发消息内容', 'Edit sent message'));
+    ta.value = info.rawText || '';
+
+    const errEl = document.createElement('div');
+    errEl.className = 'ag-inline-edit-err';
+    errEl.hidden = true;
+
+    const bar = document.createElement('div');
+    bar.className = 'ag-inline-edit-bar';
+
+    const optLbl = document.createElement('label');
+    optLbl.className = 'ag-inline-edit-opt';
+    const chkOnlyConv = document.createElement('input');
+    chkOnlyConv.type = 'checkbox';
+    chkOnlyConv.checked = true;
+    const optTxt = document.createElement('span');
+    optTxt.textContent = tr(
+      '仅撤回对话记录，保留本地代码改动（取消勾选将同时回滚文件）',
+      'Revert conversation only and keep local file edits (uncheck to also roll back files)'
+    );
+    optLbl.appendChild(chkOnlyConv);
+    optLbl.appendChild(optTxt);
+
+    const btns = document.createElement('div');
+    btns.className = 'ag-inline-edit-btns';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'ag-inline-edit-cancel';
+    cancelBtn.title = tr('取消 (Esc)', 'Cancel (Esc)');
+    cancelBtn.textContent = tr('取消', 'Cancel');
+    cancelBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeInlineEditBox();
+    });
+
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.className = 'ag-inline-edit-submit';
+    submitBtn.title = tr('保存并重发 (⌘/Ctrl+Enter)', 'Save & Resend (⌘/Ctrl+Enter)');
+    submitBtn.textContent = tr('保存并重发', 'Save & Resend');
+
+    let dangerConfirmArmed = false;
+    let hasReverted = false;
+
+    const resetDangerConfirm = () => {
+      if (!dangerConfirmArmed) return;
+      dangerConfirmArmed = false;
+      submitBtn.removeAttribute('data-danger-confirm');
+      submitBtn.textContent = tr('保存并重发', 'Save & Resend');
+      if (errEl.getAttribute('data-danger-warn') === '1') {
+        errEl.hidden = true;
+        errEl.removeAttribute('data-danger-warn');
+      }
+    };
+
+    chkOnlyConv.addEventListener('change', () => {
+      if (chkOnlyConv.checked) resetDangerConfirm();
+    });
+    ta.addEventListener('input', resetDangerConfirm);
+
+    const setControlsDisabled = (disabled) => {
+      ta.disabled = disabled;
+      chkOnlyConv.disabled = disabled;
+      cancelBtn.disabled = disabled;
+      submitBtn.disabled = disabled;
+    };
+
+    const handleSubmit = async () => {
+      if (inlineEditSubmitting) return;
+      const nextText = String(ta.value || '').trim();
+      if (!nextText) {
+        errEl.hidden = false;
+        errEl.removeAttribute('data-danger-warn');
+        errEl.textContent = tr('消息内容不能为空', 'Message cannot be empty');
+        return;
+      }
+      const curLocCid = getSessionIdFromLocation() || '';
+      if ((initialLocCid && curLocCid && curLocCid !== initialLocCid) || ('isConnected' in stepEl && !stepEl.isConnected && !hasReverted)) {
+        errEl.hidden = false;
+        errEl.removeAttribute('data-danger-warn');
+        errEl.textContent = tr('当前已切换到其他会话，为防止误撤回已中止操作', 'Switched to another conversation—aborted to prevent accidental revert');
+        return;
+      }
+      if (!hasReverted && isAssistantBusy()) {
+        errEl.hidden = false;
+        errEl.removeAttribute('data-danger-warn');
+        errEl.textContent = tr('智能体正在生成中，请等当前回复结束后再编辑重发', 'Assistant is currently busy—wait until it finishes before editing');
+        return;
+      }
+      const conversationOnly = Boolean(chkOnlyConv.checked);
+      if (!hasReverted && !conversationOnly && !dangerConfirmArmed) {
+        dangerConfirmArmed = true;
+        submitBtn.setAttribute('data-danger-confirm', '1');
+        submitBtn.textContent = tr('确认同时回滚本地代码并重发', 'Confirm Rollback Files & Resend');
+        errEl.hidden = false;
+        errEl.setAttribute('data-danger-warn', '1');
+        errEl.textContent = tr(
+          '警告：已取消「仅撤回对话」，确认后将连同此轮之后的本地文件修改一并回滚！请再次点击确认。',
+          'Warning: Local file edits after this turn will also be rolled back. Click again to confirm.'
+        );
+        return;
+      }
+
+      inlineEditSubmitting = true;
+      setControlsDisabled(true);
+      submitBtn.textContent = tr('重发中…', 'Resending…');
+      errEl.hidden = true;
+      errEl.removeAttribute('data-danger-warn');
+
+      try {
+        try { sessionStorage?.setItem?.('ag_inline_edit_recovery', nextText); } catch {}
+
+        if (!hasReverted) {
+          try {
+            await info.stepHandler.revertToIndex(info.cascadeId, info.stepIndex, {
+              conversationOnly
+            });
+            hasReverted = true;
+          } catch {
+            submitBtn.textContent = dangerConfirmArmed
+              ? tr('确认同时回滚本地代码并重发', 'Confirm Rollback Files & Resend')
+              : tr('保存并重发', 'Save & Resend');
+            errEl.hidden = false;
+            errEl.textContent = tr(
+              '未能撤回这条对话，原记录和本地代码均未受影响，请稍后重试',
+              'Could not revert this turn. Your conversation and local files are unchanged—please retry.'
+            );
+            return;
+          }
+          if ('isConnected' in stepEl) {
+            const waitDeadline = Date.now() + 350;
+            while (stepEl.isConnected && Date.now() < waitDeadline) {
+              await new Promise(r => setTimeout(r, 25));
+            }
+            await new Promise(r => setTimeout(r, 80));
+          } else {
+            await new Promise(r => setTimeout(r, 20));
+          }
+        }
+
+        try {
+          const prevComposerDraft = getComposerDraftText();
+          if (prevComposerDraft && prevComposerDraft !== nextText) {
+            try { sessionStorage?.setItem?.('ag_inline_edit_prev_composer', prevComposerDraft); } catch {}
+          }
+          const filled = await fillComposerText(nextText, { preserveNewlines: true });
+          if (!filled) {
+            throw new Error(tr('未找到可用的聊天输入框', 'Composer input unavailable'));
+          }
+          const sent = await submitCurrentComposer({ allowEnterFallback: true, checkBusyOnEnter: false });
+          if (!sent?.ok) {
+            throw new Error(sent?.error || tr('发送触发未成功', 'Send trigger failed'));
+          }
+          try { sessionStorage?.removeItem?.('ag_inline_edit_recovery'); } catch {}
+          closeInlineEditBox(true);
+        } catch (err) {
+          submitBtn.textContent = tr('重新发送', 'Retry Send');
+          const detail = String(err?.message || '').trim();
+          const msg = detail
+            ? tr(`发送失败（已保留编辑草稿）：${detail}`, `Send failed (draft kept): ${detail}`)
+            : tr('发送失败（已保留编辑草稿）', 'Send failed (draft kept)');
+          errEl.hidden = false;
+          errEl.textContent = msg;
+          if (stepEl.isConnected === false) {
+            const copied = await copyToClipboard(nextText);
+            if (copied) {
+              showQuickToast(
+                tr('旧对话已撤回，但自动重发失败；修改后的内容已复制到剪贴板，粘贴到输入框即可发送', 'Previous turns were reverted, but auto-send failed. Your edited text was copied to the clipboard—paste and send it.'),
+                { isError: true, durationMs: 7000 }
+              );
+            } else {
+              showQuickToast(
+                tr('旧对话已撤回，但自动重发失败；请点击右下角浮条复制你的修改内容', 'Previous turns were reverted, but auto-send failed. Use the recovery banner to copy your text.'),
+                { isError: true, durationMs: 7000 }
+              );
+              showInlineEditRecoveryBanner(nextText, theme);
+            }
+          } else {
+            showQuickToast(msg, { isError: true, durationMs: 7000 });
+          }
+        }
+      } finally {
+        inlineEditSubmitting = false;
+        setControlsDisabled(false);
+      }
+    };
+
+    submitBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      return handleSubmit();
+    });
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeInlineEditBox();
+      }
+    });
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeInlineEditBox();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleSubmit();
+      }
+    });
+
+    btns.appendChild(cancelBtn);
+    btns.appendChild(submitBtn);
+    bar.appendChild(optLbl);
+    bar.appendChild(btns);
+    box.appendChild(tip);
+    box.appendChild(ta);
+    box.appendChild(errEl);
+    box.appendChild(bar);
+    stepEl.appendChild(box);
+    try { box.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }); } catch {}
+    setTimeout(() => {
+      try {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      } catch {}
+    }, 10);
+  }
+
+  function scanInlineMessageEditButtons() {
+    if (!inlineMessageEditEnabled) {
+      clearInlineEditUi();
+      return;
+    }
+    if (!document.querySelectorAll) return;
+    ensureDocStyle();
+    const actionBars = Array.from(document.querySelectorAll('[data-testid="user-message-actions"]'));
+    const editLabel = tr('编辑并重发', 'Edit & Resend');
+    for (const bar of actionBars) {
+      const existingBtn = bar.querySelector?.('.ag-inline-edit-btn');
+      if (existingBtn) {
+        if (existingBtn.getAttribute?.('aria-label') !== editLabel) {
+          existingBtn.setAttribute?.('aria-label', editLabel);
+        }
+        continue;
+      }
+      const stepEl = bar.closest?.('[data-testid="user-input-step"]');
+      if (!stepEl) continue;
+      const info = inspectUserStepFiber(stepEl);
+      if (info.stepHandler?.isViewOnlyMode?.()) continue;
+      if (!info.cascadeId || info.stepIndex === null || typeof info.stepHandler?.revertToIndex !== 'function') continue;
+
+      const hostGroup = bar.querySelector?.('div.flex') || bar;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ag-inline-edit-btn';
+      btn.setAttribute('data-ag-enhancer', '1');
+      btn.setAttribute('data-ag-edit-ui', '1');
+      btn.setAttribute('aria-label', editLabel);
+      btn.innerHTML = '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
+      const showEditTip = () => showTurnFooterTooltip(btn, {
+        kind: 'compact',
+        text: tr('编辑并重发（默认仅撤回对话，保留本地代码改动）', 'Edit & Resend (reverts conversation only by default)')
+      });
+      const hideEditTip = () => {
+        if (turnFooterTooltipAnchor === btn) hideTurnFooterTooltip();
+      };
+      btn.addEventListener('mouseenter', showEditTip);
+      btn.addEventListener('focus', showEditTip);
+      btn.addEventListener('mouseleave', hideEditTip);
+      btn.addEventListener('blur', hideEditTip);
+      btn.addEventListener('click', (e) => {
+        hideTurnFooterTooltip();
+        e.preventDefault();
+        e.stopPropagation();
+        openInlineEditForStep(stepEl);
+      });
+      hostGroup.appendChild(btn);
+    }
+  }
+
+  // ---- 3) 每轮回复底部极简耗费统计条 ----
+  const TURN_STATS_CACHE_MAX = 32;
+  const turnStatsCache = new Map();
+  const turnStatsInFlight = new Map();
+  let lastTurnStatsFetchAt = 0;
+  let lastTurnFooterCid = '';
+  let turnFooterTooltipAnchor = null;
+
+  function clearDomChildren(el) {
+    if (!el) return;
+    while (el.firstChild) safeRemove(el.firstChild);
+    if (Array.isArray(el.children) && el.children.length > 0) {
+      for (const child of Array.from(el.children)) safeRemove(child);
+    }
+    el.textContent = '';
+  }
+
+  function hideTurnFooterTooltip() {
+    turnFooterTooltipAnchor = null;
+    const tip = document.getElementById?.(TURN_FOOTER_TOOLTIP_ID);
+    if (tip) tip.hidden = true;
+  }
+
+  function ensureTurnFooterTooltipEl() {
+    let tip = document.getElementById?.(TURN_FOOTER_TOOLTIP_ID);
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.id = TURN_FOOTER_TOOLTIP_ID;
+      tip.setAttribute('role', 'tooltip');
+      tip.setAttribute('data-ag-enhancer', '1');
+      tip.hidden = true;
+      (document.body || document.documentElement)?.appendChild(tip);
+    }
+    return tip;
+  }
+
+  function clearTipChildren(tip) {
+    clearDomChildren(tip);
+  }
+
+  function addTurnTooltipRow(grid, label, value) {
+    const row = document.createElement('div');
+    row.className = 'ag-tftip-row';
+    const kEl = document.createElement('span');
+    kEl.className = 'ag-tftip-k';
+    kEl.textContent = label;
+    const vEl = document.createElement('span');
+    vEl.className = 'ag-tftip-v';
+    vEl.textContent = value;
+    row.appendChild(kEl);
+    row.appendChild(vEl);
+    grid.appendChild(row);
+  }
+
+  function positionTurnFooterTooltip(tip, anchorEl) {
+    try {
+      if (typeof anchorEl?.getBoundingClientRect !== 'function') return;
+      const rect = anchorEl.getBoundingClientRect();
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const tipW = tip.offsetWidth || 260;
+      const tipH = tip.offsetHeight || 110;
+      let left = Math.max(12, Math.min(vw - tipW - 12, Math.round(rect.left || 12)));
+      const spaceAbove = Math.max(0, Math.round((rect.top || 0) - 8));
+      const spaceBelow = Math.max(0, Math.round(vh - (rect.bottom || 0) - 8));
+      let top;
+      if (spaceAbove >= tipH + 7 || spaceAbove >= spaceBelow) {
+        top = Math.round((rect.top || 0) - tipH - 7);
+      } else {
+        top = Math.round((rect.bottom || 0) + 7);
+      }
+      if (top < 8 || top + tipH > vh - 8) {
+        const altTop = Math.max(8, Math.min(vh - tipH - 8, Math.round((rect.top || 0) - Math.round(tipH / 2))));
+        if ((rect.right || 0) + tipW + 16 <= vw) {
+          left = Math.round((rect.right || 0) + 8);
+          top = altTop;
+        } else if ((rect.left || 0) - tipW - 16 >= 8) {
+          left = Math.round((rect.left || 0) - tipW - 8);
+          top = altTop;
+        } else {
+          top = spaceBelow >= spaceAbove
+            ? Math.min(vh - tipH - 8, Math.round((rect.bottom || 0) + 7))
+            : Math.max(8, Math.round((rect.top || 0) - tipH - 7));
+          top = Math.max(8, Math.min(vh - tipH - 8, top));
+        }
+      }
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    } catch {}
+  }
+
+  function formatTurnDuration(secVal) {
+    const sec = Math.max(0, Number(secVal) || 0);
+    if (sec >= 60) {
+      const m = Math.floor(sec / 60);
+      const s = Math.round(sec % 60);
+      return tr(`${m}分${s}秒`, `${m}m ${s}s`);
+    }
+    return `${Number(sec.toFixed(1))}s`;
+  }
+
+  function showTurnFooterTooltip(anchorEl, payload) {
+    if (disposed || !anchorEl || !payload) return;
+    ensureDocStyle();
+    const { host } = getMeterHostAndShadow();
+    const theme = resolveHostTheme(host);
+    const tip = ensureTurnFooterTooltipEl();
+    clearTipChildren(tip);
+
+    if (payload.kind === 'compact') {
+      tip.setAttribute('data-mode', 'compact');
+      const compactDiv = document.createElement('div');
+      compactDiv.className = 'ag-tftip-compact';
+      compactDiv.textContent = String(payload.text || '');
+      tip.appendChild(compactDiv);
+    } else if (payload.kind === 'turn' && payload.stat) {
+      const stat = payload.stat;
+      tip.removeAttribute?.('data-mode');
+
+      const head = document.createElement('div');
+      head.className = 'ag-tftip-head';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'ag-tftip-title';
+      titleSpan.textContent = stat.model || tr('未知模型', 'Unknown model');
+      const badgeSpan = document.createElement('span');
+      badgeSpan.className = 'ag-tftip-badge';
+      badgeSpan.textContent = tr(
+        `${stat.callCount} 次调用`,
+        `${stat.callCount} ${stat.callCount === 1 ? 'call' : 'calls'}`
+      );
+      head.appendChild(titleSpan);
+      head.appendChild(badgeSpan);
+      tip.appendChild(head);
+
+      if (Array.isArray(stat.models) && stat.models.length > 0 && (stat.isOrchestrator || stat.models.length > 1)) {
+        const subList = document.createElement('div');
+        subList.className = 'ag-tftip-sublist';
+        const MAX_SUB_MODELS = 6;
+        const shownModels = stat.models.slice(0, MAX_SUB_MODELS);
+        for (const subM of shownModels) {
+          const subRow = document.createElement('div');
+          subRow.className = 'ag-tftip-subrow';
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'ag-tftip-subname';
+          nameSpan.textContent = `${subM.model || tr('未知模型', 'Unknown model')} ×${subM.callCount}`;
+          const valSpan = document.createElement('span');
+          valSpan.className = 'ag-tftip-subval';
+          valSpan.textContent = tr(
+            `入 ${formatCompactK(subM.inputTokens)} / 出 ${formatCompactK(subM.outputTokens)}`,
+            `In ${formatCompactK(subM.inputTokens)} / Out ${formatCompactK(subM.outputTokens)}`
+          );
+          subRow.appendChild(nameSpan);
+          subRow.appendChild(valSpan);
+          subList.appendChild(subRow);
+        }
+        if (stat.models.length > MAX_SUB_MODELS) {
+          const rest = stat.models.length - MAX_SUB_MODELS;
+          const moreRow = document.createElement('div');
+          moreRow.className = 'ag-tftip-subrow';
+          const moreSpan = document.createElement('span');
+          moreSpan.className = 'ag-tftip-subval';
+          moreSpan.textContent = tr(`另有 ${rest} 个子模型调用`, `+${rest} more model(s)`);
+          moreRow.appendChild(moreSpan);
+          subList.appendChild(moreRow);
+        }
+        tip.appendChild(subList);
+      }
+
+      const grid = document.createElement('div');
+      grid.className = 'ag-tftip-grid';
+      const inputNum = Number(stat.inputTokens) || 0;
+      const cachedNum = Number(stat.cachedTokens) || 0;
+      const inputVal = (stat.cacheHitRate !== null && stat.cacheHitRate !== undefined)
+        ? tr(`${inputNum.toLocaleString()}（含缓存 ${cachedNum.toLocaleString()} · ${stat.cacheHitRate}%）`, `${inputNum.toLocaleString()} (cached ${cachedNum.toLocaleString()} · ${stat.cacheHitRate}%)`)
+        : (cachedNum > 0
+          ? tr(`${inputNum.toLocaleString()}（含缓存 ${cachedNum.toLocaleString()}）`, `${inputNum.toLocaleString()} (cached ${cachedNum.toLocaleString()})`)
+          : inputNum.toLocaleString());
+      addTurnTooltipRow(grid, tr('输入', 'Input'), inputVal);
+
+      const outputNum = Number(stat.outputTokens) || 0;
+      const thinkingNum = Number(stat.thinkingTokens) || 0;
+      const outputVal = thinkingNum > 0
+        ? tr(`${outputNum.toLocaleString()}（含思考 ${thinkingNum.toLocaleString()}）`, `${outputNum.toLocaleString()} (thinking ${thinkingNum.toLocaleString()})`)
+        : outputNum.toLocaleString();
+      addTurnTooltipRow(grid, tr('输出', 'Output'), outputVal);
+
+      if (stat.tps && stat.durationSec > 0) {
+        addTurnTooltipRow(grid, tr('速率 / 耗时', 'Speed / Time'), `${stat.tps} tok/s · ${formatTurnDuration(stat.durationSec)}`);
+      } else if (stat.durationSec > 0) {
+        addTurnTooltipRow(grid, tr('耗时', 'Duration'), formatTurnDuration(stat.durationSec));
+      }
+      if (showApiReferenceCostPref && (stat.isPriced || stat.partialPriced)) {
+        const costLabel = stat.partialPriced
+          ? tr('API 参考费用（部分计价）', 'API ref cost (partial)')
+          : tr('API 参考费用', 'API ref cost');
+        const costStr = `${stat.partialPriced ? '≈' : ''}${formatTurnCostLabel(stat.costUSD, { compact: false })}`;
+        addTurnTooltipRow(grid, costLabel, costStr);
+      }
+      tip.appendChild(grid);
+    } else {
+      return;
+    }
+
+    tip.setAttribute('data-ag-theme', theme);
+    tip.hidden = false;
+    turnFooterTooltipAnchor = anchorEl;
+    positionTurnFooterTooltip(tip, anchorEl);
+  }
+
+  function clearTurnFooterUi() {
+    hideTurnFooterTooltip();
+    document.querySelectorAll?.('[data-ag-turn-footer="1"]').forEach(safeRemove);
+  }
+
+  function formatCompactK(num) {
+    const n = Math.max(0, Number(num) || 0);
+    if (n >= 999950) return `${(n / 1000000).toFixed(2)}M`;
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+    return String(n);
+  }
+
+  function formatTurnCostLabel(costUSD, opts = {}) {
+    const usd = Number(costUSD) || 0;
+    const usdStr = usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
+    try {
+      const plan = window.__AGContextMeter?.getPlanSettings?.();
+      const core = globalThis.__AGContextMeterCore;
+      if (plan?.currency === 'CNY' && typeof core?.convertToCNY === 'function') {
+        const cny = Number(core.convertToCNY(usd)) || 0;
+        const cnyStr = cny < 0.01 ? `¥${cny.toFixed(4)}` : `¥${cny.toFixed(2)}`;
+        return opts.compact ? cnyStr : `${cnyStr} (${usdStr})`;
+      }
+    } catch {}
+    return usdStr;
+  }
+
+  function findPrecedingUserStep(respEl) {
+    let cur = respEl?.previousElementSibling;
+    let guard = 0;
+    while (cur && guard < 12) {
+      guard++;
+      if (cur.getAttribute?.('data-testid') === 'user-input-step' || cur.matches?.('[data-testid="user-input-step"]')) return cur;
+      const inner = cur.querySelector?.('[data-testid="user-input-step"]');
+      if (inner) return inner;
+      if (cur.getAttribute?.('data-testid') === 'agent-response' || cur.matches?.('[data-testid="agent-response"]')) break;
+      cur = cur.previousElementSibling;
+    }
+    return null;
+  }
+
+  function findTurnStatByRange(turns, stepIdx) {
+    if (!Number.isInteger(stepIdx) || stepIdx < 0) return null;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const t = turns[i];
+      if (stepIdx >= t.startStep && stepIdx <= t.endStep) return t;
+    }
+    return null;
+  }
+
+  function renderTurnFootersForPage(turns) {
+    if (!turnFooterStatsEnabled || !Array.isArray(turns) || !turns.length) return;
+    if (!document.querySelectorAll) return;
+    ensureDocStyle();
+
+    const byStepIdx = new Map();
+    for (const t of turns) {
+      if (Number.isInteger(t?.userStepIndex)) byStepIdx.set(t.userStepIndex, t);
+    }
+
+    const userStepEls = Array.from(document.querySelectorAll('[data-testid="user-input-step"]'));
+    let hasRealFiberIndices = false;
+    for (const u of userStepEls) {
+      if (inspectUserStepFiber(u).stepIndex !== null) {
+        hasRealFiberIndices = true;
+        break;
+      }
+    }
+
+    const resps = Array.from(document.querySelectorAll('[data-testid="agent-response"]'));
+    const hasFoldedEarlierTurns = turns.length > resps.length && turns.some(t => Number(t?.userStepIndex) > 0);
+    let seqTurn = 0;
+    for (const resp of resps) {
+      const nextEl = resp.nextElementSibling;
+      const isToolbar = Boolean(
+        nextEl &&
+        (nextEl.tagName === 'FIELDSET' || nextEl.getAttribute?.('aria-label') === 'Response actions' || nextEl.querySelector?.('[data-testid="cascade-system-message-toolbar"]'))
+      );
+      if (!isToolbar) continue;
+
+      const hostTarget = nextEl.querySelector?.('[data-testid="cascade-system-message-toolbar"]') || nextEl;
+      hostTarget.classList?.add?.('ag-turn-footer-host');
+      const existing = hostTarget.querySelector?.('[data-ag-turn-footer="1"]');
+
+      const userStep = findPrecedingUserStep(resp);
+      let stat = null;
+      if (userStep) {
+        const info = inspectUserStepFiber(userStep);
+        if (info.stepIndex !== null && byStepIdx.has(info.stepIndex)) {
+          stat = byStepIdx.get(info.stepIndex);
+        }
+      }
+      if (!stat) {
+        const respInfo = inspectUserStepFiber(resp.firstElementChild || resp);
+        if (respInfo.stepIndex !== null) {
+          stat = byStepIdx.get(respInfo.stepIndex) || findTurnStatByRange(turns, respInfo.stepIndex);
+        }
+      }
+      if (!stat && !hasRealFiberIndices && !hasFoldedEarlierTurns && turns[seqTurn]) {
+        stat = turns[seqTurn];
+      }
+      seqTurn++;
+      if (!stat) {
+        if (existing) safeRemove(existing);
+        continue;
+      }
+
+      const sig = `${stat.model}:${stat.callCount}:${stat.inputTokens}:${stat.outputTokens}:${stat.costUSD}:${stat.partialPriced}:${showApiReferenceCostPref}:${uiLang}`;
+      if (existing && existing.getAttribute('data-ag-turn-sig') === sig) continue;
+      if (existing) {
+        if (turnFooterTooltipAnchor === existing) hideTurnFooterTooltip();
+        safeRemove(existing);
+      }
+
+      const bar = document.createElement('div');
+      bar.className = 'ag-turn-footer-bar';
+      bar.setAttribute('tabindex', '0');
+      bar.setAttribute('data-ag-enhancer', '1');
+      bar.setAttribute('data-ag-turn-footer', '1');
+      bar.setAttribute('data-ag-turn-sig', sig);
+
+      const parts = [];
+      if (stat.model) parts.push(stat.model);
+      if (stat.cacheHitRate !== null && stat.cacheHitRate !== undefined) {
+        parts.push(tr(`缓存 ${stat.cacheHitRate}%`, `Cache ${stat.cacheHitRate}%`));
+      }
+      parts.push(tr(
+        `入 ${formatCompactK(stat.inputTokens)} / 出 ${formatCompactK(stat.outputTokens)}`,
+        `In ${formatCompactK(stat.inputTokens)} / Out ${formatCompactK(stat.outputTokens)}`
+      ));
+      if (showApiReferenceCostPref && (stat.isPriced || stat.partialPriced)) {
+        parts.push(`${stat.partialPriced ? '≈' : ''}${formatTurnCostLabel(stat.costUSD, { compact: true })}`);
+      }
+      bar.textContent = parts.join(' · ');
+      bar.__agTurnStat = stat;
+      const showTurnTip = () => showTurnFooterTooltip(bar, { kind: 'turn', stat: bar.__agTurnStat });
+      const hideTurnTip = () => {
+        if (turnFooterTooltipAnchor === bar) hideTurnFooterTooltip();
+      };
+      bar.addEventListener('mouseenter', showTurnTip);
+      bar.addEventListener('focus', showTurnTip);
+      bar.addEventListener('mouseleave', hideTurnTip);
+      bar.addEventListener('blur', hideTurnTip);
+      bar.addEventListener('mousedown', () => hideTurnFooterTooltip());
+      hostTarget.appendChild(bar);
+    }
+  }
+
+  function setBoundedTurnStatsCache(cid, val) {
+    if (turnStatsCache.has(cid)) turnStatsCache.delete(cid);
+    turnStatsCache.set(cid, val);
+    while (turnStatsCache.size > TURN_STATS_CACHE_MAX) {
+      const oldest = turnStatsCache.keys().next().value;
+      if (!oldest) break;
+      turnStatsCache.delete(oldest);
+    }
+  }
+
+  async function scanTurnFooterStats(force = false) {
+    if (!turnFooterStatsEnabled || disposed) return;
+    const cid = getSessionIdFromLocation() || '';
+    if (lastTurnFooterCid && cid !== lastTurnFooterCid) {
+      hideTurnFooterTooltip();
+    }
+    lastTurnFooterCid = cid;
+    if (!cid || !/^[0-9a-fA-F-]{8,64}$/.test(cid)) return;
+    const now = Date.now();
+    const cached = turnStatsCache.get(cid);
+    if (cached?.turns?.length) {
+      renderTurnFootersForPage(cached.turns);
+    }
+    if (!force && now - lastTurnStatsFetchAt < 4000) return;
+    if (turnStatsInFlight.has(cid)) return;
+    lastTurnStatsFetchAt = now;
+    const p = postToLiveHost('/turn-stats', {
+      id: cid,
+      knownRevision: cached?.revision || ''
+    }).then((res) => {
+      if (disposed || !turnFooterStatsEnabled) return;
+      if ((getSessionIdFromLocation() || '') !== cid) return;
+      if (!res || !res.ok) return;
+      if (res.unchanged && cached?.turns) {
+        renderTurnFootersForPage(cached.turns);
+        return;
+      }
+      if (Array.isArray(res.turns)) {
+        setBoundedTurnStatsCache(cid, { revision: res.revision || '', turns: res.turns });
+        renderTurnFootersForPage(res.turns);
+      }
+    }).finally(() => {
+      if (turnStatsInFlight.get(cid) === p) turnStatsInFlight.delete(cid);
+    });
+    turnStatsInFlight.set(cid, p);
+    await p;
+  }
+
   let lastQuotaFetchAt = 0;
   function tickEnhancer() {
     if (disposed) return;
+    if (turnFooterTooltipAnchor && turnFooterTooltipAnchor.isConnected === false) {
+      hideTurnFooterTooltip();
+    }
     applyEnhancerFeatureVisibility();
     ensurePromptOptimizerControls();
     ensureNextStepGhost();
     ensureFileViewerEditor();
     scanHighRiskCommands();
     scanLongFoldables();
+    scanNativeSearchOverlay();
+    scanInlineMessageEditButtons();
+    if (turnFooterStatsEnabled) void scanTurnFooterStats(false);
     if (dockBadgeEnabled) {
       updateDockUnreadTracker(Date.now());
       reportDockStateIfNeeded(false);
@@ -9072,8 +10981,10 @@
     safeRemove(document.getElementById(FILE_CTX_TOAST_ID));
     hideNextStepGhost();
     hideQuickBarTooltip();
+    hideTurnFooterTooltip();
     safeRemove(document.getElementById(NEXT_STEP_TOOLTIP_ID));
     safeRemove(document.getElementById(QUICK_BAR_TOOLTIP_ID));
+    safeRemove(document.getElementById(TURN_FOOTER_TOOLTIP_ID));
     safeRemove(document.getElementById(NEXT_STEP_GHOST_ID));
     safeRemove(document.getElementById(PROMPT_OPT_WRAP_ID));
     if (fileEditorState.active) exitFileEditor(false);
@@ -9092,6 +11003,12 @@
     safeRemove(document.getElementById(QUICK_BAR_ID));
     safeRemove(document.getElementById(CHAT_NAV_ID));
     clearAllLongFolds();
+    clearSearchEnhancerUi();
+    clearInlineEditUi();
+    clearTurnFooterUi();
+    turnStatsCache.clear();
+    turnStatsInFlight.clear();
+    inlineEditSubmitting = false;
     document.querySelectorAll('.ag-risk-banner').forEach(safeRemove);
     document.querySelectorAll('[data-ag-risk-card]').forEach((el) => el.removeAttribute('data-ag-risk-card'));
     document.querySelectorAll('[data-ag-shortcut]').forEach((el) => el.removeAttribute('data-ag-shortcut'));
@@ -9111,7 +11028,7 @@
     const results = [];
     const buttons = container.querySelectorAll('button');
     for (const btn of buttons) {
-      if (btn.closest(`#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_CTX_MENU_ID}, .surface-composer, .ag-fold-bar, [data-ag-fold-ui="1"], [data-agy-hans-ui], [data-agy-context-capsule], [data-testid="thinking-collapsible-trigger"], [data-testid="conversation-row-sidebar"], [data-testid="interaction-takeover-card"], [data-testid="ask-question-entry-readonly"]`)) {
+      if (btn.closest(`#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_CTX_MENU_ID}, #${TRANSCRIPT_SEARCH_MODAL_ID}, #${NATIVE_SEARCH_PANEL_ID}, #${INLINE_EDIT_BOX_ID}, [data-ag-enhancer], .surface-composer, .ag-fold-bar, [data-ag-fold-ui="1"], [data-agy-hans-ui], [data-agy-context-capsule], [data-testid="thinking-collapsible-trigger"], [data-testid="conversation-row-sidebar"], [data-testid="interaction-takeover-card"], [data-testid="ask-question-entry-readonly"]`)) {
         continue;
       }
       if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
@@ -9159,7 +11076,7 @@
   function isExcludedSuiteOrNavNode(el) {
     if (!el || typeof el.closest !== 'function') return true;
     return Boolean(el.closest(
-      `#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, .surface-composer, [data-agy-hans-ui], [data-agy-context-capsule], [data-testid="conversation-row-sidebar"], [data-testid="settings-sidebar"], .settings-modal-backdrop`
+      `#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${TRANSCRIPT_SEARCH_MODAL_ID}, #${NATIVE_SEARCH_PANEL_ID}, #${INLINE_EDIT_BOX_ID}, [data-ag-enhancer], .surface-composer, [data-agy-hans-ui], [data-agy-context-capsule], [data-testid="conversation-row-sidebar"], [data-testid="settings-sidebar"], .settings-modal-backdrop`
     ));
   }
 
@@ -10261,7 +12178,11 @@
         const isFoldChromeNode = (el) => {
           if (!el || el.nodeType !== 1) return false;
           const cls = typeof el.className === 'string' ? el.className : '';
-          return el.getAttribute?.('data-ag-fold-ui') === '1' || cls.includes('ag-fold-bar');
+          return el.getAttribute?.('data-ag-enhancer') === '1'
+            || el.getAttribute?.('data-ag-fold-ui') === '1'
+            || el.getAttribute?.('data-ag-edit-ui') === '1'
+            || cls.includes('ag-fold-bar')
+            || cls.includes('ag-inline-edit-btn');
         };
         const userBounded = collectBoundedNodeText([contentNode], MAX_DOM_MSG_CHARS + 512, 8000, 24, isFoldChromeNode);
         let rawUserText = cleanUserMessageText(userBounded.text);
@@ -10307,7 +12228,7 @@
         const tag = String(el.tagName || '').toUpperCase();
         const cls = typeof el.className === 'string' ? el.className : '';
         if (cls.includes('katex-mathml') || cls.includes('markdown-alert-title') || cls.includes('ag-fold-bar')) return true;
-        if (el.getAttribute?.('data-ag-fold-ui') === '1') return true;
+        if (el.getAttribute?.('data-ag-enhancer') === '1' || el.getAttribute?.('data-ag-fold-ui') === '1' || el.getAttribute?.('data-ag-turn-footer') === '1') return true;
         if (cls.includes('pointer-events-none') && cls.includes('sticky')) return true;
         if (tag === 'BUTTON' && !cls.includes('inline-pill')) return true;
         return false;
@@ -14020,7 +15941,7 @@
   }
 
     globalThis.__AGEnhancer = {
-    version: '1.7.5',
+    version: '1.7.8',
     isAlive: () => {
       if (disposed) return false;
       const { sr } = getMeterHostAndShadow();
@@ -14101,6 +16022,31 @@
       if (!longFoldEnabled) clearAllLongFolds();
       else scanLongFoldables();
     },
+    getTranscriptSearch: () => transcriptSearchEnabled,
+    setTranscriptSearch: (val) => {
+      transcriptSearchEnabled = Boolean(val);
+      try { localStorage.setItem('ag_suite_transcript_search', transcriptSearchEnabled ? 'true' : 'false'); } catch {}
+      if (!transcriptSearchEnabled) clearSearchEnhancerUi();
+      else scanNativeSearchOverlay();
+    },
+    openTranscriptSearchModal,
+    closeTranscriptSearchModal,
+    getInlineMessageEdit: () => inlineMessageEditEnabled,
+    setInlineMessageEdit: (val) => {
+      inlineMessageEditEnabled = Boolean(val);
+      try { localStorage.setItem('ag_suite_inline_message_edit', inlineMessageEditEnabled ? 'true' : 'false'); } catch {}
+      if (!inlineMessageEditEnabled) clearInlineEditUi();
+      else scanInlineMessageEditButtons();
+    },
+    openInlineEditForStep,
+    getTurnFooterStats: () => turnFooterStatsEnabled,
+    setTurnFooterStats: (val) => {
+      turnFooterStatsEnabled = Boolean(val);
+      try { localStorage.setItem('ag_suite_turn_footer_stats', turnFooterStatsEnabled ? 'true' : 'false'); } catch {}
+      if (!turnFooterStatsEnabled) clearTurnFooterUi();
+      else void scanTurnFooterStats(true);
+    },
+    renderTurnFootersForPage,
     scanLongFoldables,
     toggleAllLongFolds,
     getQuickBuiltinAutoSend: () => quickBuiltinAutoSendEnabled,
@@ -14144,6 +16090,9 @@
   syncSidebarShortcutBadges();
   scanHighRiskCommands();
   scanLongFoldables();
+  scanNativeSearchOverlay();
+  scanInlineMessageEditButtons();
+  if (turnFooterStatsEnabled) void scanTurnFooterStats(true);
   renderQuotaUI();
   guardExpandedThinkingBlocks();
   startLocalizationObserver();
