@@ -39972,6 +39972,56 @@ test('P0 #55 + P1 #51: Stop hook 保留正式回复、后台 WAITING 增量探�
     assert.deepEqual(built2Q.interaction.askQuestion.responses[0].selectedOptionIds, ['1']);
     assert.equal(built2Q.interaction.askQuestion.responses[1].skipped, true);
 
+    // 11d. 推荐标签正则清洗回归：前缀 (Recommended)、后缀 (Recommended) 与中文全角 （推荐）均不得残留空括号 () / （），且须渲染「推荐」徽章
+    const recPrompt = {
+      id: 'traj-ask-rec',
+      promptKey: 'traj-ask:traj-rec:1',
+      source: 'trajectory',
+      cascadeId: 'c-rec',
+      trajectoryId: 'traj-rec',
+      stepIndex: 1,
+      index: 0,
+      title: '选择方案',
+      questions: [
+        {
+          index: 0,
+          question: '请选择一项配置',
+          isMultiSelect: false,
+          options: [
+            { index: 0, id: '1', label: '(Recommended) 方案 A', recommended: true },
+            { index: 1, id: '2', label: 'Markdown (Recommended)', recommended: true },
+            { index: 2, id: '3', label: '（推荐）方案 B', recommended: true },
+            { index: 3, id: '4', label: '普通方案 C', recommended: false }
+          ]
+        }
+      ]
+    };
+    const draftRec = {
+      activeQIdx: 0,
+      qAnswers: [{ selectedIds: new Set(), otherText: '', skipped: false }]
+    };
+    const vmCtxRec = vm.createContext({
+      activePrompt: recPrompt,
+      activePromptKey: recPrompt.promptKey,
+      draft: draftRec,
+      dock: fakeDock,
+      snap: { isolated: true },
+      snapSid: 'c-rec',
+      promptSig: 'sig-rec',
+      promptSubmittingSig: '',
+      esc: escFn2,
+      showToast: () => {},
+      humanizeRemoteError: (m, fb) => m || fb,
+      apiAction: async () => ({ ok: true }),
+      Array, Set, Number, String, Boolean
+    });
+    vm.runInContext(html.slice(fnStart, fnEnd) + '\nglobalThis.__runRender = renderTrajAskPrompt;', vmCtxRec);
+    vmCtxRec.__runRender();
+    const optLabels = Array.from(fakeDock.innerHTML.matchAll(/<span class="prompt-opt-label">([^<]*)<\/span>/g)).map((m) => m[1]);
+    assert.deepEqual(optLabels, ['方案 A', 'Markdown', '方案 B', '普通方案 C'], '推荐选项清洗后不应残留 () / （） 或 Recommended');
+    const recPills = fakeDock.innerHTML.match(/<span class="prompt-rec-pill">推荐<\/span>/g) || [];
+    assert.equal(recPills.length, 3, '前 3 个推荐选项应渲染「推荐」标签');
+
     // 12. executionId bodySteps 过滤规则：
     // 同一 executionId 内夹在 [firstWork, lastWork] 工具步骤间的中间 Stop hook 系统步骤仍归入折叠区过滤，
     // 但全部带正文的 PLANNER_RESPONSE（含官方折叠进 Worked for Xm 的中间回复正文）必须保留为正式回复气泡不丢弃，

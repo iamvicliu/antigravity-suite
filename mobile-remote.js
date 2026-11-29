@@ -7415,7 +7415,7 @@ function normalizeAskQuestionOptions(rawOptions) {
         text,
         index: idx,
         label: text,
-        recommended: /\(Recommended\)/i.test(text)
+        recommended: /(?:\(|（)\s*(?:Recommended|推荐)\s*(?:\)|）)/i.test(text)
       };
     }
     const text = String(opt ?? '').trim();
@@ -7424,7 +7424,7 @@ function normalizeAskQuestionOptions(rawOptions) {
       text,
       index: idx,
       label: text,
-      recommended: /\(Recommended\)/i.test(text)
+      recommended: /(?:\(|（)\s*(?:Recommended|推荐)\s*(?:\)|）)/i.test(text)
     };
   }).filter((o) => o.text);
 }
@@ -16547,8 +16547,10 @@ function buildMobileAppHtml() {
                 const oid = String(opt.id ?? (opt.index + 1));
                 const isSel = curAns.selectedIds.has(oid);
                 const mark = curQ.isMultiSelect ? (isSel ? '☑' : '☐') : (isSel ? '●' : '○');
-                const cleanLabel = String(opt.label || '').replace(/\s*\(Recommended\)\s*/i, '').trim() || opt.label;
-                const recHtml = opt.recommended ? '<span class="prompt-rec-pill">推荐</span>' : '';
+                const rawLabel = String(opt.label || '');
+                const isRec = Boolean(opt.recommended) || /[\\(\\uFF08]\\s*(?:Recommended|推荐)\\s*[\\)\\uFF09]/i.test(rawLabel);
+                const cleanLabel = rawLabel.replace(/\\s*[\\(\\uFF08]\\s*(?:Recommended|推荐)\\s*[\\)\\uFF09]\\s*/gi, ' ').replace(/\\s{2,}/g, ' ').trim() || rawLabel;
+                const recHtml = isRec ? '<span class="prompt-rec-pill">推荐</span>' : '';
                 return '<button class="prompt-opt' + (isSel ? ' selected' : '') + '" data-opt-id="' + esc(oid) + '" data-opt-idx="' + opt.index + '" type="button">'
                   + '<span class="prompt-opt-mark">' + mark + '</span>'
                   + '<span class="prompt-opt-label">' + esc(cleanLabel) + '</span>'
@@ -16695,7 +16697,11 @@ function buildMobileAppHtml() {
                         submittedAt: Date.now(),
                         baseMaxMsgIndex,
                         items: responses.map((r) => {
-                          const optMap = new Map((r.options || []).map((o) => [String(o.id), String(o.text || '').replace(/\\s*\\(Recommended\\)\\s*/i, '').trim() || String(o.text || '')]));
+                          const optMap = new Map((r.options || []).map((o) => {
+                            const t = String(o.text || '');
+                            const clean = t.replace(/\\s*[\\(\\uFF08]\\s*(?:Recommended|推荐)\\s*[\\)\\uFF09]\\s*/gi, ' ').replace(/\\s{2,}/g, ' ').trim() || t;
+                            return [String(o.id), clean];
+                          }));
                           const answers = (r.selectedOptionIds || []).map((id) => optMap.get(String(id)) || String(id)).filter(Boolean);
                           if (r.writeInResponse) answers.push(r.writeInResponse);
                           return { question: r.question || '', skipped: Boolean(r.skipped), answers };
@@ -16752,10 +16758,14 @@ function buildMobileAppHtml() {
               ? ('<div class="prompt-opts">' + activePrompt.options.map((opt) => {
                   const isSel = draft.selected.has(Number(opt.index));
                   const mark = activePrompt.multiSelect ? (isSel ? '☑' : '☐') : (isSel ? '●' : '○');
+                  const rawLabel = String(opt.label || '');
+                  const isRec = Boolean(opt.recommended) || /[\\(\\uFF08]\\s*(?:Recommended|推荐)\\s*[\\)\\uFF09]/i.test(rawLabel);
+                  const cleanLabel = rawLabel.replace(/\\s*[\\(\\uFF08]\\s*(?:Recommended|推荐)\\s*[\\)\\uFF09]\\s*/gi, ' ').replace(/\\s{2,}/g, ' ').trim() || rawLabel;
+                  const recHtml = isRec ? '<span class="prompt-rec-pill">推荐</span>' : '';
                   return '<button class="prompt-opt' + (isSel ? ' selected' : '') + '" data-opt-idx="' + opt.index + '" type="button">'
                     + '<span class="prompt-opt-mark">' + mark + '</span>'
-                    + '<span class="prompt-opt-label">' + esc(opt.label) + '</span>'
-                    + '</button>';
+                    + '<span class="prompt-opt-label">' + esc(cleanLabel) + '</span>'
+                    + recHtml + '</button>';
                 }).join('') + '</div>')
               : '';
             const otherHtml = activePrompt.hasOtherInput
