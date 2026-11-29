@@ -328,11 +328,23 @@ function createDomEnv(options = {}) {
         const idx = siblings.indexOf(node);
         return idx >= 0 && idx + 1 < siblings.length ? siblings[idx + 1] : null;
       },
+      get previousSibling() {
+        if (!node.parentNode) return null;
+        const siblings = node.parentNode.childNodes;
+        const idx = siblings.indexOf(node);
+        return idx > 0 ? siblings[idx - 1] : null;
+      },
       get nextElementSibling() {
         if (!node.parentNode) return null;
         const siblings = node.parentNode.children;
         const idx = siblings.indexOf(node);
         return idx >= 0 && idx + 1 < siblings.length ? siblings[idx + 1] : null;
+      },
+      get previousElementSibling() {
+        if (!node.parentNode) return null;
+        const siblings = node.parentNode.children;
+        const idx = siblings.indexOf(node);
+        return idx > 0 ? siblings[idx - 1] : null;
       },
       remove() {
         if (node.parentNode) {
@@ -12683,6 +12695,7 @@ test('修复 /compact 压缩完成后远程端永久卡在运行中的 Bug (#27)
   env.doc.body.appendChild(compactUser);
 
   let enh = null;
+
   try {
     vm.runInContext(RENDERER_SRC, env.sandbox);
     vm.runInContext(ENHANCER_SRC, env.sandbox);
@@ -13119,6 +13132,7 @@ test('远程端选择框与贴图防冲突、DOM 排队消息合并、单个附�
   env.doc.body.appendChild(sbRow);
 
   let enh = null;
+
   try {
     vm.runInContext(RENDERER_SRC, env.sandbox);
     vm.runInContext(ENHANCER_SRC, env.sandbox);
@@ -14758,6 +14772,7 @@ test('PR #5 返修（二）：隔离视图新建页判空、裸 % 解码防崩�
   env.doc.body.appendChild(histRow);
 
   let enh = null;
+
   try {
     vm.runInContext(RENDERER_SRC, env.sandbox);
     vm.runInContext(ENHANCER_SRC, env.sandbox);
@@ -16416,7 +16431,11 @@ test('PR #6 合并加固 (P0-3/P1-1/P1-2/P1-5/P1-6): :r0: label、多段描述�
 
   // 3. 桌面端 ag-enhancer-overlay.js：:r0: React ID、多段描述融合、稳定 promptKey、高危透传、无 composer 禁回退、扫雷缓存
   const env = createDomEnv();
-  env.sandbox.setTimeout = setTimeout;
+  env.sandbox.setTimeout = (fn, ms, ...args) => {
+    const t = setTimeout(fn, ms, ...args);
+    t.unref?.();
+    return t;
+  };
   env.sandbox.clearTimeout = clearTimeout;
   env.win.location = { pathname: '/c/aaaa1111-bbbb-2222-cccc-333333333333', search: '', origin: 'https://127.0.0.1', href: 'https://127.0.0.1/c/aaaa1111-bbbb-2222-cccc-333333333333' };
   env.sandbox.location = env.win.location;
@@ -16489,6 +16508,7 @@ test('PR #6 合并加固 (P0-3/P1-1/P1-2/P1-5/P1-6): :r0: label、多段描述�
   env.doc.body.appendChild(decoyBox);
 
   let enh = null;
+
   try {
     vm.runInContext(RENDERER_SRC, env.sandbox);
     vm.runInContext(ENHANCER_SRC, env.sandbox);
@@ -17273,7 +17293,11 @@ test('PR #6 合并加固 (P0-3/P1-1/P1-2/P1-5/P1-6): :r0: label、多段描述�
 
   // 3. 桌面端 ag-enhancer-overlay.js：:r0: React ID、多段描述融合、稳定 promptKey、高危透传、无 composer 禁回退、扫雷缓存
   const env = createDomEnv();
-  env.sandbox.setTimeout = setTimeout;
+  env.sandbox.setTimeout = (fn, ms, ...args) => {
+    const t = setTimeout(fn, ms, ...args);
+    t.unref?.();
+    return t;
+  };
   env.sandbox.clearTimeout = clearTimeout;
   env.win.location = { pathname: '/c/aaaa1111-bbbb-2222-cccc-333333333333', search: '', origin: 'https://127.0.0.1', href: 'https://127.0.0.1/c/aaaa1111-bbbb-2222-cccc-333333333333' };
   env.sandbox.location = env.win.location;
@@ -17346,6 +17370,7 @@ test('PR #6 合并加固 (P0-3/P1-1/P1-2/P1-5/P1-6): :r0: label、多段描述�
   env.doc.body.appendChild(decoyBox);
 
   let enh = null;
+
   try {
     vm.runInContext(RENDERER_SRC, env.sandbox);
     vm.runInContext(ENHANCER_SRC, env.sandbox);
@@ -33449,7 +33474,7 @@ test('长消息、长 Markdown 与长代码块折叠：设置同步、桌面端�
   try {
     mc.savePluginSettings({ uiPreferences: { longFold: false } });
     mr.clearRemoteUiPrefsCacheForTests();
-    assert.deepEqual(mr.resolveCachedRemoteUiPrefs(), { longFold: false, showApiReferenceCost: true }, '应读取磁盘 uiPreferences.longFold = false 且默认保留 showApiReferenceCost=true');
+    assert.deepEqual(mr.resolveCachedRemoteUiPrefs(), { longFold: false, showApiReferenceCost: true, transcriptSearch: true }, '应读取磁盘 uiPreferences.longFold = false 且默认保留 showApiReferenceCost=true 与 transcriptSearch=true');
 
     const stateHandler = mr.createRemoteHttpHandler({
       enabled: true,
@@ -33479,7 +33504,7 @@ test('长消息、长 Markdown 与长代码块折叠：设置同步、桌面端�
 
     mc.savePluginSettings({ uiPreferences: { longFold: true } });
     mr.clearRemoteUiPrefsCacheForTests();
-    assert.deepEqual(mr.resolveCachedRemoteUiPrefs(), { longFold: true, showApiReferenceCost: true }, '开启开关并刷新缓存后应恢复 longFold = true');
+    assert.deepEqual(mr.resolveCachedRemoteUiPrefs(), { longFold: true, showApiReferenceCost: true, transcriptSearch: true }, '开启开关并刷新缓存后应恢复 longFold = true');
 
     const html = mr.buildMobileAppHtml();
     const scripts = html.match(/<script>([\s\S]*?)<\/script>/g) || [];
@@ -38427,4 +38452,736 @@ test('Antigravity 2.36 user-message-actions 底部相对时间汉化与用户输
     assert.equal(spanTexts[i].tx.nodeValue, samples[i][1], '切回英文应精准还原相对时间');
   }
   assert.equal(copyBtn.getAttribute('aria-label'), 'Copy');
+});
+
+test('全文检索后端与安全边界：正文/代码/命令检索、代理对与ANSI、密钥脱敏、LRU字节上限与跨会话软链防护', async () => {
+  const {
+    searchTranscripts,
+    isValidConversationId,
+    extractUserRequestText,
+    redactSensitiveText,
+    safeSliceSurrogates,
+    _getCacheStatsForTest
+  } = require('../meter-search');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-search-test-'));
+  try {
+    assert.equal(isValidConversationId('../etc/passwd'), false);
+    assert.equal(isValidConversationId('demo-session-1001'), true);
+    assert.equal(extractUserRequestText('<USER_REQUEST>\nhello world\n</USER_REQUEST>\n<SYSTEM_MESSAGE>ignored</SYSTEM_MESSAGE>'), 'hello world');
+
+    // Emoji 代理对边界切片不得切出孤立代理字符
+    const emojiStr = '🚀'.repeat(40) + 'emojiNeedle🚀end';
+    const sliced = safeSliceSurrogates(emojiStr, 1, 5);
+    assert.equal(/[\uD800-\uDFFF]/.test(sliced.text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), false, '不得产生孤立代理对');
+    const mockBearerPair = ['sk', '1234567890abcdef123456'].join('-');
+    const mockAuthHeader = ['Bearer', 'secret_tok_abcdefghijkl'].join(' ');
+    assert.match(redactSensitiveText(`token=${mockBearerPair} ${mockAuthHeader}`), /\[REDACTED\]/);
+
+    const brainDir = path.join(tmpRoot, 'ag', 'brain');
+    const cliBrainDir = path.join(tmpRoot, 'ag-cli', 'brain');
+    const outsideDir = path.join(tmpRoot, 'outside-secret');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'transcript.jsonl'), JSON.stringify({
+      type: 'USER_INPUT',
+      step_index: 0,
+      content: '<USER_REQUEST>LEAKED_SYMLINK_MARKER</USER_REQUEST>'
+    }) + '\n');
+
+    const mockSecretDemo = ['sk', 'demoSecretKey1234567890abcd'].join('-');
+    const mockSecretPrefix = ['sk', 'demoSecretKey'].join('-');
+    const convA = 'aaaaaaaa-1111-2222-3333-444444444444';
+    const convB = 'cccccccc-1111-2222-3333-444444444444';
+    const cliConv = 'dddddddd-1111-2222-3333-444444444444';
+    const logsA = path.join(brainDir, convA, '.system_generated', 'logs');
+    const logsB = path.join(brainDir, convB, '.system_generated', 'logs');
+    const logsCli = path.join(cliBrainDir, cliConv, '.system_generated', 'logs');
+    fs.mkdirSync(logsA, { recursive: true });
+    fs.mkdirSync(logsB, { recursive: true });
+    fs.mkdirSync(logsCli, { recursive: true });
+
+    fs.writeFileSync(path.join(logsB, 'transcript.jsonl'), JSON.stringify({
+      type: 'USER_INPUT',
+      step_index: 0,
+      content: '<USER_REQUEST>SIBLING_SESSION_SECRET_MARKER</USER_REQUEST>'
+    }) + '\n');
+
+    fs.writeFileSync(path.join(logsCli, 'transcript.jsonl'), JSON.stringify({
+      type: 'USER_INPUT',
+      step_index: 0,
+      content: '<USER_REQUEST>CLI_ONLY_SESSION_MARKER</USER_REQUEST>'
+    }) + '\n');
+
+    fs.writeFileSync(path.join(logsA, 'transcript.jsonl'), [
+      JSON.stringify({
+        type: 'USER_INPUT',
+        step_index: 0,
+        created_at: '2026-11-28T10:00:00Z',
+        content: `<USER_REQUEST>\nCheck the deployment pipeline ${'🚀'.repeat(30)} emojiNeedle tail\n</USER_REQUEST>`
+      }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        created_at: '2026-11-28T10:00:05Z',
+        content: `Here is a snippet:\n\`\`\`js\nconst needleAlpha = 42;\n\`\`\`\nRegex check (((a+)+)+)$ safe. Auth header withBearerMarker ${mockSecretDemo}.`,
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm run build:demo-flag' } }]
+      }),
+      JSON.stringify({
+        type: 'GENERIC',
+        step_index: 2,
+        created_at: '2026-11-28T10:00:08Z',
+        content: 'Command exited with code 0.\n\nCommand output:\n\x1B[32mDEMO_OUTPUT_TOKEN_991\x1B[0m\n'
+      })
+    ].join('\n') + '\n');
+
+    // 尝试构造越权软链接目录及跨会话软链接文件，必须双双被拦截
+    try {
+      fs.symlinkSync(outsideDir, path.join(brainDir, 'bbbbbbbb-1111-2222-3333-444444444444'));
+      const symConv = path.join(brainDir, 'eeeeeeee-1111-2222-3333-444444444444', '.system_generated', 'logs');
+      fs.mkdirSync(symConv, { recursive: true });
+      fs.symlinkSync(path.join(logsB, 'transcript.jsonl'), path.join(symConv, 'transcript.jsonl'));
+    } catch {}
+
+    const rAll = await searchTranscripts('needleAlpha', {
+      brainDirs: [brainDir],
+      titleMap: { [convA]: 'Demo Search Chat' }
+    });
+    assert.equal(rAll.ok, true);
+    assert.equal(rAll.results.length, 1);
+    assert.equal(rAll.results[0].title, 'Demo Search Chat');
+    assert.equal(rAll.results[0].kind, 'code');
+    assert.equal(rAll.results[0].stepIndex, 1);
+
+    const rEmoji = await searchTranscripts('emojiNeedle', { brainDirs: [brainDir] });
+    assert.equal(rEmoji.results.length, 1);
+    assert.equal(/[\uD800-\uDFFF]/.test(rEmoji.results[0].snippet.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), false, '摘要切片不得有孤立代理字符');
+
+    const rRedact = await searchTranscripts('withBearerMarker', { brainDirs: [brainDir], redactSecrets: true });
+    assert.equal(rRedact.results.length, 1);
+    assert.equal(rRedact.results[0].snippet.includes(mockSecretPrefix), false);
+    assert.match(rRedact.results[0].snippet, /\[REDACTED\]/);
+    const rSecretProbe = await searchTranscripts(mockSecretPrefix, { brainDirs: [brainDir], redactSecrets: true });
+    assert.equal(rSecretProbe.results.length, 0, '脱敏模式下搜索真实密钥本身必须屏蔽返回');
+
+    const rCmd = await searchTranscripts('build:demo-flag', { brainDirs: [brainDir], scope: 'code' });
+    assert.equal(rCmd.results.length, 1);
+    assert.equal(rCmd.results[0].kind, 'command');
+
+    const rTextOnly = await searchTranscripts('build:demo-flag', { brainDirs: [brainDir], scope: 'text' });
+    assert.equal(rTextOnly.results.length, 0, '正文模式不应命中命令参数');
+
+    const rOutput = await searchTranscripts('DEMO_OUTPUT_TOKEN_991', { brainDirs: [brainDir], scope: 'code' });
+    assert.equal(rOutput.results.length, 1);
+    assert.equal(rOutput.results[0].kind, 'output');
+    assert.equal(rOutput.results[0].snippet.includes('\x1B'), false, 'ANSI 控制符必须清洗干净');
+
+    const rReDoS = await searchTranscripts('(((a+)+)+)$', { brainDirs: [brainDir] });
+    assert.equal(rReDoS.results.length, 1, '字面量匹配 ReDoS 字符不得抛错或卡死');
+
+    const rLeak = await searchTranscripts('LEAKED_SYMLINK_MARKER', { brainDirs: [brainDir] });
+    assert.equal(rLeak.results.length, 0, '指向 brain 根目录外的软链接严禁被读取');
+
+    const rSiblingLeak = await searchTranscripts('SIBLING_SESSION_SECRET_MARKER', {
+      brainDirs: [brainDir],
+      conversationId: 'eeeeeeee-1111-2222-3333-444444444444'
+    });
+    assert.equal(rSiblingLeak.results.length, 0, '单会话目录内跨会话软链接严禁读到兄弟会话内容');
+
+    const rNoCli = await searchTranscripts('CLI_ONLY_SESSION_MARKER', {
+      agDir: path.join(tmpRoot, 'ag'),
+      agCliDir: path.join(tmpRoot, 'ag-cli'),
+      includeCli: false
+    });
+    assert.equal(rNoCli.results.length, 0, 'includeCli=false 时不得检索 CLI 会话日志');
+
+    const cacheStats = _getCacheStatsForTest();
+    assert.ok(cacheStats.bytes > 0 && cacheStats.bytes <= cacheStats.maxBytes, 'LRU 缓存必须追踪总字节并受预算上限约束');
+
+    const rInvalid = await searchTranscripts('test', { brainDirs: [brainDir], conversationId: '../escape' });
+    assert.equal(rInvalid.ok, false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('逐轮耗费统计：buildTurnStats 按轮切分并排除 CHECKPOINT 步骤', () => {
+  const steps = [
+    { userInput: { userResponse: 'Turn 1 question' } },
+    { plannerResponse: { response: 'Turn 1 answer' } },
+    { type: 'CORTEX_STEP_TYPE_CHECKPOINT', checkpoint: {} },
+    { userInput: { userResponse: 'Turn 2 question' } },
+    { plannerResponse: { response: 'Turn 2 answer' } }
+  ];
+  const generatorRows = [
+    {
+      stepIndices: [1],
+      status: 'final',
+      chatModel: {
+        model: 'Gemini 3.8 Flash',
+        timeToFirstToken: '0.5s',
+        streamingDuration: '1.5s',
+        usage: { inputTokens: 2000, cacheReadTokens: 8000, outputTokens: 500, thinkingOutputTokens: 100 }
+      }
+    },
+    {
+      // 压缩请求仅关联 CHECKPOINT 步骤 2，应被排除在普通轮次耗费之外
+      stepIndices: [2],
+      status: 'final',
+      chatModel: {
+        model: 'Gemini 3.8 Flash',
+        usage: { inputTokens: 90000, cacheReadTokens: 0, outputTokens: 300 }
+      }
+    },
+    {
+      stepIndices: [4],
+      status: 'final',
+      chatModel: {
+        model: 'Gemini 3.8 Flash',
+        timeToFirstToken: '0.4s',
+        streamingDuration: '0.6s',
+        usage: { inputTokens: 1000, cacheReadTokens: 19000, outputTokens: 800, thinkingOutputTokens: 200 }
+      }
+    },
+    {
+      stepIndices: [6],
+      status: 'final',
+      chatModel: {
+        model: 'Gemini 4 Neon (XHigh)',
+        timeToFirstToken: '0.5s',
+        streamingDuration: '1.0s',
+        usage: { inputTokens: 5000, cacheReadTokens: 15000, outputTokens: 400, thinkingOutputTokens: 100 }
+      }
+    },
+    {
+      stepIndices: [7],
+      status: 'final',
+      chatModel: {
+        model: 'Gemini 4 Hydrogen (High)',
+        timeToFirstToken: '0.3s',
+        streamingDuration: '0.7s',
+        usage: { inputTokens: 2000, cacheReadTokens: 28000, outputTokens: 600, thinkingOutputTokens: 100 }
+      }
+    }
+  ];
+  steps.push(
+    {
+      userInput: {
+        userResponse: 'Orchestrator turn',
+        userConfig: {
+          plannerConfig: {
+            planModel: 'MODEL_PLACEHOLDER_M535',
+            planExecuteConfig: { executionModel: 'MODEL_PLACEHOLDER_M525' }
+          }
+        }
+      }
+    },
+    { plannerResponse: { response: 'Plan step' } },
+    { plannerResponse: { response: 'Execute step' } }
+  );
+  const turns = core.buildTurnStats(steps, generatorRows, { cascadeId: 'demo-turn-stats-1' });
+  assert.equal(turns.length, 3);
+  assert.equal(turns[0].userStepIndex, 0);
+  assert.equal(turns[0].uncachedInputTokens, 2000);
+  assert.equal(turns[0].inputTokens, 10000);
+  assert.equal(turns[0].cachedTokens, 8000);
+  assert.equal(turns[0].cacheHitRate, 80);
+  assert.equal(turns[0].outputTokens, 500);
+  assert.equal(turns[0].isPriced, true);
+  assert.ok(turns[0].costUSD > 0);
+  assert.equal(turns[1].userStepIndex, 3);
+  assert.equal(turns[1].uncachedInputTokens, 1000);
+  assert.equal(turns[1].inputTokens, 20000);
+  assert.equal(turns[1].cachedTokens, 19000);
+  assert.equal(turns[1].cacheHitRate, 95);
+  assert.equal(turns[2].isOrchestrator, true);
+  assert.equal(turns[2].model, 'Orchestrator (Neon → Hydrogen)');
+  assert.equal(turns[2].models.length, 2);
+  assert.equal(turns[2].callCount, 2);
+
+  // 3+ 非编排模型拼接显示 +N，不吞掉后续模型计数
+  const multiTurns = core.buildTurnStats(
+    [
+      { userInput: { userResponse: 'Multi model turn' } },
+      { plannerResponse: { response: 'Step 1' } },
+      { plannerResponse: { response: 'Step 2' } },
+      { plannerResponse: { response: 'Done' } }
+    ],
+    [
+      { stepIndices: [1], status: 'final', chatModel: { model: 'Gemini 4 Neon (High)', usage: { inputTokens: 100, outputTokens: 10 } } },
+      { stepIndices: [2], status: 'final', chatModel: { model: 'Gemini 4 Hydrogen (High)', usage: { inputTokens: 100, outputTokens: 10 } } },
+      { stepIndices: [3], status: 'final', chatModel: { model: 'Gemini 3.8 Flash', usage: { inputTokens: 100, outputTokens: 10 } } }
+    ],
+    { cascadeId: 'demo-turn-stats-multi' }
+  );
+  assert.match(multiTurns[0].model, /\+1$/);
+});
+
+test('桌面增强新开关默认态、已发消息原位编辑重发与每轮底部统计条控制回归', async () => {
+  const env = createDomEnv({
+    pathname: '/c/demo-enhancer-suite',
+    initialStorage: {}
+  });
+  env.win.top = env.win;
+  env.win.location = env.sandbox.location;
+  env.sandbox.KeyboardEvent = class {
+    constructor(type, init = {}) {
+      this.type = type;
+      Object.assign(this, init);
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  };
+  env.sandbox.PopStateEvent = class {
+    constructor(type) { this.type = type; }
+  };
+
+  // 构建真实聊天结构：用户消息 + 操作栏 + 回复 + 工具栏 + 输入框
+  const mainEl = env.doc.createElement('main');
+  const stepEl = env.doc.createElement('div');
+  stepEl.setAttribute('data-testid', 'user-input-step');
+  const bubbleEl = env.doc.createElement('div');
+  bubbleEl.setAttribute('data-testid', 'user-message-bubble');
+  const actionsEl = env.doc.createElement('div');
+  actionsEl.setAttribute('data-testid', 'user-message-actions');
+  const actionGrp = env.doc.createElement('div');
+  actionGrp.className = 'flex';
+  actionsEl.appendChild(actionGrp);
+  stepEl.appendChild(bubbleEl);
+  stepEl.appendChild(actionsEl);
+
+  const revertCalls = [];
+  let isViewOnly = false;
+  let shouldFailRevert = false;
+  const stepHandlerStub = {
+    isViewOnlyMode: () => isViewOnly,
+    revertToIndex: async (cid, idx, opts) => {
+      revertCalls.push({ cid, idx, opts });
+      if (shouldFailRevert) throw new Error('mock revert rejected');
+    },
+    openConversation: () => {}
+  };
+  const providerFiber = { memoizedProps: { value: { stepHandler: stepHandlerStub } }, return: null };
+  const stepFiber = {
+    memoizedProps: {
+      cascadeId: 'demo-conv-1234',
+      step: { userResponse: 'Original prompt text' },
+      metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 } }
+    },
+    return: providerFiber
+  };
+  stepEl.__reactFiberDemo = stepFiber;
+
+  const respEl = env.doc.createElement('div');
+  respEl.setAttribute('data-testid', 'agent-response');
+  const fieldsetEl = env.doc.createElement('fieldset');
+  fieldsetEl.setAttribute('aria-label', 'Response actions');
+  const toolbarEl = env.doc.createElement('div');
+  toolbarEl.setAttribute('data-testid', 'cascade-system-message-toolbar');
+  fieldsetEl.appendChild(toolbarEl);
+
+  mainEl.appendChild(stepEl);
+  mainEl.appendChild(respEl);
+  mainEl.appendChild(fieldsetEl);
+  env.doc.body.appendChild(mainEl);
+
+  env.sandbox.setTimeout = (fn, ms, ...args) => {
+    const t = setTimeout(fn, ms, ...args);
+    t.unref?.();
+    return t;
+  };
+  env.sandbox.clearTimeout = clearTimeout;
+
+  try {
+    vm.runInContext(RENDERER_SRC, env.sandbox);
+    const meterPanel = env.sandbox.window.__AGContextMeter;
+    assert.ok(meterPanel, '渲染器必须挂载 __AGContextMeter');
+    const hostEl = env.doc.getElementById('ag-context-meter');
+    const sr = hostEl?.shadowRoot;
+    assert.ok(sr, '设置面板 ShadowRoot 必须就绪');
+    const chkSearch = sr.getElementById('set-transcript-search');
+    const chkEdit = sr.getElementById('set-inline-message-edit');
+    const chkFooter = sr.getElementById('set-turn-footer-stats');
+    assert.equal(Boolean(chkSearch?.checked), true, '全文检索默认开启');
+    assert.equal(Boolean(chkEdit?.checked), true, '原位编辑默认开启');
+    assert.equal(Boolean(chkFooter?.checked), false, '每轮底部耗费统计条默认关闭');
+
+    // 加载增强层验证默认态：编辑按钮自动挂载，底部耗费条默认关闭不挂载
+    vm.runInContext(ENHANCER_SRC, env.sandbox);
+    const enh = env.sandbox.__AGEnhancer;
+    assert.equal(enh.getTranscriptSearch(), true);
+    assert.equal(enh.getInlineMessageEdit(), true);
+    assert.equal(enh.getTurnFooterStats(), false);
+
+    // 通过设置面板触发 checkbox 变更，验证 ag-suite-prefs-changed 自动同步给增强层
+    chkFooter.checked = true;
+    if (typeof chkFooter.dispatchEvent === 'function') {
+      chkFooter.dispatchEvent({ type: 'change', target: chkFooter });
+    } else {
+      chkFooter.listeners?.change?.[0]?.({ target: chkFooter });
+    }
+    assert.equal(enh.getTurnFooterStats(), true, '设置面板切换应实时同步至增强层');
+    chkFooter.checked = false;
+    if (typeof chkFooter.dispatchEvent === 'function') {
+      chkFooter.dispatchEvent({ type: 'change', target: chkFooter });
+    } else {
+      chkFooter.listeners?.change?.[0]?.({ target: chkFooter });
+    }
+    assert.equal(enh.getTurnFooterStats(), false);
+
+    const editBtn = actionGrp.querySelector?.('.ag-inline-edit-btn') || actionGrp.children.find(c => String(c.className || '').includes('ag-inline-edit-btn'));
+    assert.ok(editBtn, '默认应自动挂载编辑按钮');
+    assert.equal(editBtn.title || '', '', '编辑按钮应使用即刻自定义浮卡，不再使用慢速原生 title');
+    editBtn.dispatchEvent({ type: 'mouseenter' });
+    const editTip = env.doc.getElementById('ag-turn-footer-tooltip');
+    assert.ok(editTip, '悬停编辑按钮应渲染自定义浮卡');
+    assert.equal(editTip.hidden, false, 'mouseenter 编辑按钮时应立即显示浮卡');
+    assert.equal(editTip.getAttribute('data-mode'), 'compact');
+    assert.equal(editTip.getAttribute('data-ag-enhancer'), '1');
+    assert.match(editTip.textContent || '', /编辑并重发/);
+    editBtn.dispatchEvent({ type: 'mouseleave' });
+    assert.equal(editTip.hidden, true, 'mouseleave 编辑按钮时应立即隐藏浮卡');
+    assert.equal(toolbarEl.children.some(c => c.getAttribute?.('data-ag-turn-footer') === '1'), false, '关闭时不应渲染底部耗费条');
+
+    // 开启每轮底部统计条并渲染
+    enh.setTurnFooterStats(true);
+    enh.renderTurnFootersForPage([{
+      userStepIndex: 0,
+      callCount: 2,
+      model: 'Gemini 3.8 Flash',
+      inputTokens: 12000,
+      cachedTokens: 9600,
+      cacheHitRate: 80,
+      outputTokens: 600,
+      thinkingTokens: 120,
+      costUSD: 0.0125,
+      isPriced: true,
+      partialPriced: false,
+      durationSec: 1.8,
+      tps: 333.3
+    }]);
+    const footerBar = toolbarEl.children.find(c => c.getAttribute?.('data-ag-turn-footer') === '1');
+    assert.ok(footerBar, '开启后应在工具栏末尾渲染耗费统计条');
+    assert.match(footerBar.textContent, /Gemini 3\.8 Flash.*缓存 80%.*入 12\.0K \/ 出 600.*\$0\.01/);
+    assert.equal(footerBar.getAttribute?.('tabindex'), '0', '底部耗费条应支持键盘聚焦触发浮卡');
+    assert.equal(toolbarEl.classList?.contains?.('ag-turn-footer-host'), true, '工具栏容器应标记换行样式防挤占按钮');
+    assert.equal(footerBar.title || '', '', '底部耗费条应使用即刻自定义浮卡，不再使用慢速原生 title');
+
+    footerBar.dispatchEvent({ type: 'mouseenter' });
+    const turnTip = env.doc.getElementById('ag-turn-footer-tooltip');
+    assert.ok(turnTip, '悬停底部耗费条应渲染 #ag-turn-footer-tooltip');
+    assert.equal(turnTip.hidden, false, 'mouseenter 底部耗费条时应立即显示浮卡');
+    assert.equal(turnTip.getAttribute('data-ag-enhancer'), '1');
+    assert.match(turnTip.textContent || '', /Gemini 3\.8 Flash.*2 次调用/);
+    assert.match(turnTip.textContent || '', /12,000.*9,600.*80%/);
+    assert.match(turnTip.textContent || '', /600.*120/);
+    assert.match(turnTip.textContent || '', /0\.01/);
+    footerBar.dispatchEvent({ type: 'mouseleave' });
+    assert.equal(turnTip.hidden, true, 'mouseleave 底部耗费条时应立即隐藏浮卡');
+
+    // 模拟长对话折叠：顶部先插入一条无前置 user-input-step 且无 Fiber stepIndex 的旧回复，不得错配第 0 轮统计
+    const foldedRespEl = env.doc.createElement('div');
+    foldedRespEl.setAttribute('data-testid', 'agent-response');
+    const foldedFieldsetEl = env.doc.createElement('fieldset');
+    foldedFieldsetEl.setAttribute('aria-label', 'Response actions');
+    const foldedToolbarEl = env.doc.createElement('div');
+    foldedToolbarEl.setAttribute('data-testid', 'cascade-system-message-toolbar');
+    foldedFieldsetEl.appendChild(foldedToolbarEl);
+    mainEl.insertBefore(foldedFieldsetEl, stepEl);
+    mainEl.insertBefore(foldedRespEl, foldedFieldsetEl);
+    enh.renderTurnFootersForPage([
+      {
+        userStepIndex: 0,
+        callCount: 1,
+        model: 'OldTurn0',
+        inputTokens: 1000,
+        cachedTokens: 500,
+        cacheHitRate: 50,
+        outputTokens: 100,
+        thinkingTokens: 10,
+        costUSD: 0.001,
+        isPriced: true,
+        partialPriced: false,
+        durationSec: 1.0,
+        tps: 100
+      },
+      {
+        userStepIndex: 1200,
+        callCount: 2,
+        isOrchestrator: true,
+        model: 'Orchestrator (Neon → Hydrogen)',
+        models: [
+          { model: 'Gemini 4 Neon (XHigh)', callCount: 1, inputTokens: 30000, outputTokens: 800 },
+          { model: 'Gemini 4 Hydrogen (High)', callCount: 1, inputTokens: 20000, outputTokens: 400 }
+        ],
+        inputTokens: 50000,
+        cachedTokens: 40000,
+        cacheHitRate: 80,
+        outputTokens: 1200,
+        thinkingTokens: 300,
+        costUSD: 0.05,
+        isPriced: true,
+        partialPriced: false,
+        durationSec: 2.0,
+        tps: 600
+      }
+    ]);
+    assert.equal(foldedToolbarEl.children.some(c => c.getAttribute?.('data-ag-turn-footer') === '1'), false, '折叠后的顶部孤立回复不得错配第 0 轮数据');
+    foldedRespEl.remove();
+    foldedFieldsetEl.remove();
+
+    // 更新主回复为 Orchestrator 多模型数据，验证悬停浮卡展示分模型明细
+    enh.renderTurnFootersForPage([{
+      userStepIndex: 0,
+      callCount: 2,
+      isOrchestrator: true,
+      model: 'Orchestrator (Neon → Hydrogen)',
+      models: [
+        { model: 'Gemini 4 Neon (XHigh)', callCount: 1, inputTokens: 30000, outputTokens: 800 },
+        { model: 'Gemini 4 Hydrogen (High)', callCount: 1, inputTokens: 20000, outputTokens: 400 }
+      ],
+      inputTokens: 50000,
+      cachedTokens: 40000,
+      cacheHitRate: 80,
+      outputTokens: 1200,
+      thinkingTokens: 300,
+      costUSD: 0.05,
+      isPriced: true,
+      partialPriced: false,
+      durationSec: 2.0,
+      tps: 600
+    }]);
+    const orchFooterBar = toolbarEl.children.find(c => c.getAttribute?.('data-ag-turn-footer') === '1');
+    assert.ok(orchFooterBar, '主回复应更新为 Orchestrator 耗费条');
+    orchFooterBar.dispatchEvent({ type: 'mouseenter' });
+    assert.equal(turnTip.hidden, false);
+    assert.match(turnTip.textContent || '', /Gemini 4 Neon \(XHigh\) ×1/);
+    assert.match(turnTip.textContent || '', /Gemini 4 Hydrogen \(High\) ×1/);
+    orchFooterBar.dispatchEvent({ type: 'mouseleave' });
+    assert.equal(turnTip.hidden, true);
+
+    // 关掉每轮底部统计条应立即清理
+    enh.setTurnFooterStats(false);
+    assert.equal(toolbarEl.children.some(c => c.getAttribute?.('data-ag-turn-footer') === '1'), false);
+
+    // 点击原地编辑 -> 取消零副作用 -> 撤回失败保留草稿 -> 取消勾选仅撤回对话触发二次确认 -> 确认后再撤回
+    enh.openInlineEditForStep(stepEl);
+    const box = env.doc.getElementById('ag-inline-edit-box');
+    assert.ok(box, '点击编辑应打开内联编辑框');
+    const cancelBtn = box.querySelector?.('.ag-inline-edit-cancel') || box.children[3].children[1].children[0];
+    cancelBtn.click();
+    assert.equal(Boolean(env.doc.getElementById('ag-inline-edit-box')), false, '点取消必须关闭编辑框且零撤回调用');
+    assert.equal(revertCalls.length, 0);
+
+    enh.openInlineEditForStep(stepEl);
+    const box2 = env.doc.getElementById('ag-inline-edit-box');
+    const ta = box2.children[1];
+    const errEl = box2.children[2];
+    const chkOnly = box2.children[3].children[0].children[0];
+    const submitBtn = box2.children[3].children[1].children[1];
+    ta.value = 'Updated question text';
+
+    // 取消勾选“仅撤回对话”，首次点击仅提示二次确认且不得直接调用 revertToIndex
+    chkOnly.checked = false;
+    submitBtn.click();
+    assert.equal(revertCalls.length, 0, '取消勾选仅撤回对话后首次点击严禁直接撤回');
+    assert.equal(submitBtn.getAttribute('data-danger-confirm'), '1');
+    assert.equal(errEl.hidden, false);
+    chkOnly.checked = true;
+    chkOnly.dispatchEvent?.({ type: 'change' });
+
+    shouldFailRevert = true;
+    submitBtn.click();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(errEl.hidden, false, '撤回失败必须展示错误并保留编辑草稿');
+    assert.equal(ta.value, 'Updated question text');
+
+    shouldFailRevert = false;
+    submitBtn.click();
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(revertCalls.length, 2);
+    assert.equal(revertCalls[1]?.cid, 'demo-conv-1234');
+    assert.equal(revertCalls[1]?.idx, 0);
+    assert.equal(revertCalls[1]?.opts?.conversationOnly, true);
+
+    // 关闭编辑开关时移除所有编辑按钮
+    enh.setInlineMessageEdit(false);
+    assert.equal(actionGrp.children.some(c => String(c.className || '').includes('ag-inline-edit-btn')), false);
+  } finally {
+    env.sandbox.__AGEnhancer?.dispose?.();
+    env.sandbox.__AGContextMeter?.dispose?.();
+    env.sandbox.window?.__AGContextMeter?.dispose?.();
+  }
+});
+
+test('后端路由与入参校验：collectTurnStats 非法入参拦截、live-host /search-transcripts 与 mobile-remote 鉴权检索', async () => {
+  const http = require('node:http');
+  const { collectTurnStats } = require('../meter-collector');
+  const { startEmbeddedLiveBridge } = require('../live-host');
+  const { createRemoteHttpHandler, buildRemoteInfo } = require('../mobile-remote');
+
+  await assert.rejects(
+    () => collectTurnStats('http://example.com:1234', '00000000-0000-0000-0000-000000000001'),
+    /无效本机会话/
+  );
+  await assert.rejects(
+    () => collectTurnStats('https://127.0.0.1:0', '00000000-0000-0000-0000-000000000001'),
+    /无效本机会话/
+  );
+  await assert.rejects(
+    () => collectTurnStats('https://127.0.0.1:42000', '------------------------------------'),
+    /无效本机会话/
+  );
+  await assert.rejects(
+    () => collectTurnStats('https://127.0.0.1:42000', '../bad-id'),
+    /无效本机会话/
+  );
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-route-search-'));
+  const prevStateDir = process.env.AG_METER_STATE_DIR;
+  const prevAgDir = process.env.AG_DIR;
+  const activeConvId = '11111111-1111-1111-1111-111111111111';
+  const archivedConvId = '22222222-2222-2222-2222-222222222222';
+  const agBrain = path.join(tmpRoot, 'ag', 'brain', activeConvId);
+  const archivedBrain = path.join(tmpRoot, 'ag', 'brain', archivedConvId);
+  const logsDir = path.join(agBrain, '.system_generated', 'logs');
+  const archivedLogsDir = path.join(archivedBrain, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+  fs.mkdirSync(archivedLogsDir, { recursive: true });
+  const routeMockSecret = ['sk', 'secret1234567890abcdef'].join('-');
+  const routeMockSecretPrefix = ['sk', 'secret'].join('-');
+  fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), [
+    JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>如何开启局部热更新</USER_REQUEST>' }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', content: `执行代码：\n\`\`\`js\nrouteHotReloadCheck("${routeMockSecret}")\n\`\`\`` })
+  ].join('\n'), 'utf8');
+  fs.writeFileSync(path.join(archivedLogsDir, 'transcript.jsonl'), JSON.stringify({
+    type: 'USER_INPUT',
+    content: '<USER_REQUEST>已归档会话机密词 archivedRouteMarker</USER_REQUEST>'
+  }) + '\n', 'utf8');
+
+  let bridge = null;
+  let remoteSrv = null;
+  try {
+    const stateDir = path.join(tmpRoot, 'state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'remote-session-catalog.json'), JSON.stringify({
+      version: 2,
+      updatedAt: Date.now(),
+      conversations: [
+        { id: activeConvId, title: 'Active Session', projectId: 'p1', projectName: 'P1', archived: false, updatedAt: Date.now() },
+        { id: archivedConvId, title: 'Archived Session', projectId: 'p1', projectName: 'P1', archived: true, updatedAt: Date.now() }
+      ]
+    }), 'utf8');
+    process.env.AG_METER_STATE_DIR = stateDir;
+    process.env.AG_DIR = path.join(tmpRoot, 'ag');
+
+    const httpReq = (port, method, reqPath, bodyObj, headers = {}) => new Promise((resolve, reject) => {
+      const payload = bodyObj !== undefined && bodyObj !== null ? JSON.stringify(bodyObj) : (bodyObj === null ? 'null' : '');
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        path: reqPath,
+        method,
+        headers: {
+          ...(bodyObj !== undefined ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+          ...headers
+        }
+      }, res => {
+        const chunks = [];
+        res.on('data', c => chunks.push(c));
+        res.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          const raw = (res.headers['content-encoding'] === 'gzip')
+            ? require('node:zlib').gunzipSync(buf).toString('utf8')
+            : buf.toString('utf8');
+          let json = null;
+          try { json = JSON.parse(raw); } catch {}
+          resolve({ statusCode: res.statusCode, json, raw });
+        });
+      });
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+
+    bridge = await startEmbeddedLiveBridge({
+      origin: 'vscode-file://vscode-app',
+      writeStamp: false,
+      skipMobileRemote: true,
+      dockBadgeOptions: { disableSpawn: true, platform: 'darwin', stateDir, autoStart: false }
+    });
+    const bInfo = bridge.getInfo();
+    const unauthBridge = await httpReq(bInfo.port, 'POST', '/search-transcripts', { query: 'routeHotReloadCheck' }, {
+      Origin: bInfo.origin
+    });
+    assert.equal(unauthBridge.statusCode, 403, 'live-host /search-transcripts 缺少令牌必须拒绝 403');
+
+    const badBodyBridge = await httpReq(bInfo.port, 'POST', '/search-transcripts', null, {
+      Origin: bInfo.origin,
+      'X-AG-Context-Token': bInfo.token
+    });
+    assert.equal(badBodyBridge.statusCode, 400, 'live-host /search-transcripts 传 JSON null 必须返回 400');
+
+    const okBridge = await httpReq(bInfo.port, 'POST', '/search-transcripts', {
+      query: 'routeHotReloadCheck',
+      scope: 'code',
+      limit: 5
+    }, {
+      Origin: bInfo.origin,
+      'X-AG-Context-Token': bInfo.token
+    });
+    assert.equal(okBridge.statusCode, 200);
+    assert.equal(okBridge.json?.ok, true);
+    assert.ok(Array.isArray(okBridge.json?.results) && okBridge.json.results.length >= 1, 'live-host 检索应命中写入的代码片段');
+
+    const remoteCfg = buildRemoteInfo({ tunnelStatus: { enabled: false, state: 'stopped' } });
+    const remoteToken = remoteCfg.token;
+    const remoteHandler = createRemoteHttpHandler(remoteCfg);
+    remoteSrv = http.createServer(remoteHandler);
+    await new Promise((resolve, reject) => {
+      remoteSrv.once('error', reject);
+      remoteSrv.listen(0, '127.0.0.1', resolve);
+    });
+    const port = remoteSrv.address().port;
+    const unauthRemote = await httpReq(port, 'GET', '/api/search/transcripts?q=routeHotReloadCheck');
+    assert.equal(unauthRemote.statusCode, 401, 'mobile-remote /api/search/transcripts 未鉴权必须返回 401');
+
+    const okRemote = await httpReq(port, 'GET', '/api/search/transcripts?q=routeHotReloadCheck&scope=code&limit=5', undefined, {
+      'X-AG-Remote-Token': remoteToken
+    });
+    assert.equal(okRemote.statusCode, 200);
+    assert.equal(okRemote.json?.ok, true);
+    assert.ok(Array.isArray(okRemote.json?.results) && okRemote.json.results.length >= 1, 'mobile-remote 检索应返回白名单内活跃会话命中');
+    assert.equal(okRemote.json.results[0].snippet.includes(routeMockSecretPrefix), false, 'mobile-remote 结果片段必须对密钥脱敏');
+
+    const archivedRemote = await httpReq(port, 'GET', '/api/search/transcripts?q=archivedRouteMarker&scope=all&limit=5', undefined, {
+      'X-AG-Remote-Token': remoteToken
+    });
+    assert.equal(archivedRemote.statusCode, 200);
+    assert.equal(archivedRemote.json?.results?.length || 0, 0, 'mobile-remote 不得返回已归档会话');
+
+    // 验证关闭 transcriptSearch 后手机端检索返回 403
+    const { savePluginSettings } = require('../meter-collector');
+    savePluginSettings({ uiPreferences: { transcriptSearch: false } });
+    await new Promise(r => setTimeout(r, 20));
+    const disabledRemote = await httpReq(port, 'GET', '/api/search/transcripts?q=routeHotReloadCheck', undefined, {
+      'X-AG-Remote-Token': remoteToken
+    });
+    assert.equal(disabledRemote.statusCode, 403, '关闭 transcriptSearch 后 mobile-remote 检索必须返回 403');
+
+    const { buildMobileAppHtml } = require('../mobile-remote');
+    const remoteHtml = buildMobileAppHtml();
+    assert.match(remoteHtml, /\.conv-search-input\{[^}]*font-size:16px/, '手机端搜索框必须设为 16px 防止 iOS 自动缩放');
+    assert.match(remoteHtml, /resetConvSearchAndRestoreList/, '手机端必须包含清空搜索并强制恢复列表逻辑');
+    assert.match(remoteHtml, /暂未找到|暂时无法搜索历史对话/, '手机端必须区分搜索失败态');
+  } finally {
+    if (bridge) await bridge.stop({ preserveStamp: true });
+    if (remoteSrv) {
+      remoteSrv.closeAllConnections?.();
+      await new Promise(resolve => remoteSrv.close(() => resolve()));
+    }
+    if (prevStateDir === undefined) delete process.env.AG_METER_STATE_DIR;
+    else process.env.AG_METER_STATE_DIR = prevStateDir;
+    if (prevAgDir === undefined) delete process.env.AG_DIR;
+    else process.env.AG_DIR = prevAgDir;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

@@ -4684,6 +4684,27 @@
               </div>
               <input id="set-long-fold" type="checkbox" class="settings-checkbox" checked />
             </label>
+            <label class="settings-pref-row settings-pref-check">
+              <div class="settings-pref-meta">
+                <span class="settings-pref-name">历史对话全文搜索</span>
+                <span class="settings-pref-desc">在软件搜索框下方同步检索历史正文、代码与命令，点击直达对应轮次（支持 ⌘/Ctrl+Shift+F 独立唤起）</span>
+              </div>
+              <input id="set-transcript-search" type="checkbox" class="settings-checkbox" checked />
+            </label>
+            <label class="settings-pref-row settings-pref-check">
+              <div class="settings-pref-meta">
+                <span class="settings-pref-name">消息原地编辑重发</span>
+                <span class="settings-pref-desc">在已发消息下方显示编辑按钮；修改后重发会撤回此条之后的全部对话记录并重新生成（默认保留本地代码改动）</span>
+              </div>
+              <input id="set-inline-message-edit" type="checkbox" class="settings-checkbox" checked />
+            </label>
+            <label class="settings-pref-row settings-pref-check">
+              <div class="settings-pref-meta">
+                <span class="settings-pref-name">每轮回复底部用量条</span>
+                <span class="settings-pref-desc">在每条已完成回复下方显示一行精简统计（模型、缓存命中率、Token 与可选参考费用），悬停可看明细</span>
+              </div>
+              <input id="set-turn-footer-stats" type="checkbox" class="settings-checkbox" />
+            </label>
           </div>
         </div>
       </div>
@@ -12739,6 +12760,12 @@ function shouldShowApiRefCost() {
     '注：高占用与超限告警色独立保留，不被常态颜色覆盖。': 'Note: High-usage and overflow alert colors remain independent.',
     '全部恢复跟随主题': 'Reset All to Theme',
     '当前套餐：读取中…': 'Current Plan: Loading…',
+    '历史对话全文搜索': 'Full-Text Conversation Search',
+    '在软件搜索框下方同步检索历史正文、代码与命令，点击直达对应轮次（支持 ⌘/Ctrl+Shift+F 独立唤起）': 'Search past chat text, code blocks, and commands below the search box, or press ⌘/Ctrl+Shift+F to open the search modal',
+    '消息原地编辑重发': 'Inline Message Edit & Resend',
+    '在已发消息下方显示编辑按钮；修改后重发会撤回此条之后的全部对话记录并重新生成（默认保留本地代码改动）': 'Show an edit button below sent messages; resending reverts this turn and all later messages before regenerating (keeps local file edits by default)',
+    '每轮回复底部用量条': 'Per-Turn Usage Footer',
+    '在每条已完成回复下方显示一行精简统计（模型、缓存命中率、Token 与可选参考费用），悬停可看明细': 'Show a compact summary below each completed reply (model, cache hit rate, tokens, and optional ref cost). Hover for details.',
     '额度池同步中…': 'Syncing quota pools…',
     '按当前套餐配额执行': 'Follows active plan quota',
     'Ultra 套餐子档：': 'Ultra Sub-tier:',
@@ -13028,6 +13055,9 @@ function shouldShowApiRefCost() {
     ghostSuggest: true,
     autoCompact: true,
     longFold: true,
+    transcriptSearch: true,
+    inlineMessageEdit: true,
+    turnFooterStats: false,
     quickBuiltinAutoSend: false,
     contextDisplayMode: 'both',
     showTopbarSpeed: true,
@@ -13697,6 +13727,12 @@ function shouldShowApiRefCost() {
     if (lsAutoCompact === 'true' || lsAutoCompact === 'false') suiteEnhancerPrefs.autoCompact = lsAutoCompact !== 'false';
     const lsLongFold = localStorage?.getItem?.('ag_suite_long_fold');
     if (lsLongFold === 'true' || lsLongFold === 'false') suiteEnhancerPrefs.longFold = lsLongFold !== 'false';
+    const lsTranscriptSearch = localStorage?.getItem?.('ag_suite_transcript_search');
+    if (lsTranscriptSearch === 'true' || lsTranscriptSearch === 'false') suiteEnhancerPrefs.transcriptSearch = lsTranscriptSearch !== 'false';
+    const lsInlineEdit = localStorage?.getItem?.('ag_suite_inline_message_edit');
+    if (lsInlineEdit === 'true' || lsInlineEdit === 'false') suiteEnhancerPrefs.inlineMessageEdit = lsInlineEdit !== 'false';
+    const lsTurnFooter = localStorage?.getItem?.('ag_suite_turn_footer_stats');
+    if (lsTurnFooter === 'true' || lsTurnFooter === 'false') suiteEnhancerPrefs.turnFooterStats = lsTurnFooter === 'true';
     const lsQuickAutoSend = localStorage?.getItem?.('ag_suite_quick_builtin_autosend');
     if (lsQuickAutoSend === 'true' || lsQuickAutoSend === 'false') {
       suiteEnhancerPrefs.quickBuiltinAutoSend = lsQuickAutoSend === 'true';
@@ -13903,6 +13939,9 @@ function shouldShowApiRefCost() {
       localStorage?.setItem?.('ag_suite_ghost_suggest', suiteEnhancerPrefs.ghostSuggest ? 'true' : 'false');
       localStorage?.setItem?.('ag_suite_auto_compact', suiteEnhancerPrefs.autoCompact !== false ? 'true' : 'false');
       localStorage?.setItem?.('ag_suite_long_fold', suiteEnhancerPrefs.longFold !== false ? 'true' : 'false');
+      localStorage?.setItem?.('ag_suite_transcript_search', suiteEnhancerPrefs.transcriptSearch !== false ? 'true' : 'false');
+      localStorage?.setItem?.('ag_suite_inline_message_edit', suiteEnhancerPrefs.inlineMessageEdit !== false ? 'true' : 'false');
+      localStorage?.setItem?.('ag_suite_turn_footer_stats', suiteEnhancerPrefs.turnFooterStats ? 'true' : 'false');
       localStorage?.setItem?.('ag_suite_quick_builtin_autosend', suiteEnhancerPrefs.quickBuiltinAutoSend ? 'true' : 'false');
       localStorage?.setItem?.('ag_suite_context_display_mode', activeCtxPos);
       localStorage?.setItem?.('ag_suite_show_topbar_speed', suiteEnhancerPrefs.showTopbarSpeed ? 'true' : 'false');
@@ -13936,6 +13975,9 @@ function shouldShowApiRefCost() {
             ghostSuggest: suiteEnhancerPrefs.ghostSuggest,
             autoCompact: suiteEnhancerPrefs.autoCompact !== false,
             longFold: suiteEnhancerPrefs.longFold !== false,
+            transcriptSearch: suiteEnhancerPrefs.transcriptSearch !== false,
+            inlineMessageEdit: suiteEnhancerPrefs.inlineMessageEdit !== false,
+            turnFooterStats: Boolean(suiteEnhancerPrefs.turnFooterStats),
             quickBuiltinAutoSend: Boolean(suiteEnhancerPrefs.quickBuiltinAutoSend),
             contextDisplayMode: activeCtxPos,
             showTopbarSpeed: Boolean(suiteEnhancerPrefs.showTopbarSpeed),
@@ -14653,12 +14695,18 @@ function shouldShowApiRefCost() {
     const chkGhost = el('set-ghost-suggest');
     const chkCompact = el('set-auto-compact');
     const chkLongFold = el('set-long-fold');
+    const chkTranscriptSearch = el('set-transcript-search');
+    const chkInlineEdit = el('set-inline-message-edit');
+    const chkTurnFooter = el('set-turn-footer-stats');
     const chkQuickBuiltinAutoSend = el('set-quick-builtin-autosend');
     const chkEngLbl = el('set-english-labels');
     if (chkAuto) chkAuto.checked = Boolean(suiteEnhancerPrefs.autoAccept);
     if (chkGhost) chkGhost.checked = Boolean(suiteEnhancerPrefs.ghostSuggest);
     if (chkCompact) chkCompact.checked = suiteEnhancerPrefs.autoCompact !== false;
     if (chkLongFold) chkLongFold.checked = suiteEnhancerPrefs.longFold !== false;
+    if (chkTranscriptSearch) chkTranscriptSearch.checked = suiteEnhancerPrefs.transcriptSearch !== false;
+    if (chkInlineEdit) chkInlineEdit.checked = suiteEnhancerPrefs.inlineMessageEdit !== false;
+    if (chkTurnFooter) chkTurnFooter.checked = Boolean(suiteEnhancerPrefs.turnFooterStats);
     if (chkQuickBuiltinAutoSend) chkQuickBuiltinAutoSend.checked = Boolean(suiteEnhancerPrefs.quickBuiltinAutoSend);
     if (chkEngLbl) chkEngLbl.checked = Boolean(suiteEnhancerPrefs.englishLabels);
     try {
@@ -14994,6 +15042,15 @@ function shouldShowApiRefCost() {
     }
     if (typeof uiPrefs.longFold === 'boolean') {
       suiteEnhancerPrefs.longFold = uiPrefs.longFold;
+    }
+    if (typeof uiPrefs.transcriptSearch === 'boolean') {
+      suiteEnhancerPrefs.transcriptSearch = uiPrefs.transcriptSearch;
+    }
+    if (typeof uiPrefs.inlineMessageEdit === 'boolean') {
+      suiteEnhancerPrefs.inlineMessageEdit = uiPrefs.inlineMessageEdit;
+    }
+    if (typeof uiPrefs.turnFooterStats === 'boolean') {
+      suiteEnhancerPrefs.turnFooterStats = uiPrefs.turnFooterStats;
     }
     if (typeof uiPrefs.quickBuiltinAutoSend === 'boolean') {
       suiteEnhancerPrefs.quickBuiltinAutoSend = uiPrefs.quickBuiltinAutoSend;
@@ -16727,6 +16784,24 @@ function shouldShowApiRefCost() {
     suiteEnhancerPrefs.longFold = Boolean(e?.target?.checked);
     dispatchSuitePrefsChanged();
     void saveSuiteUiPrefs({ longFold: suiteEnhancerPrefs.longFold });
+  });
+
+  el('set-transcript-search')?.addEventListener('change', e => {
+    suiteEnhancerPrefs.transcriptSearch = Boolean(e?.target?.checked);
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ transcriptSearch: suiteEnhancerPrefs.transcriptSearch });
+  });
+
+  el('set-inline-message-edit')?.addEventListener('change', e => {
+    suiteEnhancerPrefs.inlineMessageEdit = Boolean(e?.target?.checked);
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ inlineMessageEdit: suiteEnhancerPrefs.inlineMessageEdit });
+  });
+
+  el('set-turn-footer-stats')?.addEventListener('change', e => {
+    suiteEnhancerPrefs.turnFooterStats = Boolean(e?.target?.checked);
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ turnFooterStats: suiteEnhancerPrefs.turnFooterStats });
   });
 
   el('set-quick-builtin-autosend')?.addEventListener('change', e => {

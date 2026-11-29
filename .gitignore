@@ -27,4 +27,5 @@ scripts/capture-v080-screenshots.js
 scripts/verify-installation.js
 scripts/demo-private-cli.cs
 scripts/run_demo_record.bat
+remote-push-state.json
 

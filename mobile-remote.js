@@ -12,6 +12,7 @@ const { execFile, execFileSync, spawn } = require('child_process');
 const { getStateDir, resolveActiveCdpTarget } = require('./asar-engine');
 const { safeReadJsonSync, safeWriteJsonSync } = require('./meter-storage');
 const { detectProxyConfig } = require('./meter-proxy');
+const { searchTranscripts } = require('./meter-search');
 const {
   computeCompletedUnreadCount,
   sanitizeNotificationPreview,
@@ -185,7 +186,7 @@ function resolveCachedRemoteUiPrefs() {
   ) {
     return cachedRemoteUiPrefs;
   }
-  let next = { longFold: true, showApiReferenceCost: true };
+  let next = { longFold: true, showApiReferenceCost: true, transcriptSearch: true };
   try {
     const collector = require('./meter-collector');
     const res = collector && typeof collector.getPluginSettings === 'function'
@@ -194,10 +195,11 @@ function resolveCachedRemoteUiPrefs() {
     const uiPrefs = res?.uiPreferences;
     next = {
       longFold: uiPrefs?.longFold !== false,
-      showApiReferenceCost: uiPrefs?.showApiReferenceCost !== false
+      showApiReferenceCost: uiPrefs?.showApiReferenceCost !== false,
+      transcriptSearch: uiPrefs?.transcriptSearch !== false
     };
   } catch {
-    next = { longFold: true, showApiReferenceCost: true };
+    next = { longFold: true, showApiReferenceCost: true, transcriptSearch: true };
   }
   cachedRemoteUiPrefs = next;
   cachedRemoteUiPrefsAt = now;
@@ -9868,7 +9870,7 @@ function buildMobileAppHtml() {
       background:var(--drawer-bg);color:var(--fg-strong);
       border:1px solid var(--border-strong);box-shadow:var(--pop-shadow);
     }
-    .msg-rail-flash{outline:1.5px solid var(--accent-border);border-radius:12px}
+    .msg-rail-flash{outline:2px solid var(--accent);outline-offset:2px;background:var(--accent-bg);border-radius:12px;transition:background-color .2s ease}
     .md-table-wrap{margin:8px 0;overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--border);border-radius:10px}
     .md-body table{width:max-content;min-width:100%;border-collapse:collapse;font-size:12.5px}
     .md-body th,.md-body td{padding:6px 9px;border-bottom:1px solid var(--border-subtle);border-right:1px solid var(--topbar-border);text-align:left;vertical-align:top;max-width:260px}
@@ -10418,6 +10420,46 @@ function buildMobileAppHtml() {
     }
     .proj-group.is-dragging{opacity:.55}
     .proj-group.drag-over-before>.proj-head{box-shadow:inset 0 2px 0 var(--accent);border-color:var(--accent-border)}
+    .conv-search-wrap{display:flex;flex-direction:column;gap:6px;flex-shrink:0}
+    .conv-search-box{position:relative;display:flex;align-items:center}
+    .conv-search-icon{position:absolute;left:10px;color:var(--muted);pointer-events:none;display:inline-flex;align-items:center}
+    .conv-search-input{
+      width:100%;height:36px;padding:0 34px 0 30px;border-radius:10px;
+      border:1px solid var(--border-subtle);background:var(--surface-subtle);color:var(--fg-strong);
+      font-size:16px;outline:none;transition:border-color .14s ease,background-color .14s ease;
+    }
+    .conv-search-input::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
+    .conv-search-input:focus{border-color:var(--accent-border);background:var(--surface-strong)}
+    .conv-search-input::placeholder{color:var(--muted)}
+    .conv-search-clear{
+      position:absolute;right:6px;width:24px;height:24px;border:none;border-radius:6px;
+      background:transparent;color:var(--muted);font-size:13px;cursor:pointer;
+      display:inline-flex;align-items:center;justify-content:center;
+    }
+    .conv-search-clear::after{content:'';position:absolute;inset:-8px}
+    .conv-search-clear[hidden]{display:none}
+    .conv-search-scopes{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+    .conv-search-scopes[hidden]{display:none}
+    .conv-scope-btn{
+      appearance:none;border:1px solid var(--border-subtle);background:var(--surface-subtle);color:var(--muted);
+      border-radius:999px;min-height:30px;padding:4px 11px;font-size:12px;font-weight:600;cursor:pointer;
+    }
+    .conv-scope-btn.active{background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+    .conv-search-meta{font-size:11.5px;color:var(--muted);padding:2px 2px 6px}
+    .conv-search-item{
+      width:100%;text-align:left;appearance:none;border:1px solid var(--border-subtle);
+      background:var(--surface-subtle);color:var(--fg);border-radius:10px;padding:8px 10px;
+      cursor:pointer;display:flex;flex-direction:column;gap:4px;margin-bottom:6px;
+    }
+    .conv-search-item:active{background:var(--accent-bg);border-color:var(--accent-border)}
+    .conv-search-head{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+    .conv-search-title{font-size:12.5px;font-weight:600;color:var(--fg-strong);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 auto}
+    .conv-search-kind{font-size:10.5px;padding:1px 6px;border-radius:999px;background:var(--surface-strong);color:var(--muted);flex-shrink:0}
+    .conv-search-snippet{
+      font-size:12px;line-height:1.42;color:var(--fg-sub);word-break:break-word;overflow-wrap:anywhere;
+      display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+    }
+    .conv-search-mark{background:var(--accent-bg);color:var(--accent-strong-fg);border-radius:3px;padding:0 2px;font-weight:600}
     .proj-group.drag-over-after>.proj-head{box-shadow:inset 0 -2px 0 var(--accent);border-color:var(--accent-border)}
     .proj-group{display:flex;flex-direction:column;gap:5px;margin-top:6px}
     .proj-group:first-child{margin-top:0}
@@ -10691,7 +10733,9 @@ function buildMobileAppHtml() {
       .proj-root-pill:hover,.proj-act-btn:hover,.proj-dir-item:hover{background:var(--surface-hover);border-color:var(--border-strong)}
       .proj-primary-btn:hover{filter:brightness(1.08)}
       .conv-more-btn:hover{background:var(--surface-hover);color:var(--fg-secondary)}
-      .conv-item:hover,.proj-item:hover,.usage-src-btn:hover{background:var(--surface-hover);border-color:var(--border-strong)}
+      .conv-item:hover,.proj-item:hover,.usage-src-btn:hover,.conv-search-item:hover{background:var(--surface-hover);border-color:var(--border-strong)}
+      .conv-scope-btn:not(.active):hover{background:var(--surface-hover);color:var(--fg)}
+      .conv-search-clear:hover{background:var(--surface-hover);color:var(--fg-strong)}
       .conv-item.active:hover,.proj-item.active:hover{background:var(--accent-bg)}
       .drawer-back-btn:hover,.sheet-back-btn:hover{background:var(--surface-hover);color:var(--fg-strong)}
       .sheet-opt:hover{background:var(--surface-hover);border-color:var(--border-strong)}
@@ -10738,6 +10782,7 @@ function buildMobileAppHtml() {
       .new-chat-btn{padding:5px 10px;font-size:13px}
       .new-chat-sub{font-size:10px}
       .conv-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px}
+      .conv-search-input{height:34px;font-size:12.5px}
       .proj-toggle{font-size:13.5px;padding:5px 7px}
       .conv-item{
         padding:7px 10px;font-size:12.5px;border-radius:8px;
@@ -11088,6 +11133,20 @@ function buildMobileAppHtml() {
         <button id="btn-new-project" class="new-proj-mini-btn" type="button" title="新建项目（选择电脑目录）" aria-label="新建项目">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 19H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v3.5"/><path d="M18 15v6"/><path d="M15 18h6"/></svg>
         </button>
+      </div>
+      <div id="conv-search-wrap" class="conv-search-wrap">
+        <div class="conv-search-box">
+          <span class="conv-search-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          </span>
+          <input id="conv-search-input" class="conv-search-input" type="search" placeholder="搜索对话标题、正文或代码…" aria-label="搜索历史对话" autocomplete="off" spellcheck="false" />
+          <button id="conv-search-clear" class="conv-search-clear" type="button" aria-label="清空搜索" hidden>✕</button>
+        </div>
+        <div id="conv-search-scopes" class="conv-search-scopes" hidden>
+          <button class="conv-scope-btn active" type="button" data-search-scope="all" aria-pressed="true">全部</button>
+          <button class="conv-scope-btn" type="button" data-search-scope="text" aria-pressed="false">正文</button>
+          <button class="conv-scope-btn" type="button" data-search-scope="code" aria-pressed="false">代码块</button>
+        </div>
       </div>
       <div id="drawer-nav-bar" class="drawer-nav-bar" hidden><span class="drawer-sub">历史项目</span></div>
       <div id="conv-list" class="conv-list"></div>
@@ -13944,6 +14003,14 @@ function buildMobileAppHtml() {
       if (subMeta) subMeta.hidden = !(subMetaNoticeActive && cfg.showChannelMeta);
       if (drawerBtn) drawerBtn.hidden = !cfg.showSidebar;
       if (!cfg.showSidebar && typeof closeDrawer === 'function') closeDrawer();
+      const searchWrapEl = $('conv-search-wrap');
+      if (searchWrapEl) {
+        const searchDisabled = snap?.transcriptSearch === false;
+        searchWrapEl.hidden = searchDisabled;
+        if (searchDisabled && typeof resetConvSearchAndRestoreList === 'function') {
+          resetConvSearchAndRestoreList(false);
+        }
+      }
       if (document.body?.classList) {
         document.body.classList.toggle('has-ctx-btn', Boolean(cfg.showContextPanel));
         document.body.classList.toggle('hide-thinking', !cfg.showThinking);
@@ -15944,6 +16011,9 @@ function buildMobileAppHtml() {
     function renderConversationList(snap, opts) {
       const convList = $('conv-list');
       if (!convList || !snap) return;
+      if (typeof convSearchQuery === 'string' && convSearchQuery.trim() && !opts?.forceList) {
+        return;
+      }
       const convs = getMergedConversations(snap);
       syncAppBadgeCount(computeClientCompletedUnreadCount(convs));
       if (!opts?.skipNotifications) {
@@ -16062,7 +16132,7 @@ function buildMobileAppHtml() {
         }
       }
 
-      if (convList.dataset.lastHtml !== html) {
+      if (opts?.forceList || convList.dataset.lastHtml !== html) {
         if (touchDragState || activeDragProjectId) {
           pendingConvListRerender = true;
           return;
@@ -16999,7 +17069,7 @@ function buildMobileAppHtml() {
       'clientId', 'desktopSessionId', 'hosts', 'endpoints', 'enabledChannels',
       'projects', 'projectOrder', 'projectGroups', 'catalogRevision',
       'totalConversations', 'hasMoreConversations', 'completedUnreadCount',
-      'displayConfig', 'showApiReferenceCost', 'longFold', 'quickPrompts',
+      'displayConfig', 'showApiReferenceCost', 'longFold', 'transcriptSearch', 'quickPrompts',
       'pushPrefs', 'modelOptions', 'orchestratorConfig', 'permissionKey',
       'permissionLabel', 'permissionOptions', 'quota', 'usageSummary', 'autoAccept'
     ];
@@ -20304,7 +20374,10 @@ function buildMobileAppHtml() {
         convViewMode = nextMode;
         if (convViewMode !== 'projects' && projSortMode) projSortMode = false;
         saveConvUiPrefs();
-        if (latestSnap) renderConversationList(latestSnap);
+        if (typeof resetConvSearchAndRestoreList === 'function' && convSearchQuery.trim()) {
+          resetConvSearchAndRestoreList(false);
+        }
+        if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
         else {
           syncConvTabsUi();
           syncSortProjectsButtonUi(0);
@@ -20685,6 +20758,303 @@ function buildMobileAppHtml() {
         await apiAction({ action: 'switch-conversation', id: targetId, isolated: true });
       } catch {}
     }
+
+    let convSearchQuery = '';
+    let convSearchScope = 'all';
+    let convSearchTimer = 0;
+    let convSearchAbort = null;
+    let convSearchResults = [];
+    let convSearchFlashTimer = 0;
+    let convSearchLastFlashEl = null;
+
+    function syncConvSearchUiControls() {
+      const hasQ = Boolean(convSearchQuery.trim());
+      const clr = $('conv-search-clear');
+      const scopesEl = $('conv-search-scopes');
+      if (clr) clr.hidden = !hasQ;
+      if (scopesEl) scopesEl.hidden = !hasQ;
+    }
+
+    function resetConvSearchAndRestoreList(shouldRender = true) {
+      const hadQuery = Boolean(convSearchQuery.trim());
+      convSearchQuery = '';
+      convSearchResults = [];
+      clearTimeout(convSearchTimer);
+      if (convSearchAbort) {
+        try { convSearchAbort.abort(); } catch {}
+        convSearchAbort = null;
+      }
+      const inp = $('conv-search-input');
+      if (inp && inp.value) inp.value = '';
+      syncConvSearchUiControls();
+      const convList = $('conv-list');
+      if (convList && hadQuery) convList.dataset.lastHtml = '';
+      if (shouldRender && latestSnap) {
+        renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+      }
+    }
+
+    function formatInlineTextMatchHtml(rawText, idx, len) {
+      const raw = String(rawText || '');
+      if (!Number.isInteger(idx) || !Number.isInteger(len) || idx < 0 || len <= 0 || idx + len > raw.length) {
+        return esc(raw);
+      }
+      const before = raw.slice(0, idx);
+      const mid = raw.slice(idx, idx + len);
+      const after = raw.slice(idx + len);
+      return esc(before) + '<mark class="conv-search-mark">' + esc(mid) + '</mark>' + esc(after);
+    }
+
+    function formatSearchSnippetHtml(hit) {
+      return formatInlineTextMatchHtml(hit?.snippet, Number(hit?.matchIndex), Number(hit?.matchLength));
+    }
+
+    function renderSearchResultsList(query, results, meta) {
+      const convList = $('conv-list');
+      if (!convList) return;
+      convList.dataset.lastHtml = '';
+      const kindMap = { prompt: '提问', response: '回复', code: '代码块', command: '命令', output: '输出' };
+      const qRaw = String(query || '').trim();
+      const qLower = qRaw.toLowerCase();
+      const titleHits = [];
+      if (convSearchScope === 'all' && qLower && !meta?.error) {
+        const merged = getMergedConversations(latestSnap);
+        for (const c of merged) {
+          if (!c || !c.id) continue;
+          const t = String(c.title || '');
+          const pos = t.toLowerCase().indexOf(qLower);
+          if (pos >= 0 && titleHits.length < 8) {
+            titleHits.push({
+              conversationId: c.id,
+              title: t,
+              titleMatchIndex: pos,
+              titleMatchLength: qLower.length,
+              kind: 'title',
+              snippet: '匹配对话标题 · 点击打开',
+              matchIndex: -1,
+              matchLength: 0,
+              turnIndex: -1
+            });
+          }
+        }
+      }
+      const combined = meta?.error ? [] : [...titleHits, ...(Array.isArray(results) ? results : [])];
+      convSearchResults = combined;
+      if (meta?.error) {
+        convList.innerHTML = renderPanelStateHtml({
+          icon: EMPTY_CHAT_ICON_SVG,
+          compact: true,
+          isError: true,
+          title: '暂时无法搜索历史对话',
+          desc: meta.errorMessage || '连接电脑端检索服务失败，你的历史记录完好无损，请确认连接后重试',
+          actionLabel: '重试搜索',
+          actionAttr: 'data-search-retry="1"'
+        });
+        return;
+      }
+      if (!combined.length) {
+        if (meta?.loading) {
+          convList.innerHTML = renderPanelStateHtml({
+            icon: EMPTY_CHAT_ICON_SVG,
+            compact: true,
+            title: '正在搜索历史对话…',
+            desc: '正在检索标题、正文与代码块，请稍候'
+          });
+        } else {
+          const shortQ = qRaw.length > 20 ? (qRaw.slice(0, 20) + '…') : qRaw;
+          convList.innerHTML = renderPanelStateHtml({
+            icon: EMPTY_CHAT_ICON_SVG,
+            compact: true,
+            title: '没找到包含“' + shortQ + '”的记录',
+            desc: '换个关键词，或切换为「全部」范围再试试'
+          });
+        }
+        return;
+      }
+      const metaText = '找到 ' + combined.length + ' 条'
+        + (meta?.truncated ? '（仅展示前 30 条，可细化关键词）' : '')
+        + (meta?.loading ? ' · 正在补充检索正文与代码…' : '');
+      const itemsHtml = combined.map((hit, idx) => {
+        const kLabel = hit.kind === 'title' ? '标题' : (kindMap[hit.kind] || '内容');
+        const titleStr = hit.title || hit.conversationId || '';
+        const titleHtml = (hit.kind === 'title' && Number.isInteger(hit.titleMatchIndex))
+          ? formatInlineTextMatchHtml(titleStr, hit.titleMatchIndex, hit.titleMatchLength)
+          : esc(titleStr);
+        return '<button class="conv-search-item" type="button" data-search-hit-idx="' + idx + '">' +
+          '<div class="conv-search-head">' +
+            '<span class="conv-search-title">' + titleHtml + '</span>' +
+            '<span class="conv-search-kind">' + esc(kLabel) + '</span>' +
+          '</div>' +
+          '<div class="conv-search-snippet">' + formatSearchSnippetHtml(hit) + '</div>' +
+        '</button>';
+      }).join('');
+      convList.innerHTML = '<div class="conv-search-meta">' + esc(metaText) + '</div>' + itemsHtml;
+    }
+
+    function findMessageDomForSearchHit(hit) {
+      if (!msgEl || !hit) return null;
+      const nodes = Array.from(msgEl.querySelectorAll('[data-msg-idx]'));
+      if (!nodes.length) return null;
+      const needle = String(convSearchQuery || '').trim().toLowerCase();
+      const rawSeg = String(hit.snippet || '').replace(/^…|…$/g, '').trim();
+      const probe = rawSeg.slice(0, 28).toLowerCase();
+      if (probe && probe.length >= 4) {
+        const byProbe = nodes.find(n => (n.textContent || '').toLowerCase().includes(probe));
+        if (byProbe) return byProbe;
+      }
+      if (needle) {
+        const wantUser = hit.kind === 'prompt';
+        const candidates = nodes.filter(n => (n.textContent || '').toLowerCase().includes(needle));
+        const roleMatch = candidates.find(n => wantUser ? (n.classList.contains('user') || n.classList.contains('msg-user-group')) : n.classList.contains('assistant'));
+        if (roleMatch) return roleMatch;
+        if (candidates[0]) return candidates[0];
+      }
+      if (Number.isInteger(hit.turnIndex) && hit.turnIndex >= 0) {
+        const userNodes = nodes.filter(n => n.classList.contains('user') || n.classList.contains('msg-user-group'));
+        if (userNodes[hit.turnIndex]) return userNodes[hit.turnIndex];
+      }
+      return null;
+    }
+
+    async function jumpToSearchHit(hit) {
+      if (!hit || !hit.conversationId) return;
+      try { $('conv-search-input')?.blur?.(); } catch {}
+      if (!isDesktopLayout()) closeDrawer();
+      await switchConversationById(hit.conversationId);
+      if (hit.kind === 'title') return;
+      let targetEl = findMessageDomForSearchHit(hit);
+      if (!targetEl && activeMsgHistorySource === 'trajectory') {
+        for (let pageTry = 0; pageTry < 2 && !targetEl; pageTry++) {
+          const msgs = getOrderedSessionMessages();
+          const earliestIdx = msgs.length ? Math.max(0, Number(msgs[0].msgIndex) || 0) : 0;
+          if (!(earliestIdx > 0)) break;
+          await loadEarlierMessages();
+          targetEl = findMessageDomForSearchHit(hit);
+        }
+      }
+      if (!targetEl && msgEl) {
+        await new Promise(r => setTimeout(r, 220));
+        targetEl = findMessageDomForSearchHit(hit);
+      }
+      if (targetEl && msgEl) {
+        stickBottom = false;
+        const m = measureMsgViewportMetrics(targetEl);
+        if (m) {
+          const top = Math.max(0, (msgEl.scrollTop || 0) + m.offset - 24);
+          setMsgScrollTop(top);
+        } else if (typeof targetEl.scrollIntoView === 'function') {
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        if (convSearchFlashTimer) {
+          clearTimeout(convSearchFlashTimer);
+          convSearchFlashTimer = 0;
+        }
+        if (convSearchLastFlashEl && convSearchLastFlashEl !== targetEl) {
+          try { convSearchLastFlashEl.classList.remove('msg-rail-flash'); } catch {}
+        }
+        convSearchLastFlashEl = targetEl;
+        targetEl.classList.add('msg-rail-flash');
+        convSearchFlashTimer = setTimeout(() => {
+          convSearchFlashTimer = 0;
+          try { targetEl.classList.remove('msg-rail-flash'); } catch {}
+        }, 1600);
+      } else {
+        showToast('已打开该对话，该消息在更早历史中，请上滑加载更多');
+      }
+    }
+
+    async function executeTranscriptSearchNow() {
+      const q = convSearchQuery.trim();
+      if (!q) {
+        if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+        return;
+      }
+      if (convSearchAbort) {
+        try { convSearchAbort.abort(); } catch {}
+      }
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      convSearchAbort = ctrl;
+      renderSearchResultsList(q, [], { loading: true });
+      try {
+        const url = (apiBase || '') + '/api/search/transcripts?q=' + encodeURIComponent(q) + '&scope=' + encodeURIComponent(convSearchScope) + '&limit=30';
+        const res = await fetchWithTimeout(url, { headers: authHeaders(), cache: 'no-store' }, 8000, ctrl);
+        if (ctrl && convSearchAbort !== ctrl) return;
+        if (res.status === 401) {
+          location.reload();
+          return;
+        }
+        let data = null;
+        try { data = await res.json(); } catch {}
+        if (q !== convSearchQuery.trim()) return;
+        if (!res.ok || data?.ok === false) {
+          renderSearchResultsList(q, [], {
+            loading: false,
+            error: true,
+            errorMessage: typeof data?.error === 'string' ? data.error : ''
+          });
+          return;
+        }
+        renderSearchResultsList(q, Array.isArray(data?.results) ? data.results : [], {
+          loading: false,
+          truncated: Boolean(data?.truncated)
+        });
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        if (q === convSearchQuery.trim()) {
+          renderSearchResultsList(q, [], { loading: false, error: true });
+        }
+      }
+    }
+
+    function setupDrawerSearchControls() {
+      const inp = $('conv-search-input');
+      const clr = $('conv-search-clear');
+      const scopesEl = $('conv-search-scopes');
+      const convList = $('conv-list');
+      if (!inp) return;
+      inp.addEventListener('input', () => {
+        convSearchQuery = String(inp.value || '');
+        syncConvSearchUiControls();
+        clearTimeout(convSearchTimer);
+        if (!convSearchQuery.trim()) {
+          resetConvSearchAndRestoreList(true);
+          return;
+        }
+        convSearchTimer = setTimeout(() => { void executeTranscriptSearchNow(); }, 260);
+      });
+      clr?.addEventListener('click', () => {
+        resetConvSearchAndRestoreList(true);
+      });
+      scopesEl?.addEventListener('click', (e) => {
+        const btn = e.target?.closest?.('[data-search-scope]');
+        if (!btn) return;
+        const sc = btn.getAttribute('data-search-scope') || 'all';
+        convSearchScope = sc;
+        scopesEl.querySelectorAll('[data-search-scope]').forEach((b) => {
+          const act = b.getAttribute('data-search-scope') === sc;
+          b.classList.toggle('active', act);
+          b.setAttribute('aria-pressed', act ? 'true' : 'false');
+        });
+        if (convSearchQuery.trim()) {
+          void executeTranscriptSearchNow();
+        }
+      });
+      convList?.addEventListener('click', (e) => {
+        const retryBtn = e.target?.closest?.('[data-search-retry="1"]');
+        if (retryBtn) {
+          e.stopPropagation();
+          void executeTranscriptSearchNow();
+          return;
+        }
+        const hitBtn = e.target?.closest?.('[data-search-hit-idx]');
+        if (!hitBtn) return;
+        e.stopPropagation();
+        const idx = Number(hitBtn.getAttribute('data-search-hit-idx'));
+        const hit = Number.isInteger(idx) ? convSearchResults[idx] : null;
+        if (hit) void jumpToSearchHit(hit);
+      });
+    }
+    setupDrawerSearchControls();
 
     if ($('btn-follow-desktop')) {
       $('btn-follow-desktop').onclick = async () => {
@@ -22012,6 +22382,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
   let lastMtimeMs = 0;
   let cachedUsageData = null;
   let cachedUsageAt = 0;
+  const searchRateBuckets = new Map();
   const dispatchedQueueDeletes = new Map();
   const maxDispatchedQueueDeletes = Number(options.maxDispatchedQueueDeletes) > 0 ? Number(options.maxDispatchedQueueDeletes) : 2048;
   const evictedDispatchedDeleteBloom = new Uint8Array(8192);
@@ -22788,6 +23159,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       displayConfig: sanitizeRemoteDisplayConfig(config.remoteDisplay),
       longFold: typeof snap.longFold === 'boolean' ? snap.longFold : resolveCachedRemoteUiPrefs().longFold,
       showApiReferenceCost: typeof snap.showApiReferenceCost === 'boolean' ? snap.showApiReferenceCost : Boolean(resolveCachedRemoteUiPrefs().showApiReferenceCost),
+      transcriptSearch: typeof snap.transcriptSearch === 'boolean' ? snap.transcriptSearch : resolveCachedRemoteUiPrefs().transcriptSearch,
       quickPrompts: Array.isArray(snap.quickPrompts) ? snap.quickPrompts : resolveCachedRemoteQuickPrompts(),
       ...(pushPubInfo?.prefs ? { pushPrefs: pushPubInfo.prefs } : {})
     };
@@ -23706,6 +24078,78 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       } catch (err) {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ ok: false, error: err?.message || '读取 Antigravity 状态失败' }));
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/search/transcripts') {
+      try {
+        const remotePrefs = resolveCachedRemoteUiPrefs();
+        const dispCfg = sanitizeRemoteDisplayConfig(config.remoteDisplay);
+        if (remotePrefs.transcriptSearch === false || dispCfg.showSidebar === false) {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, disabled: true, error: '电脑端已关闭全文检索或隐藏会话列表' }));
+          return;
+        }
+        const clientKey = normalizeRemoteIp(req.socket?.remoteAddress || '') || 'local';
+        const nowMs = Date.now();
+        let bucket = searchRateBuckets.get(clientKey);
+        if (!Array.isArray(bucket)) bucket = [];
+        bucket = bucket.filter(ts => nowMs - ts < 10000);
+        if (bucket.length >= 15) {
+          searchRateBuckets.set(clientKey, bucket);
+          res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: '检索过于频繁，请稍后再试' }));
+          return;
+        }
+        bucket.push(nowMs);
+        if (searchRateBuckets.size > 64) searchRateBuckets.clear();
+        searchRateBuckets.set(clientKey, bucket);
+
+        const q = urlObj.searchParams.get('q') || '';
+        const scope = urlObj.searchParams.get('scope') || 'all';
+        const limit = Number.parseInt(urlObj.searchParams.get('limit') || '30', 10) || 30;
+        const conversationId = urlObj.searchParams.get('sessionId') || '';
+        const titleMap = {};
+        const allowedIds = new Set();
+        try {
+          const customTitlesFile = path.join(getStateDir(), 'custom-conversation-titles.json');
+          const loaded = safeReadJsonSync(customTitlesFile, {});
+          if (loaded.ok && loaded.data && typeof loaded.data === 'object') {
+            Object.assign(titleMap, loaded.data);
+          }
+        } catch {}
+        try {
+          const cat = listCatalogConversations({ limit: 0 });
+          if (Array.isArray(cat?.conversations)) {
+            for (const c of cat.conversations) {
+              if (c && c.id) {
+                allowedIds.add(c.id);
+                if (c.title && !titleMap[c.id]) titleMap[c.id] = c.title;
+              }
+            }
+          }
+        } catch {}
+        const result = await searchTranscripts(q, {
+          scope,
+          limit,
+          conversationId,
+          titleMap,
+          allowedConversationIds: allowedIds,
+          includeCli: false,
+          includeCommandOutput: false,
+          redactSecrets: true
+        });
+        if (result && result.busy) {
+          res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(result));
+          return;
+        }
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(result));
+      } catch (err) {
+        console.error('[mobile-remote] search transcripts error:', err);
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: '检索服务暂时异常，请稍后重试' }));
       }
       return;
     }

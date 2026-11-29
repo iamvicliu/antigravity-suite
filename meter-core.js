@@ -2030,6 +2030,234 @@
     return callRecord;
   }
 
+  function extractOrchestratorFamily(label) {
+    const raw = String(label || '');
+    if (/\bNeon\b/i.test(raw) || raw.includes('M532') || raw.includes('M533') || raw.includes('M534') || raw.includes('M535') || raw.includes('M537')) return 'Neon';
+    if (/\bHydrogen\b/i.test(raw) || raw.includes('M525') || raw.includes('M530') || raw.includes('M531') || raw.includes('M578') || raw.includes('M669')) return 'Hydrogen';
+    if (/\bArgon\b/i.test(raw) || raw.includes('M417') || raw.includes('M418') || raw.includes('M419') || raw.includes('M668') || raw.includes('M681')) return 'Argon';
+    if (/\bCarbon\b/i.test(raw) || raw.includes('M427') || raw.includes('M437') || raw.includes('M438') || raw.includes('M667') || raw.includes('M670')) return 'Carbon';
+    if (/\bSonnet\b/i.test(raw)) return 'Sonnet';
+    if (/\bOpus\b/i.test(raw)) return 'Opus';
+    if (/\bFlash\b/i.test(raw)) return 'Flash';
+    if (/\bPro\b/i.test(raw)) return 'Pro';
+    return raw
+      .replace(/^(Gemini|Claude)\s*[\d.]*\s*/i, '')
+      .replace(/\s*\([^)]*\)\s*$/g, '')
+      .trim() || raw;
+  }
+
+  function resolveModelIdLabelFallback(rawModelId, cascadeModelConfigs) {
+    const raw = String(rawModelId || '').trim();
+    if (!raw) return '';
+    for (const lk of buildLookupKeysForModel(raw)) {
+      if (MODEL_USAGE_ID_FALLBACK_LABELS[lk]) {
+        return MODEL_USAGE_ID_FALLBACK_LABELS[lk];
+      }
+    }
+    if (Array.isArray(cascadeModelConfigs)) {
+      const targetKeys = new Set(buildLookupKeysForModel(raw));
+      for (const cfg of cascadeModelConfigs) {
+        if (!cfg || typeof cfg !== 'object') continue;
+        const candidates = [cfg.modelOrAlias?.model, cfg.modelId, cfg.model, cfg.exactModelId].filter(Boolean);
+        for (const cand of candidates) {
+          for (const ck of buildLookupKeysForModel(cand)) {
+            if (targetKeys.has(ck) && cfg.label) return String(cfg.label);
+          }
+        }
+      }
+    }
+    if (/^model_placeholder_m\d+$/i.test(raw)) return '';
+    return raw;
+  }
+
+  function buildTurnStats(steps, generatorRows, options = {}) {
+    const stepList = Array.isArray(steps) ? steps : [];
+    const genList = Array.isArray(generatorRows) ? generatorRows : [];
+    const cascadeId = options.cascadeId || null;
+
+    const turns = [];
+    const checkpointIndices = new Set();
+    let currentTurn = null;
+
+    for (let i = 0; i < stepList.length; i++) {
+      const s = stepList[i];
+      if (!s || typeof s !== 'object') continue;
+      const srcIdx = Number(s.metadata?.sourceTrajectoryStepInfo?.stepIndex);
+      const stepIdx = Number.isInteger(srcIdx) && srcIdx >= 0 ? srcIdx : i;
+      const sType = String(s.type || '').toUpperCase();
+      if (sType.includes('CHECKPOINT') || (s.checkpoint && typeof s.checkpoint === 'object')) {
+        checkpointIndices.add(stepIdx);
+      }
+      const isUser = Boolean(s.userInput) || sType === 'USER_INPUT' || sType === 'CORTEX_STEP_TYPE_USER_INPUT';
+      if (isUser) {
+        const plannerCfg = s.userInput?.userConfig?.plannerConfig || s.userInput?.lastUserConfig?.plannerConfig || null;
+        const planModelRaw = String(plannerCfg?.planModel || '').trim();
+        const execModelRaw = String(plannerCfg?.planExecuteConfig?.executionModel || '').trim();
+        const isOrch = Boolean(execModelRaw);
+        const planLabel = resolveModelIdLabelFallback(planModelRaw, options.cascadeModelConfigs);
+        const execLabel = resolveModelIdLabelFallback(execModelRaw, options.cascadeModelConfigs);
+        const planFam = extractOrchestratorFamily(planLabel);
+        const orchName = isOrch
+          ? (planFam ? `Orchestrator (${planFam})` : 'Orchestrator')
+          : '';
+        currentTurn = {
+          turnIndex: turns.length,
+          userStepIndex: stepIdx,
+          startStep: stepIdx,
+          endStep: stepIdx,
+          callCount: 0,
+          pricedCallCount: 0,
+          isOrchestrator: isOrch,
+          orchestratorName: orchName,
+          planModel: planLabel,
+          executionModel: execLabel,
+          model: '',
+          modelKey: '',
+          _modelMap: new Map(),
+          uncachedInputTokens: 0,
+          inputTokens: 0,
+          cachedTokens: 0,
+          cacheHitRate: null,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          costUSD: 0,
+          isPriced: false,
+          partialPriced: false,
+          durationSec: 0,
+          tps: null
+        };
+        turns.push(currentTurn);
+      } else if (currentTurn) {
+        currentTurn.endStep = stepIdx;
+      }
+    }
+
+    const findTurnForIndices = (indices, fallbackPos) => {
+      if (!turns.length) return null;
+      for (const idx of indices) {
+        if (!Number.isInteger(idx)) continue;
+        for (let t = turns.length - 1; t >= 0; t--) {
+          if (idx >= turns[t].startStep && idx <= turns[t].endStep) return turns[t];
+        }
+        // stepIndices 落在最后一个记录边界外时匹配最近的前置轮
+        for (let t = turns.length - 1; t >= 0; t--) {
+          if (idx >= turns[t].startStep) return turns[t];
+        }
+      }
+      if (Number.isInteger(fallbackPos) && fallbackPos < turns.length) {
+        return turns[fallbackPos];
+      }
+      return turns[turns.length - 1];
+    };
+
+    const seenCallIds = new Set();
+    for (let i = 0; i < genList.length; i++) {
+      const row = genList[i];
+      if (!row || typeof row !== 'object') continue;
+      const rawStepIndices = Array.isArray(row.stepIndices) && row.stepIndices.length
+        ? row.stepIndices.map(Number).filter(n => Number.isInteger(n) && n >= 0)
+        : [];
+      if (rawStepIndices.length > 0 && rawStepIndices.every(idx => checkpointIndices.has(idx))) {
+        continue;
+      }
+
+      const call = parseGeneratorCall(row, cascadeId, 'live', options);
+      if (!call) continue;
+      if (call.callId && seenCallIds.has(call.callId)) continue;
+      if (call.callId) seenCallIds.add(call.callId);
+
+      const indices = rawStepIndices.length
+        ? rawStepIndices
+        : (Number.isInteger(call.stepIndex) ? [call.stepIndex] : []);
+      const targetTurn = findTurnForIndices(indices, i);
+      if (!targetTurn) continue;
+
+      targetTurn.callCount += 1;
+      if (call.model) targetTurn.model = call.model;
+      if (call.modelKey) targetTurn.modelKey = call.modelKey;
+      const uncached = Math.max(0, Number(call.inputTokens) || 0);
+      const cached = Math.max(0, Number(call.cacheReadTokens ?? call.cacheTokens) || 0);
+      const cacheCreate = Math.max(0, Number(row?.chatModel?.usage?.cacheCreationTokens ?? row?.usage?.cacheCreationTokens ?? 0) || 0);
+      const rowIn = uncached + cached + cacheCreate;
+      const rowOut = Math.max(0, Number(call.outputTokens) || 0);
+      const rowCost = call.isPriced ? (Number(call.costUSD) || 0) : 0;
+
+      const subName = call.model || targetTurn.orchestratorName || '';
+      let subEntry = targetTurn._modelMap.get(subName);
+      if (!subEntry) {
+        subEntry = {
+          model: subName,
+          callCount: 0,
+          inputTokens: 0,
+          cachedTokens: 0,
+          outputTokens: 0,
+          costUSD: 0
+        };
+        targetTurn._modelMap.set(subName, subEntry);
+      }
+      subEntry.callCount += 1;
+      subEntry.inputTokens += rowIn;
+      subEntry.cachedTokens += cached;
+      subEntry.outputTokens += rowOut;
+      subEntry.costUSD = Number((subEntry.costUSD + rowCost).toFixed(6));
+
+      targetTurn.uncachedInputTokens += uncached;
+      targetTurn.cachedTokens += cached;
+      targetTurn.inputTokens += rowIn;
+      targetTurn.outputTokens += rowOut;
+      targetTurn.thinkingTokens += Math.max(0, Number(call.thinkingTokens) || 0);
+      if (call.isPriced) {
+        targetTurn.pricedCallCount += 1;
+        targetTurn.costUSD += rowCost;
+      }
+      if (typeof call.durationSec === 'number' && Number.isFinite(call.durationSec) && call.durationSec > 0) {
+        targetTurn.durationSec += call.durationSec;
+      }
+    }
+
+    const out = [];
+    for (const t of turns) {
+      if (t.callCount === 0) continue;
+      t.models = Array.from(t._modelMap.values());
+      delete t._modelMap;
+
+      const uniqueModels = t.models.map(m => m.model).filter(Boolean);
+      if (t.isOrchestrator) {
+        const stages = [];
+        for (const mn of uniqueModels) {
+          const fam = extractOrchestratorFamily(mn);
+          if (fam && !stages.includes(fam)) stages.push(fam);
+        }
+        if (stages.length >= 2) {
+          t.model = `Orchestrator (${stages.join(' → ')})`;
+        } else if (stages.length === 1) {
+          t.model = `Orchestrator (${stages[0]})`;
+        } else {
+          t.model = t.orchestratorName || 'Orchestrator';
+        }
+      } else if (uniqueModels.length > 2) {
+        t.model = `${uniqueModels[0]} + ${uniqueModels[1]} +${uniqueModels.length - 2}`;
+      } else if (uniqueModels.length === 2) {
+        t.model = `${uniqueModels[0]} + ${uniqueModels[1]}`;
+      } else if (uniqueModels.length === 1) {
+        t.model = uniqueModels[0];
+      }
+
+      t.cacheHitRate = t.inputTokens > 0
+        ? Math.min(100, Number(((t.cachedTokens / t.inputTokens) * 100).toFixed(1)))
+        : null;
+      t.isPriced = t.pricedCallCount > 0 && t.pricedCallCount === t.callCount;
+      t.partialPriced = t.pricedCallCount > 0 && t.pricedCallCount < t.callCount;
+      t.costUSD = Number(t.costUSD.toFixed(6));
+      t.durationSec = Number(t.durationSec.toFixed(2));
+      t.tps = t.outputTokens > 0 && t.durationSec > 0
+        ? Number((t.outputTokens / t.durationSec).toFixed(1))
+        : null;
+      out.push(t);
+    }
+    return out;
+  }
+
   const ULTRA_SUB_TIER_PRESETS = {
     '5x': {
       id: '5x',
@@ -5047,6 +5275,7 @@
     parseUserPlanStatus,
     extractCallId,
     parseGeneratorCall,
+    buildTurnStats,
     extractModelString,
     normalizeTokenHistoryPayload,
     getLvlForRange,

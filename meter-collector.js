@@ -78,6 +78,7 @@ const {
   getSharedQuotaGroupKey,
   extractCallId,
   parseGeneratorCall,
+  buildTurnStats,
   extractModelString,
   normalizeModelId,
   resolveStableModelId,
@@ -6660,6 +6661,171 @@ async function launchCliSession(options = {}, ownerHwnd = 0) {
   return rawLaunchCliSession(safeOpts, ownerHwnd);
 }
 
+const TURN_STATS_CACHE_MAX = 24;
+const turnStatsCache = new Map();
+const turnStatsInFlight = new Map();
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidLocalLoopbackOrigin(origin) {
+  try {
+    const u = new URL(String(origin || ''));
+    if (u.protocol !== 'https:' || u.hostname !== '127.0.0.1') return false;
+    const p = Number(u.port);
+    return Number.isInteger(p) && p >= 1 && p <= 65535;
+  } catch {
+    return false;
+  }
+}
+
+function buildStepPrefixSig(steps, count) {
+  if (!Array.isArray(steps) || !Number.isInteger(count) || count <= 0 || count > steps.length) return '';
+  const tail = steps[count - 1];
+  const first = steps[0];
+  const getStepFingerprint = (s) => {
+    if (!s || typeof s !== 'object') return 'none';
+    const srcIdx = s.metadata?.sourceTrajectoryStepInfo?.stepIndex ?? '';
+    const typ = String(s.type || '');
+    const userHead = String(s.userInput?.userResponse || s.userInput?.text || '').slice(0, 24);
+    const created = String(s.metadata?.createdAt || '');
+    return `${typ}:${srcIdx}:${userHead}:${created}`;
+  };
+  return `${count}|${getStepFingerprint(first)}|${getStepFingerprint(tail)}`;
+}
+
+async function collectTurnStats(origin, id, options = {}) {
+  if (!isValidLocalLoopbackOrigin(origin) || !STRICT_UUID_RE.test(String(id || ''))) {
+    throw new Error('无效本机会话');
+  }
+  const cacheKey = `${origin}/${id}`;
+  const inFlightKey = `${cacheKey}:${options.force ? 'f' : 'n'}`;
+  const existingPromise = turnStatsInFlight.get(inFlightKey);
+  if (existingPromise) {
+    const sharedRes = await existingPromise;
+    if (!options.force && options.knownRevision && sharedRes?.revision === options.knownRevision) {
+      return { ok: true, id, unchanged: true, revision: sharedRes.revision };
+    }
+    return sharedRes;
+  }
+
+  const runCollect = async () => {
+    const startedAt = Date.now();
+    const TOTAL_BUDGET_MS = 15000;
+    const MAX_STEP_PAGES = 50;
+    const MAX_STEPS = 20000;
+    const MAX_META_PAGES = 40;
+    const maxMetaRows = 2000;
+
+    let token = !options.force ? csrfTokenByOrigin.get(origin) : null;
+    if (!token) {
+      token = await resolveCollectCsrfToken(origin, null, options, () => false);
+      csrfTokenByOrigin.set(origin, token);
+    }
+    const reqOpts = { maxBytes: options.maxResponseBytes, timeoutMs: options.requestTimeoutMs };
+    const call = async (method, body) => {
+      try {
+        return await request(origin, method, body, token, null, reqOpts);
+      } catch (err) {
+        if (err && /HTTP 40[13]/.test(String(err.message || ''))) {
+          csrfTokenByOrigin.delete(origin);
+          token = await resolveCollectCsrfToken(origin, null, options, () => false);
+          csrfTokenByOrigin.set(origin, token);
+          return await request(origin, method, body, token, null, reqOpts);
+        }
+        throw err;
+      }
+    };
+
+    const full = await call('GetCascadeTrajectory', { cascadeId: id, trajectoryVerbosity: 3 });
+    const trajectory = full?.trajectory;
+    if (!trajectory) {
+      return { ok: true, id, unchanged: false, revision: `${id}:0:0`, turns: [] };
+    }
+    const steps = Array.isArray(trajectory.steps) ? [...trajectory.steps] : [];
+    const expectedSteps = Math.min(MAX_STEPS, Number(full.numTotalSteps ?? steps.length) || 0);
+    let stepPages = 0;
+    while (steps.length < expectedSteps && stepPages < MAX_STEP_PAGES && (Date.now() - startedAt) < TOTAL_BUDGET_MS) {
+      stepPages++;
+      const prevLen = steps.length;
+      const page = await call('GetCascadeTrajectorySteps', { cascadeId: id, stepOffset: prevLen, trajectoryVerbosity: 3 });
+      if (!Array.isArray(page?.steps) || !page.steps.length) break;
+      steps.push(...page.steps);
+      if (steps.length <= prevLen) break;
+    }
+
+    const totalGen = Number(full.numTotalGeneratorMetadata ?? trajectory.generatorMetadata?.length ?? 0);
+    const stepPrefixTailSig = buildStepPrefixSig(steps, steps.length);
+    const revision = `${id}:${steps.length}:${totalGen}:${stepPrefixTailSig}`;
+    const cached = !options.force ? turnStatsCache.get(cacheKey) : null;
+
+    if (cached && cached.revision === revision) {
+      return { ok: true, id, unchanged: false, revision, turns: cached.turns };
+    }
+
+    let generatorRows = Array.isArray(trajectory.generatorMetadata) ? [...trajectory.generatorMetadata] : [];
+    if (totalGen > generatorRows.length) {
+      const canReusePrefix = Boolean(
+        cached &&
+        steps.length >= cached.stepCount &&
+        cached.lastStepSig &&
+        cached.lastStepSig === buildStepPrefixSig(steps, cached.stepCount) &&
+        cached.generatorCount > 0 &&
+        cached.generatorCount <= totalGen &&
+        Array.isArray(cached.generatorRows)
+      );
+      const startOffset = canReusePrefix ? cached.generatorCount : 0;
+      const collected = canReusePrefix ? [...cached.generatorRows] : generatorRows;
+      let offset = canReusePrefix ? startOffset : generatorRows.length;
+      if (!canReusePrefix && generatorRows.length === 0) offset = 0;
+      let metaPages = 0;
+      while (offset < totalGen && collected.length < maxMetaRows && metaPages < MAX_META_PAGES && (Date.now() - startedAt) < TOTAL_BUDGET_MS) {
+        metaPages++;
+        const metaPage = await call('GetCascadeTrajectoryGeneratorMetadata', {
+          cascadeId: id,
+          generatorMetadataOffset: offset,
+          includeMessages: false
+        });
+        const rows = Array.isArray(metaPage?.generatorMetadata) ? metaPage.generatorMetadata : [];
+        if (!rows.length) break;
+        collected.push(...rows);
+        offset += rows.length;
+      }
+      generatorRows = collected;
+    }
+
+    const cascadeConfigs = Array.isArray(cachedHostUserStatus?.cascadeModelConfigs)
+      ? cachedHostUserStatus.cascadeModelConfigs
+      : [];
+    const turns = buildTurnStats(steps, generatorRows, {
+      cascadeId: id,
+      cascadeModelConfigs: cascadeConfigs
+    });
+
+    setBoundedMap(turnStatsCache, cacheKey, {
+      revision,
+      stepCount: steps.length,
+      lastStepSig: stepPrefixTailSig,
+      generatorCount: generatorRows.length,
+      generatorRows: generatorRows.length <= maxMetaRows ? generatorRows : null,
+      turns,
+      updatedAt: Date.now()
+    }, TURN_STATS_CACHE_MAX);
+
+    return { ok: true, id, unchanged: false, revision, turns };
+  };
+
+  const p = runCollect().finally(() => {
+    if (turnStatsInFlight.get(inFlightKey) === p) {
+      turnStatsInFlight.delete(inFlightKey);
+    }
+  });
+  turnStatsInFlight.set(inFlightKey, p);
+  const fullResult = await p;
+  if (!options.force && options.knownRevision && fullResult?.revision === options.knownRevision) {
+    return { ok: true, id, unchanged: true, revision: fullResult.revision };
+  }
+  return fullResult;
+}
+
 module.exports = {
   sanitizeCascadeModelConfig,
   parseAvailableModelsResponse,
@@ -6672,6 +6838,7 @@ module.exports = {
   resolveOriginCsrfToken,
   MAX_LOCAL_RESPONSE_BYTES,
   collect,
+  collectTurnStats,
   collectTokenHistory,
   collectTokenHistoryAsync,
   getTokenHistoryResponse,

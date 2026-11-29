@@ -10,6 +10,7 @@ const { fileURLToPath } = require('url');
 const { connect } = require('./local-api');
 const {
   collect,
+  collectTurnStats,
   collectTokenHistoryAsync,
   getTokenHistoryResponse,
   recordModelCalls,
@@ -19,6 +20,7 @@ const {
   detectAvailableTerminals,
   pickTerminalExecutableDialog
 } = require('./meter-collector');
+const { searchTranscripts } = require('./meter-search');
 const { getStateDir } = require('./asar-engine');
 const { safeReadJsonSync, safeWriteJsonSync } = require('./meter-storage');
 const { startMobileRemoteServer, buildRemoteInfo, saveRemoteTunnelConfig, validateTailscaleCustomHost } = require('./mobile-remote');
@@ -56,7 +58,9 @@ const ALLOWED_ROUTES = [
   '/dock-state',
   '/dock-badge-status',
   '/dock-badge-test',
-  '/dock-badge-open-ax'
+  '/dock-badge-open-ax',
+  '/search-transcripts',
+  '/turn-stats'
 ];
 
 function readSuitePackageVersion() {
@@ -653,6 +657,16 @@ async function startEmbeddedLiveBridge(options = {}) {
   };
 
   const secret = crypto.randomBytes(32).toString('hex');
+  const safeEqualSecret = (a, b) => {
+    const sa = typeof a === 'string' ? a : '';
+    const sb = typeof b === 'string' ? b : '';
+    if (!sa || !sb || sa.length !== sb.length) return false;
+    try {
+      return crypto.timingSafeEqual(Buffer.from(sa, 'utf8'), Buffer.from(sb, 'utf8'));
+    } catch {
+      return false;
+    }
+  };
   const mobileRemoteDisabled = Boolean(
     options.skipMobileRemote ||
     process.env.AG_DISABLE_MOBILE_REMOTE === '1' ||
@@ -704,7 +718,7 @@ async function startEmbeddedLiveBridge(options = {}) {
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type,X-AG-Context-Token');
       res.writeHead(204); res.end(); return;
     }
-    if (req.method !== 'POST' || !ALLOWED_ROUTES.includes(req.url) || req.headers['x-ag-context-token'] !== secret) { res.writeHead(403); res.end(); return; }
+    if (req.method !== 'POST' || !ALLOWED_ROUTES.includes(req.url) || !safeEqualSecret(req.headers['x-ag-context-token'], secret)) { res.writeHead(403); res.end(); return; }
     const chunks = [];
     let bodyLength = 0;
     let exceeded = false;
@@ -1251,6 +1265,52 @@ async function startEmbeddedLiveBridge(options = {}) {
             return;
           }
           const result = await dockBadge.openAccessibilitySettings();
+          res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/search-transcripts') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          const query = typeof request.query === 'string' ? request.query : '';
+          const scope = typeof request.scope === 'string' ? request.scope : 'all';
+          const limit = Number.isFinite(Number(request.limit)) ? Number(request.limit) : 25;
+          const conversationId = typeof request.conversationId === 'string' ? request.conversationId.trim() : '';
+          const titleMap = getCustomConversationTitles();
+          const result = await searchTranscripts(query, {
+            scope,
+            limit,
+            conversationId,
+            titleMap
+          });
+          if (result && result.busy) {
+            res.writeHead(429, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(result));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/turn-stats') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          let scanOrigin = resolveOrigin();
+          if (!scanOrigin) {
+            const a = await connect();
+            scanOrigin = a.origin;
+            currentOrigin = scanOrigin;
+          }
+          const result = await collectTurnStats(scanOrigin, String(request.id || '').trim(), {
+            knownRevision: typeof request.knownRevision === 'string' ? request.knownRevision : '',
+            force: request.force === true
+          });
+          res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify(result));
           return;
         }
