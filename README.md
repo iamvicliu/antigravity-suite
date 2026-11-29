@@ -229,7 +229,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 
 - **记忆容量与自动瘦身机制**：顶部圆环按官方 `512K` 自动压缩线计算；底部状态条实时跟踪缓存命中率与输出速率（`tok/s`），在 `240K / 328K` 高水位或缓存失效时预警并触发 `/compact`（默认开启，可随时关闭）。
 - **远程通道与自建固定域名（Cloudflare / Tailscale）**：默认启用免登录临时隧道，并支持 Tailscale 加密私网（自动托管 HTTPS 消除浏览器不安全横幅）。使用自有域名时，请在 Cloudflare Zero Trust Tunnels 的 **Public Hostname** 绑定子域名指向 `http://127.0.0.1:18765`（若扫码停在 `*.cloudflareaccess.com` 或 `/#/NoAuth`，说明误填成了 Access 登录地址，切回「免登录临时隧道」即可）。自定义 Token 仅本地限权保存，接口永不回显。
-- **远程文档预览与安全隔离**：支持完整安全 GFM Markdown 渲染（含 `#L109` 行号定位与「预览 / 源码」切换）及无同源权限的 HTML/SVG 隔离沙盒预览；模型选择器支持常规 2 级与 `Orchestrator` 3 级推理强度选择；右侧带对话点阵导览条，并支持多目录项目新建与编辑（最少保留 1 个有效目录，不提供删除项目以防误损）。
+- **远程文档预览与安全隔离**：支持完整安全 GFM Markdown 渲染（含 `#L109` 行号定位、`<agent-embed>` 本地交互网页产物直达链接与「预览 / 源码 / 刷新」切换）及无同源权限的 HTML/SVG 隔离沙盒预览（自动跟随明暗主题并由宿主机按需内联官方 Tailwind 依赖以兼容移动网络）；模型选择器支持常规 2 级与 `Orchestrator` 3 级推理强度选择；右侧带对话点阵导览条，并支持多目录项目新建与编辑（最少保留 1 个有效目录，不提供删除项目以防误损）。
 - **高危命令拦截完整规则**：默认红框拦停 `rm -rf`、`git reset --hard`、`git clean -f`、`git push`、`sudo`、`kill -9`、`DROP/DELETE`、`op item` 等破坏性操作。
 - **自动化测试与提速规则**：运行 `npm run test:suite` 可执行全套单元测试与 Google 合规门禁测试；仓库同时附带 [`docs/fast-io-AGENTS.md`](docs/fast-io-AGENTS.md) 提速规则可按需参考。
 

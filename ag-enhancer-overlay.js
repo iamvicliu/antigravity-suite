@@ -14733,8 +14733,12 @@
       const isolatedPulseText = isoCanonical.pulseText;
 
       const messages = extractMessagesFromTrajectorySteps(steps, 20);
-      const trajId = String(trajectory.trajectoryId || '').trim();
-      const trajInteractions = extractInteractionsFromTrajectorySteps(steps, { cascadeId: reqConvId, trajectoryId: trajId });
+      const trajId = String(trajectory?.trajectoryId || '').trim();
+      const trajInteractions = extractInteractionsFromTrajectorySteps(steps, {
+        cascadeId: reqConvId,
+        trajectoryId: trajId,
+        stepOffset: stepBaseOffset
+      });
       const lastStep = steps.length ? steps[steps.length - 1] : null;
       const trajStatusStr = String(trajectory?.status || opts?.knownStatus || cascadeSummaryMap.get(reqConvId)?.status || '').trim();
       const isTrajTerminalIdle = /IDLE|CANCELED|CANCELLED|COMPLETED|DONE/i.test(trajStatusStr);

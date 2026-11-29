@@ -167,7 +167,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 <summary>🔧 Technical details, high-risk rules & Cloudflare custom domains</summary>
 
 - **Compaction & quota mechanics**: Context ring calibrates to the `512K` compaction budget, while composer alerts highlight at `240K / 328K` or cache drops with idle `/compact` support.
-- **Remote rendering & tunnels**: Supports safe GFM Markdown (`#L109` anchors, `Preview / Source`), sandboxed `iframe` HTML/SVG previews, 3-tier `Orchestrator` model picker (`Extra High` reasoning), right-edge message rail, and multi-folder project management. For custom Cloudflare Zero Trust tunnels, map **Public Hostname** to `http://127.0.0.1:18765` (if QR lands on `*.cloudflareaccess.com` or `/#/NoAuth`, switch back to the no-login Quick Tunnel).
+- **Remote rendering & tunnels**: Supports safe GFM Markdown (`#L109` anchors, `Preview / Source`), clickable `<agent-embed>` artifact links that open in the isolated HTML/SVG sandbox drawer (with theme sync and host-proxied Tailwind inlining for mobile networks), 3-tier `Orchestrator` model picker (`Extra High` reasoning), right-edge message rail, and multi-folder project management. For custom Cloudflare Zero Trust tunnels, map **Public Hostname** to `http://127.0.0.1:18765` (if QR lands on `*.cloudflareaccess.com` or `/#/NoAuth`, switch back to the no-login Quick Tunnel).
 - **High-risk interception list**: Flags `rm -rf`, `git reset --hard`, `git clean -f`, `git push`, `sudo`, `kill -9`, `DROP/DELETE`, and `op item`.
 - **Tests**: Run `npm run test:suite` to verify all unit, UI, privacy, and Google compliance gates.
 

@@ -6172,6 +6172,7 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     const newConvoBtn = envReal.doc.createElement('a');
     newConvoBtn.setAttribute('data-testid', 'new-conversation-button');
     newConvoBtn.setAttribute('href', '/');
+    newConvoBtn.addEventListener('click', () => applyRouterUrl('/'));
     newConvoBtn.__reactFiber$test = {
       dependencies: { firstContext: { memoizedValue: fakeRouter, next: null } },
       return: null
@@ -6340,7 +6341,7 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     await new Promise((r) => setTimeout(r, 40));
 
     const convListEl = envUi.doc.getElementById('conv-list');
-    // 4a. 验证无「空项目」折叠栏、所有空项目直接平铺展示、点击空项目选中后联动顶部 #new-chat-sub 与 #btn-new-chat
+    // 4a. 验证无「空项目」折叠栏、所有空项目直接平铺展示；顶部 #btn-new-chat 始终新建空白默认对话，项目内新建走对应项目头 + 按钮
     assert.equal(convListEl.querySelector('.proj-empty-toggle'), null, '侧边栏不应存在空项目折叠开关');
     assert.equal(convListEl.querySelector('.proj-empty-sec'), null, '侧边栏不应单独隔离空项目区块');
     const emptyProjToggle = convListEl.querySelector('button[data-proj-toggle="proj-empty"]');
@@ -6348,33 +6349,31 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     const cliProjToggle = convListEl.querySelector('button[data-proj-toggle="default-cli-project"]');
     assert.ok(cliProjToggle, '空 CLI Project 应无需展开折叠即可直接点中');
 
-    // 先点选 EmptyProj 验证同步，再点选 CLI Project 并点击顶部「新建对话」确认不会串到别的项目
+    // 先点选 EmptyProj 验证高亮，再点选 CLI Project 并点击该项目行内「+」按钮，确认向目标项目新建会话而不串项目
     emptyProjToggle.click();
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'EmptyProj', '点中空项目后顶部新建对话副标题应即时切换为该项目名');
     cliProjToggle.click();
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'CLI Project', '点中 CLI Project 后顶部新建对话副标题应联动为 CLI Project');
     const curGroupsAfterClick = convListEl.querySelectorAll('.is-current');
     assert.equal(curGroupsAfterClick.length, 1, '侧边栏同时只应有一个高亮项目');
     assert.equal((curGroupsAfterClick[0].querySelector('.proj-name')?.textContent || '').trim(), 'CLI Project', '点中的空项目应获得 is-current 高亮');
 
-    // 点击顶部 #btn-new-chat，确认严格向刚点中的 CLI Project 发起新建会话而不串项目
+    // 点击顶部 #btn-new-chat，确认始终发起空白默认新建（blankWorkspace:true 且不携带 projectId）
     envUi.doc.getElementById('btn-new-chat').click();
     await new Promise((r) => setTimeout(r, 40));
-    assert.equal(composerProps.inExistingConversation, false);
-    assert.equal(routerState.location.search?.project, 'default-cli-project', '点击空项目后再点顶部新建对话必须进入该项目路由');
-    assert.equal(projBadge.getAttribute('data-active-project-id'), 'default-cli-project');
-    await enhReal.performMobileAction({ action: 'send', text: 'CLI web sidebar prompt' });
-    assert.equal(createdByFirstMsg[createdByFirstMsg.length - 1]?.projectId, 'default-cli-project', '从侧边栏选中 CLI 项目新建后首条消息应归属 default-cli-project');
+    const topBlankAct = dispatchedActions[dispatchedActions.length - 1];
+    assert.equal(topBlankAct?.action, 'new-conversation');
+    assert.equal(topBlankAct?.blankWorkspace, true, '顶部新建对话按钮应始终创建完全空白默认对话');
+    assert.equal(topBlankAct?.projectId, undefined, '顶部新建对话按钮不得绑定任何项目 ID');
 
-    envUi.doc.getElementById('btn-new-chat-project').click();
-    const cliSheetOpt = envUi.doc.getElementById('sheet-list').querySelectorAll('.sheet-opt').find((b) => (b.textContent || '').includes('CLI Project'));
-    assert.ok(cliSheetOpt, '顶部新建项目下拉选择器应包含 CLI Project');
-    cliSheetOpt.click();
+    // 点击 CLI Project 行内「+」按钮，确认严格向 CLI Project 发起新建会话而不串项目
+    const cliNewProjBtn = convListEl.querySelector('button[data-new-proj="default-cli-project"]');
+    assert.ok(cliNewProjBtn, 'CLI Project 行内应提供新建对话按钮');
+    cliNewProjBtn.click();
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(composerProps.inExistingConversation, false);
-    assert.equal(routerState.location.search?.project, 'default-cli-project', '通过下拉选择器应进入 default-cli-project 新建状态');
-    await enhReal.performMobileAction({ action: 'send', text: 'CLI dropdown prompt' });
-    assert.equal(createdByFirstMsg[createdByFirstMsg.length - 1]?.projectId, 'default-cli-project');
+    assert.equal(routerState.location.search?.project, 'default-cli-project', '点击项目内新建按钮必须进入该项目路由');
+    assert.equal(projBadge.getAttribute('data-active-project-id'), 'default-cli-project');
+    await enhReal.performMobileAction({ action: 'send', text: 'CLI web sidebar prompt' });
+    assert.equal(createdByFirstMsg[createdByFirstMsg.length - 1]?.projectId, 'default-cli-project', '从项目内新建后首条消息应归属 default-cli-project');
 
     assert.ok(convListEl.innerHTML.includes('加载该项目更多对话'), '当单项目历史超过首屏预览时应显示项目分页按钮');
     const projAMore = convListEl.querySelector('button[data-proj-more="proj-a"]');
@@ -6435,45 +6434,30 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     assert.equal(convListEl.querySelector('button[data-cid="conv-root-242"]'), null, '后续识别出的 Subagent #242 应从前端缓存与列表移除');
     assert.equal(convListEl.querySelectorAll('.conv-item').length, 243, '清理归档与 Subagent 后总数应精确缩减至 243 条');
 
-    // 4d. 回归验证：从项目 A 下拉选「默认工作区」以及切到无项目/ungrouped 会话后，均应清除旧项目高亮与顶部项目名，轮询不回跳且新建对话不携带旧项目 ID
+    // 4d. 回归验证：无论当前选中哪个项目或切到 ungrouped/outside-of-project，点击顶部 #btn-new-chat 均创建空白默认对话；点选 ungrouped/outside 会话时清除旧项目高亮
     const projTab = envUi.doc.getElementById('conv-view-tabs').querySelector('button[data-conv-view="projects"]');
     projTab.click();
     await new Promise((r) => setTimeout(r, 20));
     convListEl.querySelector('button[data-proj-toggle="proj-a"]').click();
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'Alpha App');
     assert.equal(convListEl.querySelectorAll('.is-current').length, 1);
 
-    // 1) 通过下拉选择器选择「默认工作区（不指定项目）」
-    envUi.doc.getElementById('btn-new-chat-project').click();
-    const defaultWsOpt = envUi.doc.getElementById('sheet-list').querySelectorAll('.sheet-opt')
-      .find((b) => (b.textContent || '').includes('默认工作区'));
-    assert.ok(defaultWsOpt, '项目选择器应包含默认工作区选项');
-    defaultWsOpt.click();
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(envUi.doc.getElementById('new-chat-sub')?.hidden, true, '选择默认工作区后顶部项目副标题应隐藏');
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), '');
-    assert.equal(convListEl.querySelectorAll('.is-current').length, 0, '选择默认工作区后不得高亮任何具体项目');
-    // 模拟滞后轮询仍返回旧宿主上下文或当前无项目快照
-    envUi.win.dispatchEvent({ type: 'pageshow' });
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(envUi.doc.getElementById('new-chat-sub')?.hidden, true, '后台轮询后默认工作区状态不得回退至旧项目');
-    assert.equal(convListEl.querySelectorAll('.is-current').length, 0);
+    // 1) 选中项目 A 后点击顶部 #btn-new-chat 依然发起空白默认新建且清除高亮
     envUi.doc.getElementById('btn-new-chat').click();
     await new Promise((r) => setTimeout(r, 40));
     const actDefaultNew = dispatchedActions[dispatchedActions.length - 1];
     assert.equal(actDefaultNew?.action, 'new-conversation');
-    assert.equal(actDefaultNew?.projectId, undefined, '选中默认工作区后点击顶部新建对话不得携带旧项目 ID');
+    assert.equal(actDefaultNew?.blankWorkspace, true, '顶部新建对话应标明 blankWorkspace:true');
+    assert.equal(actDefaultNew?.projectId, undefined, '点击顶部新建对话不得携带项目 ID');
+    assert.equal(convListEl.querySelectorAll('.is-current').length, 0, '发起空白默认对话后不得高亮任何具体项目');
 
     // 2) 方案 A：从已选中项目 A 时，电脑端切至 ungrouped/其他项目不反向覆盖手机选中的 A；手机主动点选 ungrouped 会话后立即清零并保持
     convListEl.querySelector('button[data-proj-toggle="proj-a"]').click();
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'Alpha App');
     assert.equal(convListEl.querySelectorAll('.is-current').length, 1);
     const ungroupedConv = { id: 'conv-ungrouped-test', projectId: 'ungrouped', projectName: '未归属项目', title: '无项目历史对话', active: true, status: 'idle', updatedAt: Date.now() };
     currentUiSnap = { ...currentUiSnap, snapSeq: undefined, sessionId: 'conv-ungrouped-test', isNewConversation: false, currentProjectId: 'ungrouped', currentProjectName: '', conversations: [ungroupedConv, ...(currentUiSnap.conversations || [])] };
     envUi.win.dispatchEvent({ type: 'pageshow' });
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(convListEl.querySelectorAll('.is-current').length, 1, '方案 A：电脑端后台切至 ungrouped 时不得反向覆盖手机已选中的项目 A');
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'Alpha App');
     const ungroupedBtn = convListEl.querySelector('button[data-cid="conv-ungrouped-test"]');
     assert.ok(ungroupedBtn, '应在未归属项目组下渲染无项目历史对话');
     ungroupedBtn.click();
@@ -6482,7 +6466,6 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     envUi.win.dispatchEvent({ type: 'pageshow' });
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(convListEl.querySelectorAll('.is-current').length, 0, '手机主动点击 ungrouped 会话后必须清零，且电脑切回 A 不得反向覆写');
-    assert.equal(envUi.doc.getElementById('new-chat-sub')?.hidden, true);
     envUi.doc.getElementById('btn-new-chat').click();
     await new Promise((r) => setTimeout(r, 40));
     const actAfterUngrouped = dispatchedActions[dispatchedActions.length - 1];
@@ -6491,7 +6474,6 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
 
     // 3) 从已选中项目 A 切换到 outside-of-project 独立对话后，同样必须清除旧项目选中态且新建对话不携带 projectId
     convListEl.querySelector('button[data-proj-toggle="proj-a"]').click();
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'Alpha App');
     assert.equal(convListEl.querySelectorAll('.is-current').length, 1);
     const standaloneConv = { id: 'conv-outside-test', projectId: 'outside-of-project', projectName: '独立对话', title: '独立工作区对话', active: false, status: 'idle', updatedAt: Date.now() };
     currentUiSnap = { ...currentUiSnap, snapSeq: undefined, sessionId: 'conv-root-001', isNewConversation: false, currentProjectId: 'proj-a', currentProjectName: 'Alpha App', conversations: [standaloneConv, ...(currentUiSnap.conversations || [])] };
@@ -6504,7 +6486,6 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     envUi.win.dispatchEvent({ type: 'pageshow' });
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(convListEl.querySelectorAll('.is-current').length, 0, '点击 outside-of-project 独立对话并轮询后应清除旧项目高亮');
-    assert.equal(envUi.doc.getElementById('new-chat-sub')?.hidden, true, '点击 outside-of-project 独立对话后顶部副标题应清空隐藏');
     envUi.doc.getElementById('btn-new-chat').click();
     await new Promise((r) => setTimeout(r, 40));
     const actAfterStandalone = dispatchedActions[dispatchedActions.length - 1];
@@ -6516,17 +6497,13 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
       const cur = convListEl.querySelectorAll('.is-current');
       assert.equal(cur.length, 1);
       assert.equal((cur[0].querySelector('.proj-name')?.textContent || '').trim(), expectedName);
-      assert.equal(envUi.doc.getElementById('new-chat-sub')?.hidden, false);
-      assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), expectedName);
-      envUi.doc.getElementById('btn-new-chat-project').click();
-      const activeOpt = envUi.doc.getElementById('sheet-list').querySelectorAll('.sheet-opt').find((o) => o.classList.contains('active'));
-      assert.ok(activeOpt && (activeOpt.textContent || '').includes(expectedName), `下拉高亮应保持 ${expectedName}`);
-      envUi.doc.getElementById('sheet-close').click();
-      envUi.doc.getElementById('btn-new-chat').click();
+      const projNewBtn = convListEl.querySelector(`button[data-new-proj="${expectedId}"]`);
+      assert.ok(projNewBtn, `项目 ${expectedName} 行内应存在新建按钮`);
+      projNewBtn.click();
       await new Promise((r) => setTimeout(r, 40));
       const act = dispatchedActions[dispatchedActions.length - 1];
       assert.equal(act?.action, 'new-conversation');
-      assert.equal(act?.projectId, expectedId, `新建请求必须保持目标项目 ${expectedId}`);
+      assert.equal(act?.projectId, expectedId, `项目内新建请求必须保持目标项目 ${expectedId}`);
     };
     let deferredGate = null;
     let deferredSnapGate = null;
@@ -6603,7 +6580,6 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     envUi.win.dispatchEvent({ type: 'pageshow' });
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(convListEl.querySelectorAll('.is-current').length, 0, '选中项目从宿主删除/归档后应自动清零高亮');
-    assert.equal(envUi.doc.getElementById('new-chat-sub')?.hidden, true, '选中项目失效后顶部项目副标题应清空隐藏');
     envUi.doc.getElementById('btn-new-chat').click();
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(dispatchedActions[dispatchedActions.length - 1]?.projectId, undefined);
@@ -7422,16 +7398,11 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     assert.ok(cssText.includes('.new-proj-mini-btn{') && cssText.includes('width:34px;height:34px;padding:0'), '新建项目按钮应采用 34×34 紧凑纯图标样式以免挤压左侧栏');
     assert.equal(html.includes('id="btn-theme"'), false, '对话右上角外观按钮应已移除');
     assert.ok(html.includes('id="theme-seg"'), '侧边栏底部纯图标三态选择器必须与新建项目/多项目控件并存');
-    const mobSubFs = parseFontPx(mobileCss, '.new-chat-sub');
-    const deskSubFs = parseFontPx(desktopCss, '.new-chat-sub');
-    assert.ok(mobSubFs > 0 && mobSubFs <= 11, `移动端新建对话下排项目名字号 (${mobSubFs}px) 应为极小字 <= 11px`);
-    assert.ok(deskSubFs > 0 && deskSubFs <= 10.5, `桌面端新建对话下排项目名字号 (${deskSubFs}px) 应为极小字 <= 10.5px`);
-    const newChatSubRule = (mobileCss.match(/\.new-chat-sub\{[^}]*\}/) || [''])[0];
-    assert.ok(
-      newChatSubRule.includes('white-space:normal') && newChatSubRule.includes('overflow-wrap:anywhere'),
-      '新建对话下排项目名应允许自动换行完整显示'
-    );
-    assert.equal(newChatSubRule.includes('text-overflow:ellipsis'), false, '#new-chat-sub 不得省略截断长项目名');
+    assert.ok(mobileCss.includes('.new-chat-group{display:flex;align-items:center;gap:6px'), '顶部新建对话与同步桌面按钮应并排在同一行');
+    assert.ok(cssText.includes('.follow-desk-btn.is-isolated{') && cssText.includes('var(--accent-bg)'), '同步桌面按钮在脱离桌面态时应使用主题紫色高亮变量');
+    assert.equal(html.includes('id="new-chat-sub"'), false, '顶部新建对话不再渲染占行项目副标题');
+    assert.equal(html.includes('id="btn-new-chat-project"'), false, '顶部新建对话不再渲染下拉选项目按钮');
+    assert.equal(html.includes('🔄'), false, '同步桌面按钮应使用 SVG 图标而非 emoji');
     assert.ok(cssText.includes('.proj-head{') && cssText.includes('var(--proj-head-bg)'), '项目分组条应使用主题变量 var(--proj-head-bg)');
     assert.ok(cssText.includes('.proj-toggle{') && cssText.includes('color:var(--fg-strong)'), '项目标题文字应使用主题变量 var(--fg-strong)');
     assert.ok(cssText.includes('.proj-path-input,.proj-field-input{') && cssText.includes('var(--input-bg)'), '目录输入框应使用主题变量 var(--input-bg)');
@@ -7677,7 +7648,8 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     assert.ok(convListEl.querySelector('.proj-body .conv-item'), '项目下应有带导引线的 .proj-body 包裹会话项');
     assert.equal(envUi.doc.getElementById('btn-theme'), null, '右上角顶栏不应渲染独立外观切换按钮');
     assert.ok(envUi.doc.getElementById('theme-seg'), '侧边栏底部三段外观图标控件应与多项目列表共存在渲染 DOM 中');
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'repo-existing', '新建对话下排小字应完整展示初始活跃项目名');
+    assert.equal((envUi.doc.getElementById('new-chat-label')?.textContent || '').trim(), '新建对话', '顶部新建对话应精简为单行「新建对话」');
+    assert.equal(envUi.doc.getElementById('btn-follow-desktop')?.hidden, false, '同步桌面按钮应常驻显示不因状态跳动');
     const recentTabEl = envUi.doc.querySelector('#conv-view-tabs button[data-conv-view="recent"]');
     const recentTabTxt = (recentTabEl?.textContent || '').trim();
     assert.ok(recentTabTxt.startsWith('活跃') && !recentTabTxt.includes('最近活跃'), `顶部标签应简写为「活跃」，实际: ${recentTabTxt}`);
@@ -7719,13 +7691,6 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     assert.equal(cmdEnterEv._prevented, true, '桌面端 Cmd+Enter 快捷键应拦截默认换行并发送');
     assert.equal(sentActions.filter((a) => a.action === 'send').length, 2);
     assert.equal(sentActions[1].text, '第三行\n第四行');
-
-    // 验证「选择项目新建对话」下拉菜单中也提供「新建项目（选择电脑目录）…」入口
-    envUi.doc.getElementById('btn-new-chat-project').click();
-    const pickerCreateOpt = envUi.doc.getElementById('sheet-list').querySelectorAll('.sheet-opt')
-      .find((b) => (b.textContent || '').includes('新建项目（选择电脑目录）'));
-    assert.ok(pickerCreateOpt, '项目下拉列表应包含新建项目选项');
-    envUi.doc.getElementById('sheet-close').click();
 
     // 验证侧边栏「＋ 新建项目」按钮打开目录浏览器 -> 进入 codebase -> 进入 repo-a -> 创建并进入对话
     const modalBackdrop = envUi.doc.getElementById('proj-modal-backdrop');
@@ -7775,8 +7740,7 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     assert.equal(currentProjIdState, createRpc.body.project.id, '创建后应导航并切换当前项目至新建的 repo-a');
     assert.ok(navCalls.some((c) => c.action === 'new-conversation' && c.projectId === createRpc.body.project.id));
     assert.equal((envUi.doc.getElementById('new-chat-label')?.textContent || '').trim(), '新建对话', '主标题应固定保持「新建对话」');
-    assert.equal(envUi.doc.getElementById('new-chat-sub')?.hidden, false, '有活跃项目时第二行极小字 #new-chat-sub 应显示');
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'repo-a', '新建对话按钮下一行极小字应联动显示刚创建的新项目名');
+    assert.equal((envUi.doc.getElementById('conv-project-badge')?.textContent || '').trim(), 'repo-a', '顶栏项目徽章应显示刚创建的新项目名');
 
     // 验证创建成功但桌面端导航失败时：不误关弹窗也不误报成功，且支持直接重试进入已有项目
     failNextNavError = '桌面端路由正忙';
@@ -7810,7 +7774,6 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     const brandNewToggleBtn = convListEl.querySelector(`button[data-proj-toggle="${brandNewProjId}"]`);
     assert.ok(brandNewToggleBtn, '新建的空项目无需展开折叠即可直接看见并点击');
     brandNewToggleBtn.click();
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'brand-new-dir', '点中新建空项目后顶部新建对话应联动为 brand-new-dir');
     const curProjGroups = convListEl.querySelectorAll('.is-current');
     assert.equal(curProjGroups.length, 1, '侧边栏高亮项目应切换为唯一的新建空项目');
     assert.equal((curProjGroups[0].querySelector('.proj-name')?.textContent || '').trim(), 'brand-new-dir');
@@ -7858,7 +7821,7 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     );
     assert.equal(snapAfterArchive.projects.some((p) => p.id === archivedProjId), false, 'archived:true 的项目不得出现在活跃项目列表中');
 
-    // 验证长项目名（56 字符）在 #new-chat-sub 中完整保留、不被 JS 截断
+    // 验证长项目名（56 字符）在项目列表与顶栏徽章中完整保留、不被 JS 截断
     const longProjectName = 'antigravity-enterprise-multi-workspace-long-project-name';
     envUi.doc.getElementById('btn-new-project').click();
     await new Promise((r) => setTimeout(r, 40));
@@ -7873,9 +7836,9 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     envUi.doc.getElementById('proj-create-submit').click();
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(
-      (envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(),
+      (envUi.doc.getElementById('conv-project-badge')?.textContent || '').trim(),
       longProjectName,
-      '#new-chat-sub 应完整展示超长项目名称而不得截取'
+      '顶栏项目徽章应完整保留超长项目名称而不得截取'
     );
   } finally {
     if (prevAppData === undefined) delete process.env.APPDATA;
@@ -9279,8 +9242,7 @@ test('PR #5 / 远程需求 29: 融合回归——隔离会话后跨项目新建�
     assert.ok(uiSnapUrls[uiSnapUrls.length - 1].includes('conversationId=conv-proj-a-1'));
 
     convListEl.querySelector('button[data-proj-toggle="proj-b-empty"]').click();
-    assert.equal((envUi.doc.getElementById('new-chat-sub')?.textContent || '').trim(), 'Empty Beta');
-    envUi.doc.getElementById('btn-new-chat').click();
+    convListEl.querySelector('button[data-new-proj="proj-b-empty"]').click();
     await new Promise((r) => setTimeout(r, 30));
     const newInEmptyAct = uiActions[uiActions.length - 1];
     assert.equal(newInEmptyAct.action, 'new-conversation');
@@ -9291,17 +9253,17 @@ test('PR #5 / 远程需求 29: 融合回归——隔离会话后跨项目新建�
     await new Promise((r) => setTimeout(r, 30));
     assert.ok(uiSnapUrls[uiSnapUrls.length - 1].includes('conversationId=__new__'), '新建进入空项目后轮询应附带 conversationId=__new__');
 
-    // 2b) 交替打开项目选择器与两档模型选择器并点击，验证事件与 activeSheetState 互不串扰
+    // 2b) 交替打开权限选择器与两档模型选择器并点击，验证事件与 activeSheetState 互不串扰
     const sheetList = envUi.doc.getElementById('sheet-list');
     const countActions = (act) => uiActions.filter((a) => a.action === act).length;
 
-    // Step A: 打开项目选择器再关闭
-    envUi.doc.getElementById('btn-new-chat-project').click();
-    assert.ok(sheetList.querySelectorAll('.sheet-opt').some((b) => (b.textContent || '').includes('Empty Beta')));
+    // Step A: 打开权限预设选择器再关闭
+    envUi.doc.getElementById('btn-perm-inline').onclick();
+    assert.ok(sheetList.querySelectorAll('.sheet-opt').some((b) => (b.textContent || '').includes('Turbo')));
     envUi.doc.getElementById('sheet-close').onclick();
 
-    // Step B: 打开两档模型选择器 -> 先 dispatchEvent 再 onclick 点击多档模型（仅触发 1 次 select-model，不触发 new-conversation）
-    const baseNewCnt = countActions('new-conversation');
+    // Step B: 打开两档模型选择器 -> 先 dispatchEvent 再 onclick 点击多档模型（仅触发 1 次 select-model，不触发 select-permission）
+    const basePermCnt = countActions('select-permission');
     const baseModelCnt = countActions('select-model');
     envUi.doc.getElementById('btn-model-inline').onclick();
     attachDatasetProxy(sheetList);
@@ -9317,24 +9279,24 @@ test('PR #5 / 远程需求 29: 融合回归——隔离会话后跨项目新建�
     sheetList.dispatchEvent({ type: 'click', target: highVariantBtn });
     await sheetList.onclick({ target: highVariantBtn });
     assert.equal(countActions('select-model'), baseModelCnt + 1, '切换模型分档后应精确发送 1 次 select-model');
-    assert.equal(countActions('new-conversation'), baseNewCnt, 'activeSheetState 清空后不得误触项目选择回调');
+    assert.equal(countActions('select-permission'), basePermCnt, 'activeSheetState 清空后不得误触权限选择回调');
     assert.equal(uiActions[uiActions.length - 1].label, 'Gemini 4 Carbon (High)');
 
-    // Step C: 立即再次打开项目选择器并选择 Empty Beta（验证 openSheet 恢复了 listEl.onclick = handleSheetListClick，且不走旧模型闭包）
-    envUi.doc.getElementById('btn-new-chat-project').click();
-    const emptyProjOpt1 = sheetList.querySelectorAll('.sheet-opt').find((b) => (b.textContent || '').includes('Empty Beta'));
-    assert.ok(emptyProjOpt1);
-    emptyProjOpt1.click();
+    // Step C: 立即再次打开权限预设选择器并选择 Auto（验证 openSheet 恢复了 listEl.onclick = handleSheetListClick，且不走旧模型闭包）
+    envUi.doc.getElementById('btn-perm-inline').onclick();
+    const autoPermOpt1 = sheetList.querySelectorAll('.sheet-opt').find((b) => (b.textContent || '').includes('Auto'));
+    assert.ok(autoPermOpt1);
+    autoPermOpt1.click();
     await new Promise((r) => setTimeout(r, 30));
-    assert.equal(countActions('new-conversation'), baseNewCnt + 1, '关闭模型弹窗后重新打开项目选择器必须正常新建项目会话');
+    assert.equal(countActions('select-permission'), basePermCnt + 1, '关闭模型弹窗后重新打开权限选择器必须正常提交 select-permission');
     assert.equal(countActions('select-model'), baseModelCnt + 1);
-    assert.equal(uiActions[uiActions.length - 1].projectId, 'proj-b-empty');
+    assert.equal(uiActions[uiActions.length - 1].preset, 'auto');
 
-    // Step C2: 再打开一次项目选择器，直接调用 restored listEl.onclick 确认 .onclick 路径同样已从模型闭包复原
-    envUi.doc.getElementById('btn-new-chat-project').click();
-    const emptyProjOpt2 = sheetList.querySelectorAll('.sheet-opt').find((b) => (b.textContent || '').includes('Empty Beta'));
-    await sheetList.onclick({ target: emptyProjOpt2 });
-    assert.equal(countActions('new-conversation'), baseNewCnt + 2);
+    // Step C2: 再打开一次权限选择器，直接调用 restored listEl.onclick 确认 .onclick 路径同样已从模型闭包复原
+    envUi.doc.getElementById('btn-perm-inline').onclick();
+    const turboPermOpt2 = sheetList.querySelectorAll('.sheet-opt').find((b) => (b.textContent || '').includes('Turbo'));
+    await sheetList.onclick({ target: turboPermOpt2 });
+    assert.equal(countActions('select-permission'), basePermCnt + 2);
     assert.equal(countActions('select-model'), baseModelCnt + 1);
 
     // Step D: 立即再次打开模型选择器并点击单档模型 Claude Opus 4.6
@@ -9343,7 +9305,7 @@ test('PR #5 / 远程需求 29: 融合回归——隔离会话后跨项目新建�
     const groupBtns2 = sheetList.querySelectorAll('[data-group-idx]');
     await sheetList.onclick({ target: groupBtns2[1] });
     assert.equal(countActions('select-model'), baseModelCnt + 2);
-    assert.equal(countActions('new-conversation'), baseNewCnt + 2);
+    assert.equal(countActions('select-permission'), basePermCnt + 2);
     assert.equal(uiActions[uiActions.length - 1].label, 'Claude Opus 4.6');
 
     // 2c) 乱序竞态回归：新建请求挂起 → 切换至另一会话 → 旧新建响应迟到返回
@@ -33644,7 +33606,7 @@ test('#52 Phase B: 双端项目手动排序界面、手机独立排序态防滚�
     for (const id of [
       'conv-list', 'btn-sort-projects', 'sort-projects-label', 'tab-proj-count', 'tab-conv-count',
       'conv-view-tabs', 'drawer-nav-bar', 'status-dot', 'conv-title', 'sub-meta', 'conn-banner',
-      'conn-banner-msg', 'messages', 'approval-dock', 'queue-dock', 'chips', 'toast', 'new-chat-sub',
+      'conn-banner-msg', 'messages', 'approval-dock', 'queue-dock', 'chips', 'toast',
       'btn-new-chat', 'new-chat-label', 'conv-project-badge', 'btn-follow-desktop', 'input', 'send-btn',
       'model-label', 'perm-label', 'quota-pill', 'ctx-btn', 'ctx-btn-label', 'channel-pill', 'channel-pill-text'
     ]) {
@@ -34284,7 +34246,7 @@ test('需求 #50 Phase B: 上下文与速度指标降噪、三项可逆显示偏
       for (const id of [
         'status-dot', 'conv-title', 'conv-project-badge', 'sub-meta', 'conn-banner', 'conn-banner-msg',
         'quota-main', 'ctx-badge', 'ctx-top-val', 'usage-top-val', 'model-inline-label', 'perm-inline-label',
-        'btn-new-chat', 'new-chat-label', 'new-chat-sub', 'btn-follow-desktop', 'btn-context-panel',
+        'btn-new-chat', 'new-chat-label', 'btn-follow-desktop', 'btn-context-panel',
         'btn-usage-panel', 'btn-quota', 'btn-drawer', 'chips', 'approval-dock', 'queue-dock', 'messages',
         'context-drawer', 'usage-drawer', 'quota-drawer', 'channel-pill-label', 'btn-channel-pill',
         'prompt', 'btn-send', 'toast'
@@ -37317,7 +37279,9 @@ test('需求 65: 手机切会话无损加速（隔离缓存/去重/目录索引�
         && uiEnv.doc.getElementById('messages').textContent.includes('MSG_B1'),
         '应切换到会话B'
       );
-      assert.equal(uiEnv.doc.getElementById('btn-follow-desktop').hidden, false, '异会话B应显示返回桌面会话按钮');
+      assert.equal(uiEnv.doc.getElementById('btn-follow-desktop').hidden, false, '同步桌面按钮应始终可见');
+      assert.equal(uiEnv.doc.getElementById('btn-follow-desktop').getAttribute('data-isolated'), '1', '异会话B应点亮同步桌面按钮隔离态');
+      assert.equal(uiEnv.doc.getElementById('btn-follow-desktop').classList.contains('is-isolated'), true);
 
       // 3) 挂起 conv-a 切换请求并点击切回 conv-a：验证立刻命中 LRU 缓存且不被 snapSeq=12<50 拒绝，且全局字段已水合
       const btnA = convList.querySelectorAll('.conv-item').find((el) => el.getAttribute('data-cid') === 'conv-a');
@@ -37327,7 +37291,9 @@ test('需求 65: 手机切会话无损加速（隔离缓存/去重/目录索引�
 
       assert.equal(uiEnv.doc.getElementById('conv-title').textContent, '会话A', '命中 LRU 缓存后应瞬间渲染会话A标题');
       assert.ok(uiEnv.doc.getElementById('messages').textContent.includes('MSG_A1'), '命中 LRU 缓存后应瞬间渲染会话A消息');
-      assert.equal(uiEnv.doc.getElementById('btn-follow-desktop').hidden, true, '切回同桌面会话后 isolated 必须水合为 false 并隐藏跟随按钮');
+      assert.equal(uiEnv.doc.getElementById('btn-follow-desktop').hidden, false, '切回同桌面会话后同步桌面按钮仍保持常驻不跳动');
+      assert.equal(uiEnv.doc.getElementById('btn-follow-desktop').getAttribute('data-isolated'), '0', '切回同桌面会话后 isolated 必须水合为 false 并取消高亮');
+      assert.equal(uiEnv.doc.getElementById('btn-follow-desktop').classList.contains('is-isolated'), false);
       assert.equal(uiEnv.doc.getElementById('model-inline-label').textContent, 'ModelOld', '本会话自己的上次模型标签应保留为 ModelOld');
       uiEnv.doc.getElementById('btn-model-inline').click();
       const modelSheetHtml = uiEnv.doc.getElementById('sheet-list').innerHTML;
@@ -41485,5 +41451,691 @@ test('P1 #54 / #43 / #44 / #13 (Rework #4 & #5): 真实前端状态下的切走�
     assert.equal(vmB.hooks.getState().archivedNextCursor, '');
   } finally {
     vmB.cleanup();
+  }
+});
+
+test('侧边栏单行双胶囊空白新建 + 远程端 agent-embed HTML 沙盒渲染与主题桥接回归', async () => {
+  const remoteMod = require('../mobile-remote.js');
+  const html = remoteMod.buildMobileAppHtml({ token: 'tok-embed-sidebar', title: 'test' });
+
+  // 1. 侧边栏单行双胶囊结构与双端 logo 兼容校验
+  assert.ok(html.includes('.drawer-brand{display:none}'), '手机端应继续隐藏品牌 logo 栏');
+  assert.ok(html.includes('.drawer-brand{\n        display:flex;') || html.includes('.drawer-brand{'), '桌面端保留品牌 logo 栏');
+  assert.ok(html.includes('id="btn-new-chat"') && html.includes('id="btn-follow-desktop"'));
+  assert.equal(html.includes('id="new-chat-sub"'), false);
+  assert.equal(html.includes('id="btn-new-chat-project"'), false);
+  assert.equal(html.includes('🔄'), false);
+
+  // 2. 后端空白默认对话草稿：blankWorkspace=true 时绝不继承桌面当前项目
+  const baseDesktopSnap = {
+    ok: true,
+    sessionId: 'conv-desk-1',
+    currentProjectId: 'proj-a',
+    currentProjectName: 'Project A',
+    currentProjectPath: '/Users/demo/codebase/proj-a',
+    currentWorkspacePaths: ['/Users/demo/codebase/proj-a'],
+    projects: [{ id: 'proj-a', name: 'Project A', workspacePaths: ['/Users/demo/codebase/proj-a'] }]
+  };
+  const blankDraft = remoteMod.buildIsolatedDraftSnapshot(baseDesktopSnap, '', '', true);
+  assert.equal(blankDraft.isolated, true);
+  assert.equal(blankDraft.isNewConversation, true);
+  assert.equal(blankDraft.sessionId, '__new__');
+  assert.equal(blankDraft.currentProjectId, '');
+  assert.equal(blankDraft.currentProjectName, '');
+  assert.equal(blankDraft.currentProjectPath, undefined);
+  assert.deepEqual(blankDraft.currentWorkspacePaths, []);
+
+  // 2b. HTTP + 真实 ENHANCER_SRC 端到端验证 blankWorkspace:true 隔离分支（桌面在 proj-a -> 远程新建空白草稿 -> 发首条消息 -> 生成零项目/零工作区新对话 -> 恢复桌面）
+  const http = require('http');
+  const blankTok = 'tok-blank-ws-01';
+  const blankCid = 'cli-blank-ws-01';
+  const deskHexCid = 'aaaa1111-2222-3333-4444-555555555551';
+  const createdBlankConvs = [];
+  const sentDraftPayloads = [];
+  const convProjectMap = new Map([[deskHexCid, 'proj-a']]);
+  const envReal = createDomEnv();
+  envReal.sandbox.setTimeout = setTimeout;
+  envReal.sandbox.clearTimeout = clearTimeout;
+  envReal.win.location = { pathname: `/c/${deskHexCid}`, search: '?project=proj-a' };
+  envReal.sandbox.location = envReal.win.location;
+  envReal.sandbox.fetch = async () => ({ ok: true, json: async () => ({ ok: true, uiPreferences: {} }) });
+  envReal.doc.execCommand = () => false;
+  envReal.win.getSelection = () => null;
+  envReal.sandbox.getSelection = envReal.win.getSelection;
+
+  const routerState = {
+    status: 'idle',
+    isLoading: false,
+    location: { pathname: `/c/${deskHexCid}`, search: { project: 'proj-a' } },
+    matches: [{ routeId: '/manager-layout/manager-landing-layout/c/$cascadeId', params: { cascadeId: deskHexCid }, status: 'success' }]
+  };
+  const composerProps = {
+    inExistingConversation: true,
+    cascadeId: deskHexCid,
+    isConvoLoading: false,
+    handleSubmit: () => {}
+  };
+  const projBadge = envReal.doc.createElement('div');
+  projBadge.setAttribute('data-active-project-id', 'proj-a');
+  envReal.doc.body.appendChild(projBadge);
+
+  function applyRouterUrl(nextHref) {
+    const u = new URL(String(nextHref), 'https://127.0.0.1');
+    const cm = u.pathname.match(/^\/c\/([^/?#]+)/);
+    let pid = u.searchParams.get('project') || '';
+    if (!pid && cm && convProjectMap.has(cm[1])) {
+      pid = convProjectMap.get(cm[1]) || '';
+    }
+    envReal.win.location.pathname = u.pathname;
+    envReal.win.location.search = pid ? `?project=${encodeURIComponent(pid)}` : '';
+    routerState.location = { pathname: u.pathname, search: pid ? { project: pid } : {} };
+    if (cm) {
+      routerState.matches = [{ routeId: '/manager-layout/manager-landing-layout/c/$cascadeId', params: { cascadeId: cm[1] }, status: 'success' }];
+      composerProps.inExistingConversation = true;
+      composerProps.cascadeId = cm[1];
+    } else {
+      routerState.matches = [{ routeId: '/manager-layout/manager-landing-layout/', params: {}, status: 'success' }];
+      composerProps.inExistingConversation = false;
+      composerProps.cascadeId = '';
+    }
+    if (pid) projBadge.setAttribute('data-active-project-id', pid);
+    else projBadge.removeAttribute('data-active-project-id');
+  }
+
+  const fakeRouter = {
+    state: routerState,
+    history: { push: (href) => applyRouterUrl(href) },
+    parseLocation: () => routerState.location,
+    navigate: async ({ to, search }) => applyRouterUrl(search?.project ? `${to}?project=${encodeURIComponent(search.project)}` : to)
+  };
+  const newConvoBtn = envReal.doc.createElement('a');
+  newConvoBtn.setAttribute('data-testid', 'new-conversation-button');
+  newConvoBtn.setAttribute('href', '/');
+  newConvoBtn.addEventListener('click', () => applyRouterUrl('/'));
+  newConvoBtn.__reactFiber$test = {
+    dependencies: { firstContext: { memoizedValue: fakeRouter, next: null } },
+    return: null
+  };
+  envReal.doc.body.appendChild(newConvoBtn);
+
+  const compSurface = envReal.doc.createElement('div');
+  compSurface.className = 'surface-composer';
+  compSurface.__reactFiber$test = { memoizedProps: composerProps, return: null };
+  const editorEl = envReal.doc.createElement('div');
+  editorEl.setAttribute('data-lexical-editor', 'true');
+  const fakeLexRoot = {
+    clear() { editorEl.textContent = ''; },
+    append(node) { editorEl.textContent = node._txt || ''; }
+  };
+  editorEl.__lexicalEditor = {
+    _nodes: new Map([
+      ['paragraph', { klass: class { constructor() { this._txt = ''; } append(ch) { this._txt += ch?._v || ''; } } }],
+      ['text', { klass: class { constructor(v) { this._v = v; } } }]
+    ]),
+    update(fn) { fn(); },
+    getEditorState() { return { _nodeMap: new Map([['root', fakeLexRoot]]) }; }
+  };
+  const sendBtn = envReal.doc.createElement('button');
+  sendBtn.setAttribute('data-testid', 'send-button');
+  sendBtn.addEventListener('click', () => {
+    const targetProj = routerState.location.search?.project || projBadge.getAttribute('data-active-project-id') || '';
+    const newCid = `bbbb1111-2222-3333-4444-${String(createdBlankConvs.length + 1).padStart(12, '0')}`;
+    convProjectMap.set(newCid, targetProj);
+    createdBlankConvs.push({
+      id: newCid,
+      projectId: targetProj,
+      workspacePaths: targetProj ? [`/Users/demo/codebase/${targetProj}`] : [],
+      text: editorEl.textContent || ''
+    });
+    applyRouterUrl(targetProj ? `/c/${newCid}?project=${encodeURIComponent(targetProj)}` : `/c/${newCid}`);
+  });
+  compSurface.appendChild(editorEl);
+  compSurface.appendChild(sendBtn);
+  envReal.doc.body.appendChild(compSurface);
+
+  vm.runInContext(RENDERER_SRC, envReal.sandbox);
+  vm.runInContext(ENHANCER_SRC, envReal.sandbox);
+  const enhReal = envReal.sandbox.__AGEnhancer;
+
+  const blankHandler = remoteMod.createRemoteHttpHandler(
+    { token: blankTok, enabledChannels: { lan: true, bonjour: true, tailscale: true, tunnel: true } },
+    {
+      fetchSnapshot: async (_t, opts = {}) => {
+        const reqCid = String(opts?.conversationId || '').trim();
+        const found = createdBlankConvs.find((c) => c.id === reqCid);
+        if (found) {
+          return {
+            ok: true,
+            sessionId: found.id,
+            activeConversationId: found.id,
+            currentProjectId: found.projectId,
+            currentProjectName: found.projectId ? 'Project A' : '',
+            currentProjectPath: found.workspacePaths[0] || undefined,
+            currentWorkspacePaths: [...found.workspacePaths],
+            projects: baseDesktopSnap.projects
+          };
+        }
+        return { ...baseDesktopSnap, sessionId: deskHexCid };
+      },
+      performAction: async (payload = {}) => {
+        if (payload.action === 'send') sentDraftPayloads.push(payload);
+        const actionResult = await enhReal.performMobileAction(payload);
+        return { ok: actionResult?.ok !== false, actionResult };
+      }
+    }
+  );
+  const blankSrv = http.createServer(blankHandler);
+  await new Promise((r) => blankSrv.listen(0, '127.0.0.1', r));
+  const blankPort = blankSrv.address().port;
+  const reqBlank = (method, p, body) => new Promise((resolve, reject) => {
+    const raw = body ? JSON.stringify(body) : '';
+    const sep = p.includes('?') ? '&' : '?';
+    const r = http.request({
+      hostname: '127.0.0.1',
+      port: blankPort,
+      path: `${p}${sep}token=${encodeURIComponent(blankTok)}`,
+      method,
+      headers: {
+        'X-AG-Client-Id': blankCid,
+        ...(raw ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(raw) } : {})
+      }
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+    });
+    r.on('error', reject);
+    if (raw) r.write(raw);
+    r.end();
+  });
+  try {
+    const newBlankRes = await reqBlank('POST', '/api/action', {
+      action: 'new-conversation',
+      isolated: true,
+      blankWorkspace: true
+    });
+    assert.equal(newBlankRes.status, 200);
+    assert.equal(newBlankRes.data.actionResult.blankWorkspace, true);
+    assert.equal(newBlankRes.data.snapshot.currentProjectId, '');
+    assert.equal(newBlankRes.data.snapshot.currentProjectName, '');
+    assert.deepEqual(newBlankRes.data.snapshot.currentWorkspacePaths, []);
+
+    const pollBlankRes = await reqBlank('GET', `/api/snapshot?conversationId=__new__&clientId=${blankCid}`);
+    assert.equal(pollBlankRes.status, 200);
+    assert.equal(pollBlankRes.data.currentProjectId, '');
+    assert.equal(pollBlankRes.data.currentProjectName, '');
+    assert.deepEqual(pollBlankRes.data.currentWorkspacePaths, []);
+
+    const sendBlankRes = await reqBlank('POST', '/api/action', {
+      action: 'send',
+      conversationId: '__new__',
+      text: 'hello blank',
+      _testPollTries: 3,
+      _testPollDelayMs: 5
+    });
+    assert.equal(sendBlankRes.status, 200);
+    assert.equal(sendBlankRes.data.ok, true);
+    assert.equal(sentDraftPayloads.length, 1);
+    assert.equal(sentDraftPayloads[0].draftNewIsolated, true);
+    assert.equal(sentDraftPayloads[0].draftProjectId, '');
+    assert.equal(sentDraftPayloads[0].projectId, '');
+    assert.equal(createdBlankConvs.length, 1);
+    assert.equal(createdBlankConvs[0].projectId, '');
+    assert.deepEqual(createdBlankConvs[0].workspacePaths, []);
+    assert.equal(createdBlankConvs[0].text, 'hello blank');
+    assert.equal(sendBlankRes.data.actionResult.createdConversationId, createdBlankConvs[0].id);
+    assert.equal(sendBlankRes.data.snapshot.sessionId, createdBlankConvs[0].id);
+    assert.equal(sendBlankRes.data.snapshot.currentProjectId, '');
+    assert.equal(sendBlankRes.data.snapshot.currentProjectName, '');
+    assert.deepEqual(sendBlankRes.data.snapshot.currentWorkspacePaths, []);
+    assert.equal(envReal.win.location.pathname, `/c/${deskHexCid}`, '首条空白消息发送完成后桌面端应自动恢复至原会话');
+    assert.equal(routerState.location.search.project, 'proj-a');
+  } finally {
+    envReal.sandbox.__AGContextMeter?.dispose?.();
+    await new Promise((r) => blankSrv.close(r));
+  }
+
+  // 3. 服务端 renderSafeMarkdownToHtml 与客户端 renderMarkdownSafe 的 <agent-embed> 解析及安全过滤一致性
+  const sampleEmbedMd = [
+    '先看下交互面板：',
+    '',
+    '<agent-embed src="file:///Users/demo/brain/conv-1/demo-card.html"></agent-embed>',
+    '',
+    '<agent-embed',
+    '  src="file:///Users/demo/brain/conv-1/multi-line.html">',
+    '</agent-embed>',
+    '',
+    '行内嵌入 <agent-embed src="/Users/demo/brain/conv-1/inline-widget.html"></agent-embed> 结束',
+    '',
+    '`<agent-embed src="file:///Users/demo/brain/conv-1/in-backtick.html"></agent-embed>`',
+    '',
+    '```html',
+    '<agent-embed src="file:///Users/demo/brain/conv-1/in-fence.html"></agent-embed>',
+    '```',
+    '',
+    '<agent-embed src="https://evil.example.com/bad.html"></agent-embed>',
+    '<agent-embed src="javascript:alert(1)"></agent-embed>',
+    '<agent-embed src="file://evil-host/share/bad.html"></agent-embed>',
+    '<agent-embed src="file:///Users/demo/brain/conv-1/not-html.js"></agent-embed>'
+  ].join('\n');
+
+  const srvHtml = remoteMod.renderSafeMarkdownToHtml(sampleEmbedMd);
+  assert.equal((srvHtml.match(/class="md-file-link md-embed-link"/g) || []).length, 3, '服务端应仅将 3 个合法本地 HTML agent-embed 转为可点击产物链接');
+  assert.equal(srvHtml.includes('md-embed-card'), false, '对话正文不得再输出内联 agent-embed iframe 卡片');
+  assert.equal(/<iframe\b/i.test(srvHtml), false);
+  assert.ok(srvHtml.includes('data-file-path="/Users/demo/brain/conv-1/demo-card.html"'));
+  assert.ok(srvHtml.includes('data-file-path="/Users/demo/brain/conv-1/multi-line.html"'));
+  assert.ok(srvHtml.includes('data-file-path="/Users/demo/brain/conv-1/inline-widget.html"'));
+  assert.equal(srvHtml.includes('in-backtick.html"'), false);
+  assert.equal(srvHtml.includes('evil.example.com'), true, '非法链接应以转义纯文本保留');
+  assert.equal(srvHtml.includes('data-file-path="https://'), false);
+  assert.equal(srvHtml.includes('data-file-path="javascript:'), false);
+  assert.equal(srvHtml.includes('not-html.js"'), false);
+
+  // 4. GET /api/sandbox-tailwind 鉴权、缓存与 503 降级验证
+  const twTok = 'tok-tw-proxy-01';
+  let twFetchCalls = 0;
+  let twFailMode = false;
+  const twHandler = remoteMod.createRemoteHttpHandler(
+    { token: twTok, enabledChannels: { lan: true, bonjour: true, tailscale: true, tunnel: true } },
+    {
+      fetchSnapshot: async () => ({ ...baseDesktopSnap }),
+      performAction: async () => ({ ok: true, actionResult: { ok: true } }),
+      fetchSandboxTailwind: async (cdnUrl) => {
+        twFetchCalls += 1;
+        assert.equal(cdnUrl, remoteMod.SANDBOX_TAILWIND_CDN_URL);
+        if (twFailMode) throw new Error('network timeout');
+        return 'window.__twLoaded=1;/*$$&$&</script>*/';
+      }
+    }
+  );
+  const twSrv = http.createServer(twHandler);
+  await new Promise((r) => twSrv.listen(0, '127.0.0.1', r));
+  const twPort = twSrv.address().port;
+  const reqTw = (withToken) => new Promise((resolve, reject) => {
+    const p = withToken ? `/api/sandbox-tailwind?token=${encodeURIComponent(twTok)}` : '/api/sandbox-tailwind';
+    const r = http.request({ hostname: '127.0.0.1', port: twPort, path: p, method: 'GET' }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    r.on('error', reject);
+    r.end();
+  });
+  try {
+    const unauthTw = await reqTw(false);
+    assert.equal(unauthTw.status, 401, '未鉴权访问 /api/sandbox-tailwind 必须返回 401');
+
+    const okTw1 = await reqTw(true);
+    assert.equal(okTw1.status, 200);
+    assert.match(String(okTw1.headers['content-type'] || ''), /application\/javascript/i);
+    assert.equal(okTw1.body, 'window.__twLoaded=1;/*$$&$&</script>*/');
+    assert.equal(twFetchCalls, 1);
+
+    const okTw2 = await reqTw(true);
+    assert.equal(okTw2.status, 200);
+    assert.equal(okTw2.body, okTw1.body);
+    assert.equal(twFetchCalls, 1, '二次请求 /api/sandbox-tailwind 应命中内存缓存');
+  } finally {
+    await new Promise((r) => twSrv.close(r));
+  }
+
+  const twFailHandler = remoteMod.createRemoteHttpHandler(
+    { token: twTok, enabledChannels: { lan: true, bonjour: true, tailscale: true, tunnel: true } },
+    {
+      fetchSnapshot: async () => ({ ...baseDesktopSnap }),
+      performAction: async () => ({ ok: true, actionResult: { ok: true } }),
+      fetchSandboxTailwind: async () => { throw new Error('offline'); }
+    }
+  );
+  const twFailSrv = http.createServer(twFailHandler);
+  await new Promise((r) => twFailSrv.listen(0, '127.0.0.1', r));
+  try {
+    const failPort = twFailSrv.address().port;
+    const failRes = await new Promise((resolve, reject) => {
+      const r = http.request({
+        hostname: '127.0.0.1',
+        port: failPort,
+        path: `/api/sandbox-tailwind?token=${encodeURIComponent(twTok)}`,
+        method: 'GET'
+      }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+      });
+      r.on('error', reject);
+      r.end();
+    });
+    assert.equal(failRes.status, 503);
+    assert.equal(failRes.data.ok, false);
+  } finally {
+    await new Promise((r) => twFailSrv.close(r));
+  }
+
+  // 5. 客户端脚本提取：验证 renderMarkdownSafe、ensureSandboxTailwindInlineScript、injectSandboxIsolatedBase 与 mountIsolatedSandboxIframe
+  const mdStart = html.indexOf('function fmtNumShort(');
+  const mdEnd = html.indexOf('function saveDraftForConv(', mdStart);
+  const svgStart = html.indexOf('function buildSvgPreviewSrcdoc(');
+  const svgEnd = html.indexOf('function renderFvPreviewCurrentItem()', svgStart);
+  assert.ok(mdStart > 0 && mdEnd > mdStart && svgStart > 0 && svgEnd > svgStart);
+
+  const fetchedUrls = [];
+  const makeNode = (tagName = 'div') => {
+    const attrs = {};
+    const clsSet = new Set();
+    const children = [];
+    const node = {
+      tagName: tagName.toUpperCase(),
+      dataset: {},
+      style: {},
+      hidden: false,
+      isConnected: true,
+      _html: '',
+      _text: '',
+      children,
+      classList: {
+        add(c) { clsSet.add(c); },
+        remove(c) { clsSet.delete(c); },
+        toggle(c, on) { if (on) clsSet.add(c); else clsSet.delete(c); },
+        contains(c) { return clsSet.has(c); }
+      },
+      set className(v) {
+        clsSet.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => clsSet.add(c));
+      },
+      get className() { return Array.from(clsSet).join(' '); },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k] !== undefined ? attrs[k] : null; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+      appendChild(ch) { children.push(ch); return ch; },
+      set innerHTML(v) { this._html = String(v); if (!v) children.length = 0; },
+      get innerHTML() { return this._html; },
+      set textContent(v) { this._text = String(v); },
+      get textContent() { return this._text; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; }
+    };
+    return node;
+  };
+
+  let curThemeAttr = 'light';
+  let throwReplaceState = false;
+  let mockComputedVars = null;
+  const mockLoc = { href: 'http://127.0.0.1:18765/', search: '', hash: '', pathname: '/' };
+  const ctx = vm.createContext({
+    esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    apiBase: '',
+    pairState: { token: '' },
+    urlToken: '',
+    fvState: { sandboxRefreshNonce: 0 },
+    authHeaders: () => ({ Authorization: 'Bearer tok' }),
+    fetchWithTimeout: async (url) => {
+      fetchedUrls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => 'window.__twOk=true;/*$$&$&</script>*/'
+      };
+    },
+    humanizeRemoteError: (m, fb) => m || fb,
+    document: {
+      documentElement: { getAttribute: (k) => (k === 'data-theme' ? curThemeAttr : null) },
+      createElement: (tag) => makeNode(tag)
+    },
+    window: {
+      location: mockLoc,
+      getComputedStyle: () => ({
+        getPropertyValue: (prop) => (mockComputedVars && prop in mockComputedVars ? mockComputedVars[prop] : '')
+      }),
+      history: {
+        replaceState: () => {
+          if (throwReplaceState) throw new Error('blocked');
+          mockLoc.search = '';
+          mockLoc.hash = '';
+        }
+      },
+      addEventListener: () => {}
+    },
+    String, Number, Boolean, Array, Math, RegExp, Map, Set, JSON, encodeURIComponent, decodeURIComponent
+  });
+
+  vm.runInContext(
+    html.slice(mdStart, mdEnd) + '\n' + html.slice(svgStart, svgEnd)
+    + '\nglobalThis.__api = { renderMarkdownSafe, ensureSandboxTailwindInlineScript, injectSandboxIsolatedBase, mountIsolatedSandboxIframe, refreshEmbeddedAgentThemes };',
+    ctx
+  );
+
+  const cliMdHtml = ctx.__api.renderMarkdownSafe(sampleEmbedMd);
+  assert.equal((cliMdHtml.match(/class="md-file-link md-embed-link"/g) || []).length, 3, '客户端应同样解析出 3 个合法 HTML agent-embed 产物链接');
+  assert.equal(cliMdHtml.includes('md-embed-card'), false);
+  assert.equal(/<iframe\b/i.test(cliMdHtml), false);
+  assert.equal(cliMdHtml.includes('data-file-path="https://'), false);
+  assert.equal(cliMdHtml.includes('data-file-path="javascript:'), false);
+
+  // 非空 baseDir 下双端均严禁将非本地 URI scheme 或协议相对路径误当作相对文件路径放行，仅合法相对路径允许解析
+  const relSchemeMd = [
+    '<agent-embed src="http:bad.html"></agent-embed>',
+    '<agent-embed src="https:/bad.html"></agent-embed>',
+    '<agent-embed src="ftp:bad.html"></agent-embed>',
+    '<agent-embed src="file:bad.html"></agent-embed>',
+    '<agent-embed src="blob:https://example.com/1.html"></agent-embed>',
+    '<agent-embed src="//evil.example.com/bad.html"></agent-embed>',
+    '<agent-embed src="./sub/ok-rel.html"></agent-embed>',
+    '',
+    '> <agent-embed src="./sub/in-quote.html"></agent-embed>'
+  ].join('\n');
+  const srvNoBaseHtml = remoteMod.renderSafeMarkdownToHtml(relSchemeMd);
+  assert.equal((srvNoBaseHtml.match(/md-embed-link/g) || []).length, 0, '无 baseDir 的服务端不得放行任何非本地 scheme 或未解析相对路径');
+
+  const srvWithBaseHtml = remoteMod.renderSafeMarkdownToHtml(relSchemeMd, 0, { baseDir: '/Users/demo/brain/conv-1' });
+  assert.equal((srvWithBaseHtml.match(/class="md-file-link md-embed-link"/g) || []).length, 2, '带 baseDir 的服务端应同时在正文与引用块中解析 2 个合法相对路径');
+  assert.ok(srvWithBaseHtml.includes('data-file-path="/Users/demo/brain/conv-1/sub/ok-rel.html"'));
+  assert.ok(srvWithBaseHtml.includes('data-file-path="/Users/demo/brain/conv-1/sub/in-quote.html"'));
+  for (const badToken of ['http:bad.html', 'https:/bad.html', 'ftp:bad.html', 'file:bad.html', 'evil.example.com/bad.html']) {
+    assert.equal(srvWithBaseHtml.includes(`/Users/demo/brain/conv-1/${badToken}`), false, `服务端不得把 ${badToken} 拼接到 baseDir`);
+  }
+  assert.equal(srvWithBaseHtml.includes('data-file-path="blob:'), false);
+  assert.equal(srvWithBaseHtml.includes('data-file-path="//evil.example.com'), false);
+
+  const mdTmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-embed-md-'));
+  try {
+    const mdFile = path.join(mdTmpRoot, 'report.md');
+    fs.mkdirSync(path.join(mdTmpRoot, 'sub'), { recursive: true });
+    fs.writeFileSync(mdFile, relSchemeMd, 'utf8');
+    const previewRes = remoteMod.readSafeTextFilePreview(mdFile, { allowedRoots: [mdTmpRoot] });
+    assert.equal(previewRes.ok, true);
+    assert.equal(previewRes.isMarkdown, true);
+    assert.ok(previewRes.renderedHtml.includes(`data-file-path="${path.dirname(fs.realpathSync(mdFile))}/sub/ok-rel.html"`), 'readSafeTextFilePreview 应自动以文件目录作为 baseDir 解析相对 embed');
+    assert.equal(previewRes.renderedHtml.includes('http:bad.html"'), false);
+  } finally {
+    fs.rmSync(mdTmpRoot, { recursive: true, force: true });
+  }
+
+  const cliSchemeHtml = ctx.__api.renderMarkdownSafe(relSchemeMd, 0, { baseDir: '/Users/demo/brain/conv-1' });
+  assert.equal((cliSchemeHtml.match(/class="md-file-link md-embed-link"/g) || []).length, 2, '非空 baseDir 下客户端仅合法相对路径可生成嵌入链接');
+  assert.ok(cliSchemeHtml.includes('data-file-path="/Users/demo/brain/conv-1/sub/ok-rel.html"'));
+  assert.ok(cliSchemeHtml.includes('data-file-path="/Users/demo/brain/conv-1/sub/in-quote.html"'));
+  assert.equal(cliSchemeHtml.includes('http:bad.html"'), false);
+  assert.equal(cliSchemeHtml.includes('data-file-path="/Users/demo/brain/conv-1/http:bad.html"'), false);
+  assert.equal(cliSchemeHtml.includes('data-file-path="/Users/demo/brain/conv-1/https:/bad.html"'), false);
+  assert.equal(cliSchemeHtml.includes('data-file-path="/Users/demo/brain/conv-1/ftp:bad.html"'), false);
+  assert.equal(cliSchemeHtml.includes('data-file-path="/Users/demo/brain/conv-1/file:bad.html"'), false);
+  assert.equal(cliSchemeHtml.includes('blob:https://example.com/1.html') && !cliSchemeHtml.includes('data-file-path="blob:'), true);
+  assert.equal(cliSchemeHtml.includes('data-file-path="/Users/demo/brain/conv-1/blob:'), false);
+  assert.equal(cliSchemeHtml.includes('data-file-path="//evil.example.com'), false);
+
+  // 从 buildMobileAppHtml() 输出中提取宿主 CSS Token，逐项比对沙盒桥接变量一致性与实时计算样式继承
+  const parseCssVarBlock = (blockText) => {
+    const map = {};
+    for (const m of String(blockText || '').matchAll(/(--[a-z0-9-]+)\s*:\s*([^;}{]+)/gi)) {
+      map[m[1]] = m[2].trim();
+    }
+    return map;
+  };
+  const rootDarkCssM = html.match(/:root\{([\s\S]*?)--app-h:/);
+  const rootLightCssM = html.match(/html\[data-theme="light"\]\{([\s\S]*?)\}/);
+  assert.ok(rootDarkCssM && rootLightCssM, '应能从宿主 HTML 提取 :root 与 html[data-theme="light"] Token 块');
+  const hostDarkTokens = parseCssVarBlock(rootDarkCssM[1]);
+  const hostLightTokens = parseCssVarBlock(rootLightCssM[1]);
+  assert.equal(hostDarkTokens['--bg'], remoteMod.REMOTE_HOST_THEME_TOKENS.dark['--bg']);
+  assert.equal(hostLightTokens['--bg'], remoteMod.REMOTE_HOST_THEME_TOKENS.light['--bg']);
+
+  // 拉取并缓存 Tailwind 内联脚本（仅发一次请求）
+  const twText1 = await ctx.__api.ensureSandboxTailwindInlineScript();
+  const twText2 = await ctx.__api.ensureSandboxTailwindInlineScript();
+  assert.equal(twText1, 'window.__twOk=true;/*$$&$&</script>*/');
+  assert.equal(twText2, twText1);
+  assert.equal(fetchedUrls.length, 1);
+
+  const sampleArtifactHtml = `<!DOCTYPE html><html><head><script src="${remoteMod.SANDBOX_TAILWIND_CDN_URL}"><\/script></head><body class="bg-transparent">ok</body></html>`;
+  const injectedHtml = ctx.__api.injectSandboxIsolatedBase(sampleArtifactHtml, 'html', { tailwindInlineScript: twText1 });
+  assert.match(injectedHtml, /script-src 'unsafe-inline' https:\/\/www\.gstatic\.com\/antigravity\//);
+  assert.match(injectedHtml, /connect-src 'none'/);
+  assert.match(injectedHtml, /form-action 'none'/);
+  assert.match(injectedHtml, /base-uri 'none'/);
+  assert.match(injectedHtml, /data-ag-embed-theme="1"/);
+  assert.ok(injectedHtml.includes(`--background:${hostLightTokens['--bg']};`), '浅色 --background 必须与宿主 --bg 一致');
+  assert.ok(injectedHtml.includes(`--card:${hostLightTokens['--card']};`), '浅色 --card 必须与宿主 --card 一致');
+  assert.ok(injectedHtml.includes(`--sidebar:${hostLightTokens['--sidebar-bg']};`), '浅色 --sidebar 必须与宿主 --sidebar-bg 一致');
+  assert.ok(injectedHtml.includes(`--foreground:${hostLightTokens['--fg']};`), '浅色 --foreground 必须与宿主 --fg 一致');
+  assert.ok(injectedHtml.includes(`--primary:${hostLightTokens['--accent']};`), '浅色 --primary 必须与宿主 --accent 一致');
+  assert.ok(injectedHtml.includes(`--error:${hostLightTokens['--red']};`), '浅色 --error 必须与宿主 --red 一致');
+  assert.match(injectedHtml, /background:var\(--background\);padding:12px;/, 'HTML 沙盒应注入主题背景与内边距');
+  assert.equal(injectedHtml.includes(`src="${remoteMod.SANDBOX_TAILWIND_CDN_URL}"`), false, '传入内联脚本时应替换 gstatic 外链标签');
+  assert.equal(injectedHtml.includes('/*$$&$&<\\/scr' + 'ipt>*/'), true, '替换过程不得破坏 $$& 并应转义内嵌关闭 script 标签');
+
+  // 实时 getComputedStyle 映射与 CSS 注入字符防护验证
+  mockComputedVars = {
+    '--bg': '#12121a',
+    '--accent': '#8b5cf6',
+    '--fg': '#ffffff; } body { display:none'
+  };
+  const liveOverrideHtml = ctx.__api.injectSandboxIsolatedBase('<html><head></head><body>ok</body></html>', 'html');
+  assert.ok(liveOverrideHtml.includes('--background:#12121a;'), '应优先继承宿主 getComputedStyle 实时 --bg');
+  assert.ok(liveOverrideHtml.includes('--primary:#8b5cf6;'), '应优先继承宿主 getComputedStyle 实时 --accent');
+  assert.equal(liveOverrideHtml.includes('display:none'), false, '含分号或花括号的非安全 Token 值必须被过滤回退');
+  assert.ok(liveOverrideHtml.includes(`--foreground:${hostLightTokens['--fg']};`));
+  mockComputedVars = null;
+
+  const injectedSvg = ctx.__api.injectSandboxIsolatedBase('<svg></svg>', 'svg', { tailwindInlineScript: twText1 });
+  assert.match(injectedSvg, /script-src 'none'/);
+  assert.equal(injectedSvg.includes('gstatic.com'), false, 'SVG 沙盒不得放行任何脚本');
+  assert.equal(injectedSvg.includes('__twOk'), false, 'SVG 沙盒严禁内联 Tailwind 脚本');
+
+  // 通过文件预览挂载：应保留原 HTML item.content 不变、支持深色逐项 Token 一致、data: 降级时不塞入大脚本
+  const previewStage = makeNode('div');
+  const htmlItem = {
+    kind: 'html',
+    name: 'demo-card.html',
+    path: '/Users/demo/brain/conv-1/demo-card.html',
+    content: sampleArtifactHtml
+  };
+  curThemeAttr = 'dark';
+  const frameEl = ctx.__api.mountIsolatedSandboxIframe(previewStage, htmlItem);
+  assert.equal(previewStage.children[0].getAttribute('data-sandbox-kind'), 'html');
+  assert.equal(frameEl.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(frameEl.getAttribute('referrerpolicy'), 'no-referrer');
+  const darkDoc = frameEl.getAttribute('srcdoc') || '';
+  assert.ok(darkDoc.includes(`--background:${hostDarkTokens['--bg']};`), '深色 --background 必须与宿主 :root --bg 一致');
+  assert.ok(darkDoc.includes(`--card:${hostDarkTokens['--card']};`), '深色 --card 必须与宿主 :root --card 一致');
+  assert.ok(darkDoc.includes(`--sidebar:${hostDarkTokens['--sidebar-bg']};`), '深色 --sidebar 必须与宿主 :root --sidebar-bg 一致');
+  assert.ok(darkDoc.includes(`--primary:${hostDarkTokens['--accent']};`), '深色 --primary 必须与宿主 :root --accent 一致');
+  assert.ok(darkDoc.includes(`--success:${hostDarkTokens['--green']};`), '深色 --success 必须与宿主 :root --green 一致');
+  assert.equal(darkDoc.includes('window.__twOk=true'), true);
+  assert.equal(htmlItem.content, sampleArtifactHtml, '渲染沙盒不得篡改原始文件源码');
+
+  throwReplaceState = true;
+  mockLoc.search = '?token=secret-tok';
+  const fallbackFrame = ctx.__api.mountIsolatedSandboxIframe(previewStage, htmlItem);
+  assert.equal(fallbackFrame.hasAttribute('srcdoc'), false);
+  const fallbackUri = decodeURIComponent(fallbackFrame.getAttribute('src') || '');
+  assert.equal(fallbackUri.includes('window.__twOk=true'), false, 'data: 降级路径不应内联大体积 Tailwind 脚本');
+});
+
+test('长对话(>=600步)隔离快照快速通道：trajectory 为空时不崩、正常计算上下文面板并正确透传 stepOffset', async () => {
+  const enhancerSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  const env = createDomEnv();
+  env.sandbox.historyHref = 'http://127.0.0.1:62392/c/conv-desktop-demo';
+  const targetConvId = 'conv-long-demo';
+  let fullTrajCalls = 0;
+
+  env.sandbox.fetch = async (url, opts) => {
+    const u = String(url || '');
+    const body = (() => {
+      try { return JSON.parse(opts?.body || '{}'); } catch { return {}; }
+    })();
+    if (u.endsWith('/GetCascadeTrajectory')) {
+      fullTrajCalls += 1;
+      return { ok: true, status: 200, json: async () => ({}) };
+    }
+    if (u.endsWith('/GetCascadeTrajectorySteps')) {
+      if (Number(body.stepOffset) === 660) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            steps: [
+              { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: '长对话尾部回复' } },
+              {
+                type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+                status: 'CORTEX_STEP_STATUS_WAITING',
+                askQuestion: {
+                  questions: [{ question: '是否继续执行？', options: [{ id: 'opt-1', text: '继续执行' }], isMultiSelect: false }]
+                }
+              }
+            ]
+          })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ steps: [] }) };
+    }
+    if (u.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          generatorMetadata: [{
+            stepIndices: [660],
+            chatModel: {
+              modelDisplayName: 'Gemini 4 Hydrogen (High)',
+              usage: { inputTokens: '4000', cacheReadTokens: '380000', outputTokens: '1000' },
+              chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+            }
+          }]
+        })
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  env.win.__APP_CONFIG__ = { csrfToken: 'test-csrf', languageServerAddress: '127.0.0.1:60000' };
+  env.sandbox.__APP_CONFIG__ = env.win.__APP_CONFIG__;
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8'), env.sandbox);
+  vm.runInContext(enhancerSrc, env.sandbox);
+  const enh = env.sandbox.__AGEnhancer;
+
+  try {
+    const snap = await enh.getMobileSnapshotAsync({
+      conversationId: targetConvId,
+      knownStepCount: 900,
+      knownStatus: 'CASCADE_RUN_STATUS_IDLE',
+      knownTitle: '长对话测试',
+      trajSig: 'CASCADE_RUN_STATUS_IDLE|900|t1'
+    });
+    assert.equal(fullTrajCalls, 0, 'knownStepCount >= 600 时应走快速通道，不调用全量 GetCascadeTrajectory');
+    assert.equal(snap.isolated, true);
+    assert.equal(Boolean(snap.isolatedError), false);
+    assert.equal(Boolean(snap.isolationWarning), false);
+    assert.equal(snap.title, '长对话测试');
+    assert.equal(snap.contextPanel?.usedTokens, 385000);
+    assert.equal(snap.contextPanel?.limitTokens, 512000);
+    assert.equal(snap.contextPanel?.usagePercent, 75.2);
+    assert.equal(snap.contextPanel?.modelDisplayName, 'Gemini 4 Hydrogen (High)');
+    assert.notEqual(snap.contextBadge, '读取失败');
+    assert.ok(String(snap.contextBadge || '').includes('75.2%'), 'contextBadge 应包含计算后的上下文百分比');
+    assert.equal(snap.pendingPrompts?.length, 1);
+    assert.equal(snap.pendingPrompts[0].stepIndex, 661, '快速通道交互步骤回退索引必须叠加 stepBaseOffset');
+  } finally {
+    enh?.dispose?.();
+    env.sandbox.__AGContextMeter?.dispose?.();
   }
 });

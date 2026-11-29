@@ -167,7 +167,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 <summary>🔧 技術仕様、高リスク遮断対象＆独自 Cloudflare トンネル設定</summary>
 
 - **圧縮しきい値**：`512K` 枠を基準に計測し、`240K / 328K` 到達やキャッシュ低下時に警告および `/compact` を行います。
-- **リモート詳細**：安全な GFM Markdown プレビュー（`#L109` 行移動）、サンドボックス化 HTML/SVG 表示、3段階 `Orchestrator` モデル選択、右端メッセージレール、複数フォルダのプロジェクト管理に対応。独自 Cloudflare トンネル使用時は **Public Hostname** を `http://127.0.0.1:18765` に向けてください（`*.cloudflareaccess.com` や `/#/NoAuth` で止まる場合はログイン不要のクイックトンネルへ戻してください）。
+- **リモート詳細**：安全な GFM Markdown プレビュー（`#L109` 行移動）、`<agent-embed>` のクリック可能な成果物リンク（テーマ同期とホスト側 Tailwind インライン化対応の隔離 HTML/SVG サンドボックスドロワーで開く）、3段階 `Orchestrator` モデル選択、右端メッセージレール、複数フォルダのプロジェクト管理に対応。独自 Cloudflare トンネル使用時は **Public Hostname** を `http://127.0.0.1:18765` に向けてください（`*.cloudflareaccess.com` や `/#/NoAuth` で止まる場合はログイン不要のクイックトンネルへ戻してください）。
 - **高リスク遮断例**：`rm -rf`、`git reset --hard`、`git clean -f`、`git push`、`sudo`、`kill -9`、`DROP/DELETE`、`op item` など。
 - **テスト実行**：`npm run test:suite` で全単体テスト・プライバシー・コンプライアンス検査を実行できます。
 

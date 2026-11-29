@@ -167,7 +167,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 <summary>🔧 Mecánica técnica, lista de alto riesgo y túneles Cloudflare propios</summary>
 
 - **Umbrales de compactación**: El anillo se calibra a `512K` y la barra inferior alerta a `240K / 328K` o ante caídas de caché con `/compact` automático en reposo.
-- **Vista previa y túneles**: Renderizado GFM Markdown seguro (`#L109`), vistas previas HTML/SVG aisladas en `iframe`, selector de modelos `Orchestrator` en 3 niveles, guía lateral de mensajes y gestión multicarpetas. Para dominios propios en Cloudflare Zero Trust apunta **Public Hostname** a `http://127.0.0.1:18765` (si ves `*.cloudflareaccess.com` o `/#/NoAuth`, vuelve al túnel rápido sin inicio de sesión).
+- **Vista previa y túneles**: Renderizado GFM Markdown seguro (`#L109`), enlaces de artefacto `<agent-embed>` clicables que abren la vista previa HTML/SVG aislada en el panel de archivos (con sincronización de tema e inlineado de Tailwind para redes móviles), selector de modelos `Orchestrator` en 3 niveles, guía lateral de mensajes y gestión multicarpetas. Para dominios propios en Cloudflare Zero Trust apunta **Public Hostname** a `http://127.0.0.1:18765` (si ves `*.cloudflareaccess.com` o `/#/NoAuth`, vuelve al túnel rápido sin inicio de sesión).
 - **Comandos bloqueados por alto riesgo**: `rm -rf`, `git reset --hard`, `git clean -f`, `git push`, `sudo`, `kill -9`, `DROP/DELETE`, `op item`.
 - **Pruebas**: Ejecuta `npm run test:suite` para verificar pruebas unitarias, de privacidad y de cumplimiento.
 

@@ -167,7 +167,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 <summary>🔧 동작 원리, 고위험 차단 규칙 및 사용자 지정 도메인 문제 해결</summary>
 
 - **압축 기준**: `512K` 한도를 기준으로 계산하며 `240K / 328K` 도달 또는 캐시 저하 시 경고 및 `/compact` 를 실행합니다.
-- **원격 및 터널**: 안전한 GFM Markdown 미리보기(`#L109` 라인 이동), 샌드박스 HTML/SVG 미리보기, 3단계 `Orchestrator` 모델 선택, 우측 대화 점프 레일, 다중 폴더 프로젝트 관리를 지원합니다. Cloudflare Zero Trust 자체 도메인 사용 시 **Public Hostname** 을 `http://127.0.0.1:18765` 로 지정하세요(`*.cloudflareaccess.com` 또는 `/#/NoAuth` 에서 멈추면 무로그인 임시 터널로 전환하세요).
+- **원격 및 터널**: 안전한 GFM Markdown 미리보기(`#L109` 라인 이동), 클릭 시 격리된 HTML/SVG 샌드박스 패널에서 열리는 `<agent-embed>` 아티팩트 링크(테마 동기화 및 모바일 네트워크용 호스트 Tailwind 인라인 지원), 3단계 `Orchestrator` 모델 선택, 우측 대화 점프 레일, 다중 폴더 프로젝트 관리를 지원합니다. Cloudflare Zero Trust 자체 도메인 사용 시 **Public Hostname** 을 `http://127.0.0.1:18765` 로 지정하세요(`*.cloudflareaccess.com` 또는 `/#/NoAuth` 에서 멈추면 무로그인 임시 터널로 전환하세요).
 - **고위험 차단 명령 예시**: `rm -rf`, `git reset --hard`, `git clean -f`, `git push`, `sudo`, `kill -9`, `DROP/DELETE`, `op item` 등.
 - **테스트**: `npm run test:suite` 로 전체 단위 테스트와 개인정보·규정 준수 검사를 실행합니다.
 
