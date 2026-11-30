@@ -2766,6 +2766,22 @@ function inspectSubagentRecord(cid, traj, snapConv, knownSubIds = null, knownRoo
   return { isSub, rootId };
 }
 
+function isSideQuestionTrajectory(traj, snapConv = null) {
+  const tt = traj?.trajectoryType;
+  if (tt === 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION' || tt === 22) return true;
+  if (snapConv && (snapConv.isSideQuestion === true || snapConv.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION')) return true;
+  return false;
+}
+
+function isInternalHiddenTrajectory(traj) {
+  const tt = traj?.trajectoryType;
+  return Boolean(
+    tt === 'CORTEX_TRAJECTORY_TYPE_COMMIT_MESSAGE_GENERATION' ||
+    tt === 23 ||
+    traj?.trajectoryMetadata?.isBattleModeFork === true
+  );
+}
+
 function isOrderableProjectId(rawId) {
   const id = String(rawId || '').trim();
   if (!id || id === 'ungrouped' || id === 'swarm/swarm_board' || INTERNAL_EMPTY_PROJECT_IDS.has(id) || isSyntheticProjectId(id)) {
@@ -2795,6 +2811,9 @@ function createSessionCatalogStore() {
       subagentIds: Array.from(store.subagentIds).sort(),
       subagentRoots: Object.fromEntries(store.subagentRoots),
       subagentStates: Object.fromEntries(store.subagentStates),
+      sideQuestionIds: Array.from(store.sideQuestionIds || []).sort(),
+      sideQuestionParents: store.sideQuestionParents instanceof Map ? Object.fromEntries(store.sideQuestionParents) : {},
+      sideQuestionsByParent: store.sideQuestionsByParent instanceof Map ? Object.fromEntries(store.sideQuestionsByParent) : {},
       conversations: convList
     };
     return safeWriteJsonSync(store.filePath, payload);
@@ -2856,10 +2875,34 @@ function createSessionCatalogStore() {
           }
         }
       }
+      const sideQuestionIds = new Set(Array.isArray(saved?.sideQuestionIds) ? saved.sideQuestionIds.map((x) => String(x || '').trim()).filter(Boolean) : []);
+      const sideQuestionParents = new Map();
+      if (saved?.sideQuestionParents && typeof saved.sideQuestionParents === 'object') {
+        for (const [k, v] of Object.entries(saved.sideQuestionParents)) {
+          if (k && v) sideQuestionParents.set(String(k), String(v));
+        }
+      }
+      const sideQuestionsByParent = new Map();
+      if (saved?.sideQuestionsByParent && typeof saved.sideQuestionsByParent === 'object') {
+        for (const [pid, arr] of Object.entries(saved.sideQuestionsByParent)) {
+          if (!pid || !Array.isArray(arr) || !arr.length) continue;
+          const clean = arr.filter((sq) => sq && sq.id).map((sq) => {
+            const sid = String(sq.id);
+            sideQuestionIds.add(sid);
+            sideQuestionParents.set(sid, String(pid));
+            return { ...sq, id: sid, parentId: String(pid) };
+          });
+          if (clean.length) sideQuestionsByParent.set(String(pid), clean);
+        }
+      }
       const rawItems = Array.isArray(saved?.conversations) ? saved.conversations : [];
       for (const item of rawItems) {
         if (!item || typeof item !== 'object' || !item.id) continue;
         const cid = String(item.id);
+        if (sideQuestionIds.has(cid) || isSideQuestionTrajectory(item, item)) {
+          sideQuestionIds.add(cid);
+          continue;
+        }
         const subInfo = inspectSubagentRecord(cid, null, item, subagentIds, subagentRoots);
         if (subInfo.isSub) {
           subagentIds.add(cid);
@@ -2867,7 +2910,13 @@ function createSessionCatalogStore() {
           continue;
         }
         const savedStatus = (CREDIBLE_STATUS_VALUES.has(item.status) || item.status === 'unknown') ? item.status : 'unknown';
-        map.set(cid, { ...item, id: cid, status: savedStatus, statusLabel: statusToLabel(savedStatus) });
+        map.set(cid, {
+          ...item,
+          id: cid,
+          manualUnread: Boolean(item.manualUnread),
+          status: savedStatus,
+          statusLabel: statusToLabel(savedStatus)
+        });
       }
       entry = {
         dir,
@@ -2884,6 +2933,9 @@ function createSessionCatalogStore() {
         subagentIds,
         subagentRoots,
         subagentStates,
+        sideQuestionIds,
+        sideQuestionParents,
+        sideQuestionsByParent,
         lastSig: '',
         lastActiveSessionId: '',
         catalogRevision: ''
@@ -2897,15 +2949,19 @@ function createSessionCatalogStore() {
     const items = [];
     let archivedCount = 0;
     for (const c of store.map.values()) {
-      if (store.subagentIds.has(c.id)) continue;
+      if (store.subagentIds.has(c.id) || store.sideQuestionIds?.has(c.id)) continue;
       if (c.archived) {
         archivedCount += 1;
         continue;
       }
       const isActive = Boolean((activeSessionId && c.id === activeSessionId) || snapConvMap?.get(c.id)?.active);
       const itemStatus = (CREDIBLE_STATUS_VALUES.has(c.status) || c.status === 'unknown') ? c.status : 'unknown';
-      const unread = Boolean(!isActive && c.updatedAt > 0 && (c.updatedAt > (Number(c.lastViewedAt) || 0)));
+      const manualUnread = Boolean(c.manualUnread);
+      const unread = Boolean(manualUnread || (!isActive && c.updatedAt > 0 && (c.updatedAt > (Number(c.lastViewedAt) || 0))));
       const completedUnread = Boolean(unread && itemStatus === 'idle');
+      const sqList = store.sideQuestionsByParent?.get(c.id) || [];
+      const sideQuestionCount = sqList.length;
+      const hasRunningSideQuestion = sqList.some((sq) => sq && (sq.status === 'running' || sq.status === 'waiting'));
       items.push({
         id: c.id,
         title: c.title,
@@ -2916,16 +2972,22 @@ function createSessionCatalogStore() {
         statusLabel: statusToLabel(itemStatus),
         unread,
         completedUnread,
+        manualUnread,
         pinned: Boolean(c.pinned),
         updatedAt: c.updatedAt,
-        ...(Number(c.stepCount) > 0 ? { stepCount: Number(c.stepCount) } : {})
+        ...(Number(c.stepCount) > 0 ? { stepCount: Number(c.stepCount) } : {}),
+        ...(sideQuestionCount > 0 ? { sideQuestionCount, hasRunningSideQuestion } : {})
       });
     }
     items.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.updatedAt - a.updatedAt) || a.id.localeCompare(b.id));
     const projOrderKey = Array.isArray(store.projectOrder) ? store.projectOrder.join(',') : '';
+    const sqRevDigest = Array.from(store.sideQuestionsByParent?.entries?.() || [])
+      .map(([pid, arr]) => `${pid}:${(arr || []).map((x) => `${x.id}=${x.status}:${x.title}`).join(',')}`)
+      .sort()
+      .join(';');
     const revPayload = items
-      .map((c) => `${c.id}\t${c.title}\t${c.projectId}\t${c.status}\t${c.unread ? 1 : 0}\t${c.pinned ? 1 : 0}\t${c.updatedAt}`)
-      .join('\n') + `|s:${store.subagentIds.size}|a:${archivedCount}|po:${projOrderKey}`;
+      .map((c) => `${c.id}\t${c.title}\t${c.projectId}\t${c.status}\t${c.unread ? 1 : 0}\t${c.manualUnread ? 1 : 0}\t${c.pinned ? 1 : 0}\t${c.updatedAt}`)
+      .join('\n') + `|s:${store.subagentIds.size}|a:${archivedCount}|po:${projOrderKey}|sq:${sqRevDigest}`;
     const catalogRevision = crypto.createHash('sha1').update(revPayload).digest('hex').slice(0, 16);
     return { items, catalogRevision };
   }
@@ -3204,16 +3266,82 @@ function createSessionCatalogStore() {
     }
     const summaries = trajData?.summaries || {};
     const waitingStepIds = await probeRunningTrajectoriesForWaiting(summaries, options);
+    const sqParentFromAnnotations = new Map();
+    const sqTitleFromAnnotations = new Map();
+    const sqOrderByParent = new Map();
+    for (const [parentCid, parentTraj] of Object.entries(summaries)) {
+      if (!parentCid || !parentTraj || typeof parentTraj !== 'object') continue;
+      if (isSideQuestionTrajectory(parentTraj, null) || isInternalHiddenTrajectory(parentTraj)) continue;
+      const ann = parentTraj.annotations && typeof parentTraj.annotations === 'object' ? parentTraj.annotations : null;
+      if (!ann) continue;
+      const orderedIds = Array.isArray(ann.sideQuestionCascadeIds)
+        ? ann.sideQuestionCascadeIds.map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      if (orderedIds.length) {
+        sqOrderByParent.set(parentCid, orderedIds);
+        for (const sqId of orderedIds) {
+          sqParentFromAnnotations.set(sqId, parentCid);
+        }
+      }
+      if (ann.sideQuestionTitles && typeof ann.sideQuestionTitles === 'object' && !Array.isArray(ann.sideQuestionTitles)) {
+        for (const [sqIdRaw, rawTitle] of Object.entries(ann.sideQuestionTitles)) {
+          const sqId = String(sqIdRaw || '').trim();
+          const tStr = String(rawTitle || '').replace(/[\r\n\0]+/g, ' ').trim();
+          if (!sqId) continue;
+          if (!sqParentFromAnnotations.has(sqId)) sqParentFromAnnotations.set(sqId, parentCid);
+          if (tStr) sqTitleFromAnnotations.set(sqId, tStr);
+        }
+      }
+    }
+
     const rootTrajs = new Map();
     const subagentRollup = new Map();
+    const freshSideQuestionsByParent = new Map();
     const candidateIds = new Set([...store.map.keys(), ...Object.keys(summaries), ...snapConvMap.keys()]);
     const seenSubIds = new Set();
+    const seenSideQIds = new Set();
     const rootIds = [];
 
     for (const cid of candidateIds) {
       const t = summaries[cid];
       const sc = snapConvMap.get(cid);
       const cached = store.map.get(cid);
+      if (isInternalHiddenTrajectory(t)) {
+        store.map.delete(cid);
+        continue;
+      }
+      if (isSideQuestionTrajectory(t, sc || cached) || store.sideQuestionIds.has(cid) || sqParentFromAnnotations.has(cid)) {
+        store.sideQuestionIds.add(cid);
+        seenSideQIds.add(cid);
+        const parentId = sqParentFromAnnotations.get(cid) || store.sideQuestionParents.get(cid) || '';
+        if (parentId) store.sideQuestionParents.set(cid, parentId);
+        const prevSq = parentId
+          ? (store.sideQuestionsByParent.get(parentId) || []).find((x) => x && x.id === cid)
+          : null;
+        const sqTitle = String(sqTitleFromAnnotations.get(cid) || prevSq?.title || '').trim().slice(0, 100);
+        const sqStatus = t
+          ? normalizeTrajectoryStatus(t.status, t.latestExecutorTerminationReason, {
+              stepWaiting: waitingStepIds.has(cid),
+              fallbackStatus: prevSq?.status
+            })
+          : (prevSq?.status || 'unknown');
+        const sqModMs = Math.max(parseIsoTimestampMs(t?.lastModifiedTime), Number(prevSq?.updatedAt) || 0);
+        const sqArchived = t?.annotations?.archived === true;
+        if (parentId && !sqArchived && (t || (prevSq && !trajData?.trajOk))) {
+          if (!freshSideQuestionsByParent.has(parentId)) freshSideQuestionsByParent.set(parentId, []);
+          freshSideQuestionsByParent.get(parentId).push({
+            id: cid,
+            parentId,
+            title: sqTitle,
+            status: sqStatus,
+            statusLabel: statusToLabel(sqStatus),
+            updatedAt: sqModMs,
+            stepCount: Math.max(0, Number(t?.stepCount ?? prevSq?.stepCount ?? 0) || 0)
+          });
+        }
+        store.map.delete(cid);
+        continue;
+      }
       const subInfo = inspectSubagentRecord(cid, t, sc || cached, store.subagentIds, store.subagentRoots);
       if (subInfo.isSub) {
         store.subagentIds.add(cid);
@@ -3258,10 +3386,61 @@ function createSessionCatalogStore() {
     }
 
     const nowMs = Date.now();
+    const trajFetchedOk = Boolean(trajData && trajData.trajOk === true);
+
+    if (trajFetchedOk) {
+      const nextSqByParent = new Map();
+      const allParents = new Set([...freshSideQuestionsByParent.keys(), ...store.sideQuestionsByParent.keys()]);
+      for (const pid of allParents) {
+        const freshList = freshSideQuestionsByParent.get(pid) || [];
+        const byId = new Map(freshList.map((sq) => [sq.id, sq]));
+        for (const prevSq of (store.sideQuestionsByParent.get(pid) || [])) {
+          if (!prevSq || !prevSq.id || byId.has(prevSq.id)) continue;
+          const sqSum = summaries[prevSq.id];
+          const sqArchived = sqSum?.annotations?.archived === true;
+          const ageMs = nowMs - (Number(prevSq.createdAt || prevSq.updatedAt) || 0);
+          if (!sqArchived && !sqSum && ageMs >= 0 && ageMs < 15000) {
+            byId.set(prevSq.id, prevSq);
+          }
+        }
+        const merged = Array.from(byId.values());
+        if (merged.length) {
+          const ord = sqOrderByParent.get(pid) || [];
+          const ordIdx = new Map(ord.map((sid, i) => [sid, i]));
+          merged.sort((a, b) => {
+            const ia = ordIdx.has(a.id) ? ordIdx.get(a.id) : Number.MAX_SAFE_INTEGER;
+            const ib = ordIdx.has(b.id) ? ordIdx.get(b.id) : Number.MAX_SAFE_INTEGER;
+            if (ia !== ib) return ia - ib;
+            return (b.updatedAt - a.updatedAt) || a.id.localeCompare(b.id);
+          });
+          nextSqByParent.set(pid, merged);
+        }
+      }
+      store.sideQuestionsByParent = nextSqByParent;
+    } else if (freshSideQuestionsByParent.size > 0) {
+      for (const [pid, freshList] of freshSideQuestionsByParent.entries()) {
+        const byId = new Map((store.sideQuestionsByParent.get(pid) || []).filter((x) => x && x.id).map((x) => [x.id, x]));
+        for (const sq of freshList) byId.set(sq.id, sq);
+        store.sideQuestionsByParent.set(pid, Array.from(byId.values()));
+      }
+    }
+    if (store.sideQuestionIds.size > 500) {
+      const activeSq = new Set();
+      for (const arr of store.sideQuestionsByParent.values()) {
+        for (const sq of arr) if (sq?.id) activeSq.add(sq.id);
+      }
+      for (const sid of Array.from(store.sideQuestionIds)) {
+        if (store.sideQuestionIds.size <= 500) break;
+        if (!activeSq.has(sid) && !seenSideQIds.has(sid)) {
+          store.sideQuestionIds.delete(sid);
+          store.sideQuestionParents.delete(sid);
+        }
+      }
+    }
+
     const subagentStateTtlMs = Number(options?.subagentStateTtlMs) > 0
       ? Number(options.subagentStateTtlMs)
       : 2 * 60 * 60 * 1000;
-    const trajFetchedOk = Boolean(trajData && trajData.trajOk === true);
 
     for (const [subId, subRec] of Array.from(store.subagentStates.entries())) {
       if (seenSubIds.has(subId)) continue;
@@ -3343,6 +3522,7 @@ function createSessionCatalogStore() {
         Number(prev?.lastViewedAt) || 0,
         isActive ? Math.max(updatedAt, 1) : 0
       );
+      const manualUnread = Boolean(prev?.manualUnread);
 
       const pinned = Boolean(
         sc?.pinned !== undefined ? sc.pinned
@@ -3404,6 +3584,7 @@ function createSessionCatalogStore() {
         archived,
         updatedAt,
         lastViewedAt: viewMs,
+        manualUnread,
         status,
         statusLabel: statusToLabel(status),
         stepCount: liveStepCount > 0 ? liveStepCount : prevSameTurnStep
@@ -3555,7 +3736,7 @@ function createSessionCatalogStore() {
     const rpcTrajPidSet = new Set();
     if (trajData?.trajOk) {
       for (const [cid, sum] of Object.entries(summaries)) {
-        if (!sum || typeof sum !== 'object' || seenSubIds.has(cid)) continue;
+        if (!sum || typeof sum !== 'object' || seenSubIds.has(cid) || store.sideQuestionIds.has(cid) || isSideQuestionTrajectory(sum) || isInternalHiddenTrajectory(sum)) continue;
         if (sum?.annotations?.archived || sum?.trajectoryMetadata?.archived) continue;
         const rawTrajPid = String(sum?.trajectoryMetadata?.projectId || '').trim();
         const effPid = (!isSyntheticProjectId(rawTrajPid) && rawTrajPid)
@@ -3646,7 +3827,8 @@ function createSessionCatalogStore() {
       Array.from(store.projectNames.entries()).sort((a, b) => a[0].localeCompare(b[0])),
       store.subagentIds.size,
       Array.from(store.subagentStates.entries()).sort((a, b) => a[0].localeCompare(b[0])),
-      persistedAll.map((c) => [c.id, c.title, c.projectId, c.archived, c.pinned, c.updatedAt, c.status, c.lastViewedAt])
+      Array.from(store.sideQuestionsByParent.entries()).sort((a, b) => a[0].localeCompare(b[0])),
+      persistedAll.map((c) => [c.id, c.title, c.projectId, c.archived, c.pinned, c.updatedAt, c.status, c.lastViewedAt, Boolean(c.manualUnread)])
     ]);
     if (persistSig !== store.lastSig) {
       const writeRes = persistCatalogStore(store, nowMs, persistedAll);
@@ -3741,11 +3923,11 @@ function createSessionCatalogStore() {
       : '';
     let storeArchivedCount = 0;
     for (const c of store.map.values()) {
-      if (c && c.archived && !store.subagentIds.has(c.id)) storeArchivedCount += 1;
+      if (c && c.archived && !store.subagentIds.has(c.id) && !store.sideQuestionIds.has(c.id)) storeArchivedCount += 1;
     }
     let trajArchivedCount = 0;
     for (const [cid, t] of Object.entries(summaries)) {
-      if (!t || typeof t !== 'object' || seenSubIds.has(cid) || store.subagentIds.has(cid)) continue;
+      if (!t || typeof t !== 'object' || seenSubIds.has(cid) || store.subagentIds.has(cid) || store.sideQuestionIds.has(cid) || isSideQuestionTrajectory(t) || isInternalHiddenTrajectory(t)) continue;
       if (t?.annotations?.archived === true) trajArchivedCount += 1;
     }
     const archivedCount = Math.max(storeArchivedCount, trajArchivedCount);
@@ -3758,6 +3940,10 @@ function createSessionCatalogStore() {
       ? activeStoreItem.title
       : (snap.title || '');
     const { currentProjectPath: _dropPrevProjPath, isolatedWorkspaceUris: _dropIsoWs, ...snapBase } = snap;
+
+    const sideQuestions = (activeSessionId && !snap.isNewConversation)
+      ? (store.sideQuestionsByParent.get(activeSessionId) || []).map((sq) => ({ ...sq }))
+      : [];
 
     return {
       ...snapBase,
@@ -3777,6 +3963,7 @@ function createSessionCatalogStore() {
       isArchived,
       projects,
       conversations: outputConvs,
+      sideQuestions,
       _activeTrajSig
     };
   }
@@ -3815,9 +4002,12 @@ function createSessionCatalogStore() {
     const store = getStickyStoreForDir(options.dataDir || options.stateDir);
     const item = store.map.get(sid);
     if (!item) return false;
-    const nextViewMs = Math.max(Number(item.lastViewedAt) || 0, Number(item.updatedAt) || 0, Number(viewedAtMs) || Date.now());
-    if (nextViewMs <= (Number(item.lastViewedAt) || 0)) return false;
+    const prevViewMs = Number(item.lastViewedAt) || 0;
+    const nextViewMs = Math.max(prevViewMs, Number(item.updatedAt) || 0, Number(viewedAtMs) || Date.now());
+    const hadManualUnread = Boolean(item.manualUnread);
+    if (!hadManualUnread && nextViewMs <= prevViewMs) return false;
     item.lastViewedAt = nextViewMs;
+    item.manualUnread = false;
     store.map.set(sid, item);
     store.lastSig = '';
     if (options.deferPersist === true) {
@@ -3827,6 +4017,141 @@ function createSessionCatalogStore() {
       persistCatalogStore(store, Date.now());
     } catch {}
     return true;
+  }
+
+  function setConversationUnread(conversationId, unreadBool, options = {}) {
+    const cid = String(conversationId || '').trim();
+    if (!cid || cid === '__new__' || cid === 'new' || cid === 'follow-desktop') {
+      return { ok: false, status: 400, error: '缺少有效对话 ID' };
+    }
+    if (typeof unreadBool !== 'boolean') {
+      return { ok: false, status: 400, error: 'unread 参数必须为布尔值' };
+    }
+    const store = getStickyStoreForDir(options.dataDir || options.stateDir || getStateDir());
+    const item = store.map.get(cid);
+    if (!item) {
+      return { ok: false, notFound: true, status: 404, error: '找不到目标对话' };
+    }
+    if (item.archived) {
+      return { ok: false, status: 400, error: '已归档对话不支持标记未读' };
+    }
+    const nowMs = Date.now();
+    if (unreadBool) {
+      item.manualUnread = true;
+    } else {
+      item.manualUnread = false;
+      item.lastViewedAt = Math.max(Number(item.lastViewedAt) || 0, Number(item.updatedAt) || 0, nowMs);
+    }
+    store.map.set(cid, item);
+    store.lastSig = '';
+    const activeSessionId = String(options.activeSessionId ?? store.lastActiveSessionId ?? '').trim();
+    const { items, catalogRevision } = buildActiveCatalogItems(store, activeSessionId, null);
+    store.catalogRevision = catalogRevision;
+    persistCatalogStore(store, nowMs);
+
+    const updatedItem = items.find((x) => x.id === cid);
+    let unreadCount = 0;
+    let completedUnreadCount = 0;
+    let projectUnreadCount = 0;
+    for (const x of items) {
+      if (x.unread) {
+        unreadCount += 1;
+        if (x.projectId === item.projectId) projectUnreadCount += 1;
+      }
+      if (x.status === 'idle' && x.completedUnread) completedUnreadCount += 1;
+    }
+    return {
+      ok: true,
+      conversationId: cid,
+      projectId: item.projectId || 'ungrouped',
+      unread: Boolean(updatedItem?.unread),
+      completedUnread: Boolean(updatedItem?.completedUnread),
+      manualUnread: Boolean(item.manualUnread),
+      unreadCount,
+      completedUnreadCount,
+      projectUnreadCount,
+      catalogRevision,
+      items
+    };
+  }
+
+  function isSideQuestionId(cid, options = {}) {
+    const id = String(cid || '').trim();
+    if (!id) return false;
+    const store = getStickyStoreForDir(options.dataDir || options.stateDir || getStateDir());
+    return Boolean(store.sideQuestionIds?.has(id));
+  }
+
+  function getSideQuestionsForParent(parentId, options = {}) {
+    const pid = String(parentId || '').trim();
+    if (!pid) return [];
+    const store = getStickyStoreForDir(options.dataDir || options.stateDir || getStateDir());
+    return (store.sideQuestionsByParent?.get(pid) || []).map((x) => ({ ...x }));
+  }
+
+  function upsertSideQuestion(parentId, entry, options = {}) {
+    const pid = String(parentId || '').trim();
+    const sid = String(entry?.id || '').trim();
+    if (!pid || !sid) return [];
+    const store = getStickyStoreForDir(options.dataDir || options.stateDir || getStateDir());
+    store.sideQuestionIds.add(sid);
+    store.sideQuestionParents.set(sid, pid);
+    store.map.delete(sid);
+    const list = (store.sideQuestionsByParent.get(pid) || []).filter((x) => x && x.id !== sid);
+    const nowMs = Date.now();
+    const record = {
+      id: sid,
+      parentId: pid,
+      title: String(entry.title || '').trim().slice(0, 100),
+      status: String(entry.status || 'running'),
+      statusLabel: statusToLabel(entry.status || 'running'),
+      updatedAt: Number(entry.updatedAt) || nowMs,
+      createdAt: Number(entry.createdAt) || nowMs,
+      stepCount: Number(entry.stepCount) || 0
+    };
+    list.push(record);
+    store.sideQuestionsByParent.set(pid, list);
+    store.lastSig = '';
+    const { catalogRevision } = buildActiveCatalogItems(store, store.lastActiveSessionId || '', null);
+    store.catalogRevision = catalogRevision;
+    persistCatalogStore(store, nowMs);
+    return list.map((x) => ({ ...x }));
+  }
+
+  function removeSideQuestion(sideQuestionId, options = {}) {
+    const sid = String(sideQuestionId || '').trim();
+    if (!sid) return { ok: false, parentId: '' };
+    const store = getStickyStoreForDir(options.dataDir || options.stateDir || getStateDir());
+    const pid = String(options.parentId || store.sideQuestionParents.get(sid) || '').trim();
+    let changed = false;
+    if (pid && store.sideQuestionsByParent.has(pid)) {
+      const prev = store.sideQuestionsByParent.get(pid) || [];
+      const next = prev.filter((x) => x && x.id !== sid);
+      if (next.length !== prev.length) {
+        if (next.length) store.sideQuestionsByParent.set(pid, next);
+        else store.sideQuestionsByParent.delete(pid);
+        changed = true;
+      }
+    } else {
+      for (const [k, arr] of store.sideQuestionsByParent.entries()) {
+        const next = (arr || []).filter((x) => x && x.id !== sid);
+        if (next.length !== (arr || []).length) {
+          if (next.length) store.sideQuestionsByParent.set(k, next);
+          else store.sideQuestionsByParent.delete(k);
+          changed = true;
+        }
+      }
+    }
+    if (store.sideQuestionIds.has(sid)) {
+      store.sideQuestionIds.add(sid);
+    }
+    if (changed) {
+      store.lastSig = '';
+      const { catalogRevision } = buildActiveCatalogItems(store, store.lastActiveSessionId || '', null);
+      store.catalogRevision = catalogRevision;
+      persistCatalogStore(store, Date.now());
+    }
+    return { ok: true, parentId: pid, removed: changed };
   }
 
   function getCachedTrajectorySig(sessionId) {
@@ -4200,6 +4525,7 @@ function createSessionCatalogStore() {
     const cid = String(conversationId || '').trim();
     if (!cid) return { ok: false, updated: false };
     const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
+    if (store.sideQuestionIds?.has(cid)) return { ok: false, updated: false };
     trajCache.at = 0;
     trajCache.data = null;
     const prev = store.map.get(cid);
@@ -4257,6 +4583,7 @@ function createSessionCatalogStore() {
     const cid = String(conversationId || '').trim();
     if (!cid) return { ok: false, removed: false };
     const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
+    if (store.sideQuestionIds?.has(cid)) return { ok: false, updated: false };
     trajCache.at = 0;
     trajCache.data = null;
     invalidateWaitingProbe(cid);
@@ -4285,6 +4612,8 @@ function createSessionCatalogStore() {
     return {
       items: Array.from(store.map.values()).map((c) => ({ ...c })),
       subagentIds: new Set(store.subagentIds),
+      sideQuestionIds: new Set(store.sideQuestionIds || []),
+      sideQuestionParents: new Map(store.sideQuestionParents || []),
       projectNames: new Map(store.projectNames)
     };
   }
@@ -4295,6 +4624,11 @@ function createSessionCatalogStore() {
     invalidateProjectsCache,
     invalidateWaitingProbe,
     markViewed,
+    setConversationUnread,
+    isSideQuestionId,
+    getSideQuestionsForParent,
+    upsertSideQuestion,
+    removeSideQuestion,
     getCachedTrajectorySig,
     getCachedTrajectoryMeta,
     getProjectOrder,
@@ -5779,13 +6113,13 @@ async function listArchivedRemoteConversations(options = {}) {
     const meta = conv.metadata && typeof conv.metadata === 'object' ? conv.metadata : {};
     const parentId = String(meta.parentConversationId || '').trim();
     const rootId = String(meta.rootConversationId || '').trim();
-    if (parentId || (rootId && rootId !== cid) || storeSnap.subagentIds.has(cid)) continue;
+    const traj = trajSummaries ? trajSummaries[cid] : null;
+    if (parentId || (rootId && rootId !== cid) || storeSnap.subagentIds.has(cid) || storeSnap.sideQuestionIds?.has(cid) || isSideQuestionTrajectory(traj) || isInternalHiddenTrajectory(traj)) continue;
     const isArch = conv.annotations?.archived === true;
     if (!isArch) {
       explicitNonArchived.add(cid);
       continue;
     }
-    const traj = trajSummaries ? trajSummaries[cid] : null;
     const storeItem = storeItemById.get(cid);
     const rawPid = String(meta.projectId || traj?.trajectoryMetadata?.projectId || '').trim();
     const cleanMetaPid = (!isSyntheticProjectId(rawPid) && rawPid) ? rawPid : '';
@@ -5828,7 +6162,7 @@ async function listArchivedRemoteConversations(options = {}) {
       if (!cid || !traj || typeof traj !== 'object') continue;
       if (explicitNonArchived.has(cid)) continue;
       const subCheck = inspectSubagentRecord(cid, traj, null, storeSnap.subagentIds, null);
-      if (subCheck.isSub) continue;
+      if (subCheck.isSub || storeSnap.sideQuestionIds?.has(cid) || isSideQuestionTrajectory(traj) || isInternalHiddenTrajectory(traj)) continue;
       if (traj?.annotations?.archived !== true) {
         explicitNonArchived.add(cid);
         continue;
@@ -5869,7 +6203,7 @@ async function listArchivedRemoteConversations(options = {}) {
 
   if (!listConvOk && !trajSummaries) {
     for (const it of (storeSnap.items || [])) {
-      if (!it || !it.id || !it.archived || storeSnap.subagentIds.has(it.id)) continue;
+      if (!it || !it.id || !it.archived || storeSnap.subagentIds.has(it.id) || storeSnap.sideQuestionIds?.has(it.id)) continue;
       if (explicitNonArchived.has(it.id)) continue;
       const pid = it.projectId || 'ungrouped';
       mergedById.set(it.id, {
@@ -5904,6 +6238,519 @@ async function listArchivedRemoteConversations(options = {}) {
     ...(nextCursor ? { nextCursor } : {}),
     ...(listWarning && (listPartial || listTruncated) ? { warning: listWarning } : {}),
     conversations: sliced
+  };
+}
+
+// ==================== BTW / Side Question 副问题模式 ====================
+
+function sliceSideQuestionOwnSteps(allSteps, sideQuestionId, baseOffset = 0) {
+  const list = Array.isArray(allSteps) ? allSteps : [];
+  const sqId = String(sideQuestionId || '').trim();
+  const base = Math.max(0, Number(baseOffset) || 0);
+  if (!sqId || !list.length) {
+    return { steps: [], startOffset: base, sliced: false };
+  }
+  let firstOwnIdx = -1;
+  for (let i = 0; i < list.length; i += 1) {
+    const srcCid = String(list[i]?.metadata?.sourceTrajectoryStepInfo?.cascadeId || '').trim();
+    if (srcCid === sqId) {
+      firstOwnIdx = i;
+      break;
+    }
+  }
+  if (firstOwnIdx < 0) {
+    return { steps: [], startOffset: base, sliced: false };
+  }
+  const ownSteps = [];
+  for (let i = firstOwnIdx; i < list.length; i += 1) {
+    const st = list[i];
+    if (!st || typeof st !== 'object') continue;
+    const srcCid = String(st?.metadata?.sourceTrajectoryStepInfo?.cascadeId || '').trim();
+    if (srcCid && srcCid !== sqId) continue;
+    ownSteps.push(st);
+  }
+  return { steps: ownSteps, startOffset: base + firstOwnIdx, sliced: true };
+}
+
+function deriveSideQuestionFallbackTitle(steps) {
+  const list = Array.isArray(steps) ? steps : [];
+  for (const st of list) {
+    if (!st || typeof st !== 'object') continue;
+    const ui = st.userInput;
+    if (!ui || typeof ui !== 'object') continue;
+    const raw = String(
+      ui.userResponse ||
+      ui.text ||
+      (Array.isArray(ui.items) ? ui.items.map((it) => String(it?.text || '')).join(' ') : '') ||
+      ''
+    ).replace(/[\r\n\0]+/g, ' ').trim();
+    if (raw) return raw.slice(0, 48);
+  }
+  return '副问题';
+}
+
+function resolveSideQuestionErrorStatus(outcome) {
+  const auth = resolveRpcAuthErrorStatus(outcome);
+  if (auth) return auth;
+  if (outcome?.kind === 'unavailable') return 503;
+  if (outcome?.kind === 'timeout') return 504;
+  return /not[_\s]?found|does\s+not\s+exist/i.test(String(outcome?.error || '')) ? 404 : 502;
+}
+
+async function listSideQuestionsForParent(parentId, options = {}) {
+  const pid = validateRemoteConversationId(parentId);
+  const catStore = options.catalogStore || defaultCatalogStore;
+  const catOpts = options.catalogOptions || options;
+  let items = typeof catStore?.getSideQuestionsForParent === 'function'
+    ? catStore.getSideQuestionsForParent(pid, catOpts)
+    : [];
+  const trajRes = await invokeConversationLsRpc('GetAllCascadeTrajectories', {}, options, 3000);
+  const sums = trajRes?.ok ? trajRes.result?.trajectorySummaries : null;
+  const parentTraj = (sums && typeof sums === 'object') ? sums[pid] : null;
+  if (sums && typeof sums === 'object') {
+    const annIds = Array.isArray(parentTraj?.annotations?.sideQuestionCascadeIds)
+      ? parentTraj.annotations.sideQuestionCascadeIds.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const annTitles = (parentTraj?.annotations?.sideQuestionTitles && typeof parentTraj.annotations.sideQuestionTitles === 'object')
+      ? parentTraj.annotations.sideQuestionTitles
+      : {};
+    const prevById = new Map(items.map((x) => [x.id, x]));
+    const liveIds = new Set(annIds);
+    for (const sqId of Object.keys(annTitles)) {
+      if (sqId) liveIds.add(sqId);
+    }
+    const nowMs = Date.now();
+    for (const prev of items) {
+      if (prev?.id && !liveIds.has(prev.id) && !sums[prev.id] && (nowMs - (Number(prev.createdAt || prev.updatedAt) || 0)) < 15000) {
+        liveIds.add(prev.id);
+      }
+    }
+    const merged = [];
+    for (const sqId of liveIds) {
+      const sum = sums[sqId];
+      if (sum?.annotations?.archived === true) continue;
+      const prev = prevById.get(sqId);
+      if (!sum && !prev) continue;
+      const st = sum
+        ? normalizeTrajectoryStatus(sum.status, sum.latestExecutorTerminationReason, { fallbackStatus: prev?.status })
+        : (prev?.status || 'idle');
+      merged.push({
+        id: sqId,
+        parentId: pid,
+        title: String(annTitles[sqId] || prev?.title || '').trim() || '副问题',
+        status: st,
+        statusLabel: statusToLabel(st),
+        updatedAt: Math.max(parseIsoTimestampMs(sum?.lastModifiedTime), Number(prev?.updatedAt) || 0),
+        stepCount: Math.max(0, Number(sum?.stepCount ?? prev?.stepCount ?? 0) || 0)
+      });
+    }
+    items = merged;
+  }
+  return {
+    ok: true,
+    parentId: pid,
+    sideQuestions: items.map((x) => ({ ...x, title: x.title || '副问题' }))
+  };
+}
+
+async function assertSideQuestionOwnership(sqId, rawExpectedParentId, options = {}) {
+  const expectedParentId = String(rawExpectedParentId || '').trim();
+  const catStore = options.catalogStore || defaultCatalogStore;
+  const catOpts = options.catalogOptions || options;
+  const catSnap = typeof catStore?.getCatalogSnapshotForDir === 'function'
+    ? catStore.getCatalogSnapshotForDir(catOpts)
+    : null;
+  const isKnownSq = Boolean(catSnap?.sideQuestionIds?.has(sqId));
+  const knownParent = String(catSnap?.sideQuestionParents?.get(sqId) || '').trim();
+  if (expectedParentId && knownParent && knownParent !== expectedParentId) {
+    throw Object.assign(new Error('副问题与指定父对话不匹配'), { status: 403 });
+  }
+  const trajRes = await invokeConversationLsRpc('GetAllCascadeTrajectories', {}, options, 2500);
+  const sums = trajRes?.ok && trajRes.result?.trajectorySummaries && typeof trajRes.result.trajectorySummaries === 'object'
+    ? trajRes.result.trajectorySummaries
+    : null;
+  if (!sums) {
+    throw Object.assign(new Error(trajRes?.error || '无法校验副问题归属，请稍后重试'), {
+      status: resolveSideQuestionErrorStatus(trajRes)
+    });
+  }
+  const sqSum = sums[sqId];
+  if (sqSum && !isSideQuestionTrajectory(sqSum, null)) {
+    throw Object.assign(new Error('目标对话不是副问题，禁止通过副问题接口操作主对话'), { status: 400 });
+  }
+  if (!sqSum && !isKnownSq) {
+    throw Object.assign(new Error('未找到目标副问题对话'), { status: 404 });
+  }
+  const doesParentOwnSq = (parentSum) => {
+    if (!parentSum || isInternalHiddenTrajectory(parentSum)) return false;
+    const annIds = Array.isArray(parentSum.annotations?.sideQuestionCascadeIds) ? parentSum.annotations.sideQuestionCascadeIds : [];
+    const annTitles = parentSum.annotations?.sideQuestionTitles || {};
+    return annIds.includes(sqId) || Object.prototype.hasOwnProperty.call(annTitles, sqId);
+  };
+  if (expectedParentId) {
+    const parentSum = sums[expectedParentId];
+    if (!parentSum || isInternalHiddenTrajectory(parentSum)) {
+      throw Object.assign(new Error('未找到指定的父对话'), { status: 404 });
+    }
+    if (!doesParentOwnSq(parentSum)) {
+      throw Object.assign(new Error('副问题与指定父对话不匹配'), { status: 403 });
+    }
+    return expectedParentId;
+  }
+  for (const [cid, sum] of Object.entries(sums)) {
+    if (cid !== sqId && doesParentOwnSq(sum)) {
+      return cid;
+    }
+  }
+  if (knownParent) {
+    const knownSum = sums[knownParent];
+    if (!knownSum || isInternalHiddenTrajectory(knownSum)) {
+      throw Object.assign(new Error('未找到指定的父对话'), { status: 404 });
+    }
+    throw Object.assign(new Error('副问题与父对话归属关联已失效'), { status: 403 });
+  }
+  if (!sqSum) {
+    throw Object.assign(new Error('未找到目标副问题对话'), { status: 404 });
+  }
+  throw Object.assign(new Error('未找到有效的副问题归属父对话'), { status: 403 });
+}
+
+async function fetchSideQuestionDetail(sideQuestionId, options = {}) {
+  const sqId = validateRemoteConversationId(sideQuestionId);
+  const verifiedParentId = await assertSideQuestionOwnership(sqId, options.parentId, options);
+  const outcome = await invokeConversationLsRpc(
+    'GetCascadeTrajectory',
+    { cascadeId: sqId, trajectoryVerbosity: 3 },
+    options,
+    4500
+  );
+  if (!outcome.ok) {
+    throw Object.assign(new Error(outcome.error || '读取副问题对话失败'), { status: resolveSideQuestionErrorStatus(outcome) });
+  }
+  const traj = outcome.result?.trajectory;
+  if (!traj || typeof traj !== 'object') {
+    throw Object.assign(new Error('未找到该副问题对话'), { status: 404 });
+  }
+  const firstSteps = Array.isArray(traj.steps) ? traj.steps : [];
+  const totalSteps = Math.max(firstSteps.length, Number(outcome.result?.numTotalSteps || traj.numTotalSteps || 0));
+  let slicedRes;
+  if (totalSteps <= firstSteps.length) {
+    slicedRes = sliceSideQuestionOwnSteps(firstSteps, sqId, 0);
+  } else {
+    const chunkSize = 120;
+    const chunks = [];
+    let cursorEnd = totalSteps;
+    let windowStart = totalSteps;
+    for (let page = 0; page < 10 && cursorEnd > 0; page += 1) {
+      const stepOffset = Math.max(0, cursorEnd - chunkSize);
+      const stepRes = await invokeConversationLsRpc(
+        'GetCascadeTrajectorySteps',
+        { cascadeId: sqId, stepOffset, trajectoryVerbosity: 3 },
+        options,
+        3500
+      );
+      if (!stepRes.ok) break;
+      const chunk = Array.isArray(stepRes.result?.steps) ? stepRes.result.steps : [];
+      if (!chunk.length) break;
+      chunks.unshift(chunk);
+      windowStart = stepOffset;
+      cursorEnd = stepOffset;
+      const firstSrc = String(chunk[0]?.metadata?.sourceTrajectoryStepInfo?.cascadeId || '').trim();
+      if (firstSrc && firstSrc !== sqId) break;
+    }
+    const combined = [].concat(...chunks);
+    slicedRes = combined.length
+      ? sliceSideQuestionOwnSteps(combined, sqId, windowStart)
+      : sliceSideQuestionOwnSteps(firstSteps, sqId, 0);
+  }
+
+  const rawMsgs = extractMessagesFromTrajectorySteps(slicedRes.steps);
+  const messages = ensureMessagesHtmlRendered(rawMsgs, rawMsgs);
+  const trajId = String(traj.trajectoryId || outcome.result?.trajectoryId || '').trim();
+  const trajInteractions = extractInteractionsFromTrajectorySteps(slicedRes.steps, {
+    cascadeId: sqId,
+    trajectoryId: trajId,
+    stepOffset: slicedRes.startOffset
+  });
+  const catStore = options.catalogStore || defaultCatalogStore;
+  const catOpts = options.catalogOptions || options;
+  const catSnap = typeof catStore?.getCatalogSnapshotForDir === 'function'
+    ? catStore.getCatalogSnapshotForDir(catOpts)
+    : null;
+  const parentId = String(options.parentId || verifiedParentId || catSnap?.sideQuestionParents?.get(sqId) || '').trim();
+  const catEntry = (parentId && typeof catStore?.getSideQuestionsForParent === 'function')
+    ? catStore.getSideQuestionsForParent(parentId, catOpts).find((x) => x.id === sqId)
+    : null;
+  const hasRunningOwnStep = slicedRes.steps.some((st) => /RUNNING|PENDING|GENERATING/i.test(String(st?.status || '')));
+  const status = normalizeTrajectoryStatus(traj.status, traj.latestExecutorTerminationReason, {
+    stepWaiting: trajInteractions.hasWaitingStep,
+    fallbackStatus: (catEntry?.status && catEntry.status !== 'unknown') ? catEntry.status : (hasRunningOwnStep ? 'running' : 'idle')
+  });
+  const busy = Boolean(status === 'running' && !trajInteractions.hasWaitingStep);
+  const title = String(options.knownTitle || catEntry?.title || deriveSideQuestionFallbackTitle(slicedRes.steps)).trim();
+
+  return {
+    ok: true,
+    id: sqId,
+    parentId,
+    title,
+    status,
+    statusLabel: statusToLabel(status) || (status === 'idle' ? '空闲' : ''),
+    busy,
+    messages,
+    pendingApprovals: trajInteractions.pendingApprovals,
+    pendingPrompts: trajInteractions.pendingPrompts,
+    stepCount: totalSteps,
+    updatedAt: Date.now()
+  };
+}
+
+const parentSideQuestionAnnotationLocks = new Map();
+
+async function withParentSideQuestionAnnotationLock(parentId, task) {
+  const key = String(parentId || '').trim();
+  if (!key) return task();
+  const prev = parentSideQuestionAnnotationLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => { release = resolve; });
+  const tail = prev.then(() => current);
+  parentSideQuestionAnnotationLocks.set(key, tail);
+  await prev;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (parentSideQuestionAnnotationLocks.get(key) === tail) {
+      parentSideQuestionAnnotationLocks.delete(key);
+    }
+  }
+}
+
+async function updateParentSideQuestionAnnotations(parentId, sideQuestionId, mode, title, options = {}) {
+  return withParentSideQuestionAnnotationLock(parentId, async () => {
+    const trajRes = await invokeConversationLsRpc('GetAllCascadeTrajectories', {}, options, 2500);
+    const sums = trajRes?.ok && trajRes.result?.trajectorySummaries && typeof trajRes.result.trajectorySummaries === 'object'
+      ? trajRes.result.trajectorySummaries
+      : null;
+    if (!sums) {
+      return { ok: false, res: trajRes, error: trajRes?.error || '读取父会话注释失败' };
+    }
+    const parentTraj = sums[parentId];
+    if (!parentTraj || isInternalHiddenTrajectory(parentTraj)) {
+      const notFoundRes = { ok: false, status: 404, error: '未找到指定的父对话' };
+      return { ok: false, res: notFoundRes, error: notFoundRes.error };
+    }
+    const prevIds = Array.isArray(parentTraj.annotations?.sideQuestionCascadeIds)
+      ? parentTraj.annotations.sideQuestionCascadeIds.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const prevTitles = (parentTraj.annotations?.sideQuestionTitles && typeof parentTraj.annotations.sideQuestionTitles === 'object')
+      ? { ...parentTraj.annotations.sideQuestionTitles }
+      : {};
+
+    let nextIds = prevIds.slice();
+    const nextTitles = { ...prevTitles };
+    if (mode === 'add') {
+      if (!nextIds.includes(sideQuestionId)) nextIds.push(sideQuestionId);
+      if (title) nextTitles[sideQuestionId] = title;
+    } else if (mode === 'remove') {
+      nextIds = nextIds.filter((id) => id !== sideQuestionId);
+      delete nextTitles[sideQuestionId];
+    }
+
+    const annotations = { sideQuestionCascadeIds: nextIds, sideQuestionTitles: nextTitles };
+    let res = await invokeConversationLsRpc(
+      'UpdateConversationAnnotations',
+      { cascadeId: parentId, annotations, mergeAnnotations: true },
+      options,
+      3500
+    );
+    if (!res.ok && isRpcMethodFallbackableError(res)) {
+      res = await invokeConversationLsRpc(
+        'product.v1.ConversationService/UpdateConversation',
+        { conversationId: parentId, annotations },
+        options,
+        3500
+      );
+    }
+    return { ok: Boolean(res.ok), nextIds, nextTitles, res, error: res.ok ? '' : (res.error || '更新父会话副问题注释失败') };
+  });
+}
+
+async function createSideQuestion(payload = {}, options = {}) {
+  const parentId = validateRemoteConversationId(payload?.parentId || payload?.parentConversationId);
+  if (parentId === '__new__' || parentId === 'new') {
+    throw Object.assign(new Error('请先创建并进入具体对话后再发起副问题'), { status: 400 });
+  }
+  const text = String(payload?.text || payload?.question || '').trim();
+  if (!text) {
+    throw Object.assign(new Error('请输入副问题内容'), { status: 400 });
+  }
+  if (text.length > 20000) {
+    throw Object.assign(new Error('副问题内容过长（最多 20000 字符）'), { status: 400 });
+  }
+  const sideQuestionId = String(typeof options.generateId === 'function' ? options.generateId() : crypto.randomUUID()).trim();
+  const title = String(payload?.title || text).replace(/[\r\n\0]+/g, ' ').trim().slice(0, 48) || '副问题';
+
+  const startOutcome = await invokeConversationLsRpc(
+    'StartCascade',
+    {
+      cascadeId: sideQuestionId,
+      trajectoryType: 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION',
+      source: 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+      baseTrajectoryIdentifier: { cascadeId: parentId }
+    },
+    options,
+    5000
+  );
+  if (!startOutcome.ok) {
+    throw Object.assign(new Error(startOutcome.error || '创建副问题会话失败，请重试'), { status: resolveSideQuestionErrorStatus(startOutcome) });
+  }
+
+  const annResult = await updateParentSideQuestionAnnotations(parentId, sideQuestionId, 'add', title, options);
+  if (!annResult.ok) {
+    const delRes = await invokeConversationLsRpc('DeleteCascadeTrajectory', { cascadeId: sideQuestionId }, options, 3500)
+      .catch((err) => ({ ok: false, error: err?.message }));
+    const msg = (annResult.error || '写入父会话副问题注释失败，请重试') + (delRes?.ok ? '' : '（且清理临时副问题轨迹失败）');
+    throw Object.assign(new Error(msg), {
+      status: Number(annResult.res?.status) || resolveSideQuestionErrorStatus(annResult.res),
+      annotationWriteFailed: true,
+      rollbackDeleteFailed: !delRes?.ok
+    });
+  }
+
+  const cascadeConfig = options.cascadeConfig || options.historyManager?.getCachedUserConfig?.(parentId) || null;
+  const sendOutcome = await invokeConversationLsRpc(
+    'SendUserCascadeMessage',
+    {
+      cascadeId: sideQuestionId,
+      items: [{ text }],
+      ...(cascadeConfig ? { cascadeConfig } : {})
+    },
+    options,
+    5000
+  );
+  if (!sendOutcome.ok) {
+    const rbAnn = await updateParentSideQuestionAnnotations(parentId, sideQuestionId, 'remove', '', options)
+      .catch((err) => ({ ok: false, error: err?.message }));
+    const rbDel = await invokeConversationLsRpc('DeleteCascadeTrajectory', { cascadeId: sideQuestionId }, options, 3500)
+      .catch((err) => ({ ok: false, error: err?.message }));
+    const suffix = (!rbAnn?.ok ? '（父会话注释回滚失败）' : '') + (!rbDel?.ok ? '（清理临时副问题轨迹失败）' : '');
+    throw Object.assign(new Error((sendOutcome.error || '发送副问题消息失败，请重试') + suffix), {
+      status: resolveSideQuestionErrorStatus(sendOutcome),
+      rollbackAnnotationFailed: !rbAnn?.ok,
+      rollbackDeleteFailed: !rbDel?.ok
+    });
+  }
+
+  const catStore = options.catalogStore || defaultCatalogStore;
+  catStore.upsertSideQuestion?.(parentId, {
+    id: sideQuestionId,
+    title,
+    status: 'running',
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  }, options.catalogOptions || options);
+
+  return {
+    ok: true,
+    id: sideQuestionId,
+    parentId,
+    title,
+    status: 'running',
+    statusLabel: statusToLabel('running')
+  };
+}
+
+async function sendSideQuestionMessage(sideQuestionId, payload = {}, options = {}) {
+  const sqId = validateRemoteConversationId(sideQuestionId);
+  const text = String(payload?.text || '').trim();
+  if (!text) {
+    throw Object.assign(new Error('请输入副问题消息内容'), { status: 400 });
+  }
+  if (text.length > 20000) {
+    throw Object.assign(new Error('副问题消息过长（最多 20000 字符）'), { status: 400 });
+  }
+  const catStore = options.catalogStore || defaultCatalogStore;
+  const catOpts = options.catalogOptions || options;
+  const parentId = await assertSideQuestionOwnership(sqId, payload?.parentId, options);
+  const cascadeConfig = options.cascadeConfig || (parentId ? options.historyManager?.getCachedUserConfig?.(parentId) : null) || null;
+  const outcome = await invokeConversationLsRpc(
+    'SendUserCascadeMessage',
+    {
+      cascadeId: sqId,
+      items: [{ text }],
+      ...(cascadeConfig ? { cascadeConfig } : {})
+    },
+    options,
+    5000
+  );
+  if (!outcome.ok) {
+    throw Object.assign(new Error(outcome.error || '发送副问题消息失败，请重试'), { status: resolveSideQuestionErrorStatus(outcome) });
+  }
+  if (parentId) {
+    const prevEntry = catStore.getSideQuestionsForParent?.(parentId, catOpts)?.find((x) => x.id === sqId);
+    catStore.upsertSideQuestion?.(parentId, {
+      id: sqId,
+      title: prevEntry?.title || text.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 48),
+      status: 'running',
+      updatedAt: Date.now()
+    }, catOpts);
+  }
+  return {
+    ok: true,
+    id: sqId,
+    parentId,
+    status: 'running',
+    statusLabel: statusToLabel('running')
+  };
+}
+
+async function stopSideQuestion(sideQuestionId, options = {}) {
+  const sqId = validateRemoteConversationId(sideQuestionId);
+  await assertSideQuestionOwnership(sqId, options.parentId, options);
+  const outcome = await invokeConversationLsRpc('CancelCascadeInvocation', { cascadeId: sqId }, options, 4000);
+  if (!outcome.ok) {
+    throw Object.assign(new Error(outcome.error || '停止副问题生成失败'), { status: resolveSideQuestionErrorStatus(outcome) });
+  }
+  return { ok: true, id: sqId, stopped: true };
+}
+
+async function deleteSideQuestion(sideQuestionId, payload = {}, options = {}) {
+  const sqId = validateRemoteConversationId(sideQuestionId);
+  if (payload?.confirm !== true) {
+    throw Object.assign(new Error('删除副问题必须经过确认（confirm: true）'), { status: 400 });
+  }
+  const verifiedParentId = await assertSideQuestionOwnership(sqId, payload?.parentId, options);
+  const delOutcome = await invokeConversationLsRpc('DeleteCascadeTrajectory', { cascadeId: sqId }, options, 5000);
+  if (!delOutcome.ok) {
+    throw Object.assign(new Error(delOutcome.error || '删除副问题失败，请重试'), { status: resolveSideQuestionErrorStatus(delOutcome) });
+  }
+  const catStore = options.catalogStore || defaultCatalogStore;
+  const catOpts = options.catalogOptions || options;
+  const rmRes = catStore.removeSideQuestion?.(sqId, { ...catOpts, parentId: verifiedParentId || payload?.parentId }) || { parentId: '' };
+  const parentId = String(verifiedParentId || payload?.parentId || rmRes.parentId || '').trim();
+  if (parentId) {
+    const annClean = await updateParentSideQuestionAnnotations(parentId, sqId, 'remove', '', options)
+      .catch((err) => ({ ok: false, error: err?.message }));
+    if (!annClean?.ok) {
+      const msg = annClean?.error
+        ? ('副问题轨迹已删除，但清理父会话注释失败：' + annClean.error)
+        : '副问题轨迹已删除，但清理父会话注释失败，请刷新重试';
+      throw Object.assign(new Error(msg), {
+        status: 502,
+        partialSuccess: true,
+        deleted: true,
+        annotationCleanupFailed: true,
+        id: sqId,
+        parentId
+      });
+    }
+  }
+  return {
+    ok: true,
+    id: sqId,
+    parentId,
+    deleted: true
   };
 }
 
@@ -11917,6 +12764,7 @@ function buildMobileAppHtml() {
     .proj-stat-dot{width:6px;height:6px;border-radius:99px;flex-shrink:0}
     .proj-stat-dot.running{background:var(--green);animation:pulse 1.1s infinite ease-in-out}
     .proj-stat-dot.waiting{background:var(--amber);animation:pulse 1s infinite ease-in-out}
+    .proj-stat-dot.unread{background:var(--accent)}
     .proj-count{
       margin-left:auto;padding:1px 7px;border-radius:999px;background:var(--proj-count-bg);
       font-size:11px;color:var(--fg-sub);font-weight:600;font-variant-numeric:tabular-nums;flex-shrink:0;
@@ -11929,6 +12777,17 @@ function buildMobileAppHtml() {
     .proj-edit-btn{width:26px;height:26px;color:var(--muted)}
     .conv-list.is-proj-sorting .proj-edit-btn,.conv-list.is-proj-sorting .proj-new-btn{display:none}
     .proj-edit-btn:active,.proj-new-btn:active{background:var(--accent-bg);border-color:var(--accent-border);color:var(--fg-strong)}
+    .proj-empty-sec{margin-top:10px;padding-top:8px;border-top:1px dashed var(--border-subtle);display:flex;flex-direction:column;gap:5px}
+    .proj-empty-sec:first-child{margin-top:0;padding-top:0;border-top:none}
+    .proj-empty-toggle{
+      appearance:none;width:100%;display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:9px;
+      border:1px solid var(--border-subtle);background:var(--surface-subtle);color:var(--muted);
+      font-size:12.5px;font-weight:600;cursor:pointer;text-align:left;
+      transition:background-color .14s ease,border-color .14s ease,color .14s ease;
+    }
+    .proj-empty-toggle:hover,.proj-empty-toggle[aria-expanded="true"]{background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+    .proj-empty-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .proj-empty-body{display:flex;flex-direction:column;gap:5px}
     .proj-summary-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
     .proj-add-folder-btn{
       appearance:none;min-height:28px;padding:3px 9px;border-radius:8px;
@@ -12258,7 +13117,7 @@ function buildMobileAppHtml() {
     .theme-seg-btn.active{background:var(--seg-active-bg);color:var(--fg-strong);box-shadow:var(--seg-active-shadow)}
     .toast{
       position:fixed;top:calc(env(safe-area-inset-top) + 56px);left:50%;transform:translateX(-50%);
-      z-index:80;background:var(--toast-bg);color:var(--toast-fg);padding:7px 14px;border-radius:999px;font-size:12.5px;
+      z-index:140;background:var(--toast-bg);color:var(--toast-fg);padding:7px 14px;border-radius:999px;font-size:12.5px;
       border:1px solid var(--border);box-shadow:0 8px 24px rgba(0,0,0,.3);pointer-events:none;max-width:min(90vw,460px);text-align:center;
     }
     .toast:not([hidden]){animation:ag-toast-in .18s var(--ease-out)}
@@ -12460,6 +13319,28 @@ function buildMobileAppHtml() {
       }
       .fv-resize-handle:hover,.fv-resize-handle.is-resizing{background:var(--accent)}
     }
+    .btw-top-count{padding:0 5px;border-radius:999px;background:var(--accent-bg);border:1px solid var(--accent-border);color:var(--accent-strong-fg);font-size:10.5px;line-height:1.4}
+    .btw-top-btn.is-running .btw-top-count{background:var(--accent);color:var(--send-ready-fg);border-color:transparent}
+    .btw-backdrop{position:fixed;top:0;left:0;right:0;height:var(--modal-h,100dvh);z-index:110;background:var(--backdrop-bg);display:flex;align-items:stretch;justify-content:flex-end;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+    .btw-backdrop[hidden]{display:none!important}
+    .btw-panel{position:relative;width:min(94vw,420px);max-width:100%;height:100%;max-height:100%;background:var(--card);border-left:1px solid var(--border-strong);padding-top:env(safe-area-inset-top,0px);padding-bottom:var(--safe-bottom);display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--sheet-shadow)}
+    .btw-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--border);flex-shrink:0}
+    .btw-tabs{display:flex;gap:6px;padding:7px 12px;border-bottom:1px solid var(--border);overflow-x:auto;scrollbar-width:none;flex-shrink:0}
+    .btw-tabs::-webkit-scrollbar{display:none}
+    .btw-tabs[hidden]{display:none!important}
+    .btw-tab{appearance:none;display:inline-flex;align-items:center;gap:5px;max-width:190px;padding:5px 9px;border-radius:999px;border:1px solid var(--border);background:var(--surface-subtle);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0}
+    .btw-tab-t{overflow:hidden;text-overflow:ellipsis}
+    .btw-tab.active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-strong-fg)}
+    .btw-tab-dot{width:6px;height:6px;border-radius:99px;background:var(--accent);flex-shrink:0}
+    .btw-meta-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border);background:var(--surface-subtle);flex-shrink:0}
+    .btw-meta-bar[hidden]{display:none!important}
+    .btw-meta-title{font-size:12px;font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+    .btw-meta-acts{display:flex;align-items:center;gap:5px;flex-shrink:0}
+    .btw-messages{flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+    .btw-composer{padding:8px 12px 10px;border-top:1px solid var(--border);background:var(--surface-subtle);display:flex;gap:8px;align-items:flex-end;flex-shrink:0}
+    .btw-input{flex:1;min-height:38px;max-height:110px;resize:none;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--fg);padding:8px 10px;font:inherit;font-size:13.5px;outline:none}
+    .btw-input:focus{border-color:var(--accent)}
+    @media (min-width:1180px){.btw-backdrop{position:relative;top:auto;left:auto;right:auto;bottom:auto;width:368px;min-width:300px;max-width:460px;height:100%;flex-shrink:0;z-index:12;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0}.btw-panel{width:100%;border-radius:0;border-left:1px solid var(--sidebar-border);background:var(--sidebar-bg);box-shadow:none;padding-top:0;padding-bottom:0}}
     .topbar-actions{display:flex;align-items:center;gap:5px;flex-shrink:0}
     .top-panel-btn{
       appearance:none;border:1px solid var(--border);background:var(--surface-subtle);color:var(--fg);
@@ -12579,6 +13460,11 @@ function buildMobileAppHtml() {
         </button>
         <button id="btn-files-panel" class="top-panel-btn" type="button" aria-label="项目文件与变更验收" title="项目文件与变更验收">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        </button>
+        <button id="btn-btw-panel" class="top-panel-btn btw-top-btn" type="button" aria-label="副问题 BTW" title="副问题 (BTW)" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>
+          <span id="btw-top-label">BTW</span>
+          <span id="btw-top-count" class="btw-top-count" hidden>0</span>
         </button>
         <button id="btn-usage-panel" class="top-panel-btn" type="button" aria-label="本机已记录用量面板" title="本机已记录用量面板">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
@@ -12793,6 +13679,35 @@ function buildMobileAppHtml() {
       </div>
       <div id="fv-preview-toolbar" class="fv-preview-toolbar" hidden></div>
       <div id="fv-body" class="fv-body"></div>
+    </aside>
+  </div>
+  <div id="btw-backdrop" class="btw-backdrop" hidden>
+    <aside id="btw-panel" class="btw-panel" role="complementary" aria-label="副问题 BTW 面板">
+      <div class="btw-head">
+        <div class="fv-head-left">
+          <span class="fv-title">副问题 · BTW</span>
+        </div>
+        <div class="btw-meta-acts">
+          <button id="btw-new-btn" class="fv-up-btn" type="button">＋ 新建</button>
+          <button id="btw-close-btn" class="fv-up-btn" type="button">✕ 关闭</button>
+        </div>
+      </div>
+      <div id="btw-tabs" class="btw-tabs" role="tablist" hidden></div>
+      <div id="btw-active-meta" class="btw-meta-bar" hidden>
+        <span id="btw-meta-title" class="btw-meta-title">副问题</span>
+        <div class="btw-meta-acts">
+          <span id="btw-meta-status" class="isolated-badge">空闲</span>
+          <button id="btw-refresh-btn" class="fv-up-btn" type="button" title="刷新副问题">↻</button>
+          <button id="btw-delete-btn" class="fv-up-btn" type="button" title="删除此副问题">🗑</button>
+        </div>
+      </div>
+      <div id="btw-messages" class="btw-messages"></div>
+      <div class="btw-composer">
+        <textarea id="btw-input" class="btw-input" rows="2" placeholder="向当前对话提一个副问题… (Cmd/Ctrl + Enter 发送)"></textarea>
+        <button id="btw-send-btn" class="send-circle" type="button" aria-label="发送副问题">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+        </button>
+      </div>
     </aside>
   </div>
 
@@ -14961,17 +15876,28 @@ function buildMobileAppHtml() {
     const EMPTY_CHANGES_ICON_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="currentColor" fill-opacity=".14"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/></svg>';
     const ERROR_ALERT_ICON_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="currentColor" fill-opacity=".14"/><line x1="12" y1="8" x2="12" y2="13"/><line x1="12" y1="16.5" x2="12.01" y2="16.5"/></svg>';
 
-    function humanizeRemoteError(rawMsg, fallbackMsg) {
+    function humanizeRemoteError(rawMsg, fallbackMsg, opts) {
       const msg = String(rawMsg || '').trim();
       const fb = String(fallbackMsg || '加载失败，请稍后重试');
+      const ctx = String(opts?.context || '').trim();
       if (!msg) return fb;
-      if (/channel_disabled|403|forbidden/i.test(msg)) return '当前连接通道未启用或无权访问该路径，请检查电脑端设置';
-      if (/404|ENOENT|no such file/i.test(msg)) return '找不到目标路径或文件，可能已被移动或删除';
-      if (/EACCES|permission/i.test(msg)) return '没有访问该路径的权限，请检查系统目录权限';
+      if (/channel_disabled|403|forbidden/i.test(msg)) return '当前连接通道未启用或无权访问，请检查电脑端设置';
+      if (ctx === 'file' || /ENOENT|no such file|文件路径|目标目录/i.test(msg)) {
+        if (/404|ENOENT|no such file/i.test(msg)) return '找不到目标路径或文件，可能已被移动或删除';
+      }
+      if (/[\u4e00-\u9fa5]/.test(msg) && ctx === 'conversation' && /404|not[_\\s]?found|does not exist/i.test(msg)) {
+        if (!/^HTTP\\s*404/i.test(msg) && !/not[_\\s]?found/i.test(msg)) return msg;
+        return '目标对话不存在或不支持该操作';
+      }
+      if (ctx === 'conversation' && /404|not[_\\s]?found|does not exist/i.test(msg)) {
+        return '目标对话不存在或不支持该操作';
+      }
+      if (/EACCES|permission/i.test(msg)) return '没有访问权限，请检查系统目录或服务权限';
       if (/aborted|AbortError|timeout|timed out/i.test(msg)) return '请求超时，可能是当前网络较慢或电脑端忙，请重试';
       if (/Failed to fetch|NetworkError|Load failed|fetch/i.test(msg)) return '无法连接电脑端，请检查网络或切换连接方式后重试';
       if (/^HTTP\\s*5\\d\\d/i.test(msg)) return '电脑端服务暂时异常，请稍后重试';
       if (/^HTTP\\s*\\d+/i.test(msg)) return fb + '，请检查连接后重试';
+      if (/404/.test(msg)) return fb;
       return msg;
     }
 
@@ -15938,8 +16864,15 @@ function buildMobileAppHtml() {
       return blocks.join('');
     }
 
+    const draftRevByConv = new Map();
+
+    function getDraftRevForConv(convId) {
+      return draftRevByConv.get(DRAFT_SESSION_PREFIX + (convId || '__desktop__')) || 0;
+    }
+
     function saveDraftForConv(convId, text) {
       const key = DRAFT_SESSION_PREFIX + (convId || '__desktop__');
+      draftRevByConv.set(key, (draftRevByConv.get(key) || 0) + 1);
       try {
         if (text) sessionStorage.setItem(key, text);
         else sessionStorage.removeItem(key);
@@ -16589,6 +17522,7 @@ function buildMobileAppHtml() {
       if ($('conv-archived-pill')) $('conv-archived-pill').hidden = !activeIsArchived;
       if ($('btn-restore-archived')) $('btn-restore-archived').hidden = !activeIsArchived;
       if (typeof syncArchiveBadgeUi === 'function') syncArchiveBadgeUi(snap);
+      if (typeof syncBtwStateFromSnapshot === 'function') syncBtwStateFromSnapshot(snap);
       syncTopbarProjectBadge(resolveConversationProjectName(snap));
       const fvCtxChanged = typeof ensureFvContextFresh === 'function' && ensureFvContextFresh();
       if (typeof maybeAutoDockWidePreviewSidebar === 'function' && maybeAutoDockWidePreviewSidebar()) {
@@ -17769,6 +18703,7 @@ function buildMobileAppHtml() {
         return {};
       }
     })();
+    let emptyProjectsExpanded = false;
     let recentDisplayLimit = 50;
     let nextGlobalOffset = 0;
     const projOffsetMap = new Map();
@@ -18270,6 +19205,8 @@ function buildMobileAppHtml() {
     const CONV_EDIT_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
     const CONV_ARCHIVE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
     const CONV_RESTORE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
+    const CONV_MARK_UNREAD_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="9"/></svg>';
+    const CONV_MARK_READ_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
     const CONV_TRASH_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
     const CONV_WARN_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
 
@@ -18514,24 +19451,32 @@ function buildMobileAppHtml() {
             actionAttr: 'data-empty-action="new-project"'
           });
         } else {
-          html = orderedProjects.map((p) => {
+          const isProjectGroupEmpty = (p) => {
+            if (!p || isNonProjectBucket(p.id)) return false;
+            const list = grouped.get(p.id) || [];
+            const projTotal = Math.max(list.length, Number(p.conversationCount) || 0);
+            return projTotal === 0 && list.length === 0;
+          };
+          const renderProjectGroupHtml = (p, renderOpts = {}) => {
             const list = grouped.get(p.id) || [];
             const projTotal = Math.max(list.length, Number(p.conversationCount) || 0);
             const isEmptyProj = projTotal === 0 && list.length === 0;
             const hasRunning = (p.runningCount > 0) || list.some((x) => x.status === 'running');
             const hasWaiting = (p.waitingCount > 0) || list.some((x) => x.status === 'waiting');
+            const hasUnread = (p.unreadCount > 0) || list.some((x) => x.unread);
             const collapsed = projSortMode ? true : (!isEmptyProj && Boolean(collapsedProjMap[p.id]));
             const isCurrentProj = Boolean(effProj.id && p.id === effProj.id);
             const isUngroupedProj = isNonProjectBucket(p.id);
+            const insideEmptySec = Boolean(renderOpts.insideEmptySec);
             const groupCls = 'proj-group' + (isCurrentProj ? ' is-current' : '') + (isUngroupedProj ? ' is-ungrouped' : '') + (isEmptyProj ? ' is-empty' : '');
             const groupAttrs = !isUngroupedProj
               ? (' data-proj-group-id="' + esc(p.id) + '" data-orderable-proj="1"')
               : (' data-proj-group-id="' + esc(p.id) + '"');
-            const headDragAttr = (!isUngroupedProj && allowDesktopHeadDrag && orderableTotal >= 2) ? ' draggable="true"' : '';
+            const headDragAttr = (!isUngroupedProj && !insideEmptySec && allowDesktopHeadDrag && orderableTotal >= 2) ? ' draggable="true"' : '';
             const statDot = hasWaiting
               ? '<span class="proj-stat-dot waiting" title="有待确认操作"></span>'
-              : (hasRunning ? '<span class="proj-stat-dot running" title="有运行中对话"></span>' : '');
-            const dragHandleHtml = (!isUngroupedProj && orderableTotal >= 2)
+              : (hasRunning ? '<span class="proj-stat-dot running" title="有运行中对话"></span>' : (hasUnread ? '<span class="proj-stat-dot unread" title="有未读对话"></span>' : ''));
+            const dragHandleHtml = (!isUngroupedProj && !insideEmptySec && orderableTotal >= 2)
               ? '<span class="proj-drag-handle" data-proj-drag-handle="' + esc(p.id) + '" title="拖拽调整项目顺序" aria-hidden="true">≡</span>'
               : '';
             const fixedTagHtml = (isUngroupedProj && projSortMode) ? '<span class="proj-fixed-tag">固定垫底</span>' : '';
@@ -18563,7 +19508,34 @@ function buildMobileAppHtml() {
               '</div>' +
               itemsHtml +
             '</div>';
-          }).join('');
+          };
+
+          if (projSortMode) {
+            html = orderedProjects.map((p) => renderProjectGroupHtml(p)).join('');
+          } else {
+            const activeProjects = [];
+            const emptyProjects = [];
+            orderedProjects.forEach((p) => {
+              if (isProjectGroupEmpty(p)) emptyProjects.push(p);
+              else activeProjects.push(p);
+            });
+            html = activeProjects.map((p) => renderProjectGroupHtml(p)).join('');
+            if (emptyProjects.length > 0) {
+              const emptyChev = emptyProjectsExpanded ? '▾' : '▸';
+              const emptyBodyHtml = emptyProjectsExpanded
+                ? ('<div class="proj-empty-body">' + emptyProjects.map((p) => renderProjectGroupHtml(p, { insideEmptySec: true })).join('') + '</div>')
+                : '';
+              html += '<div class="proj-empty-sec" data-empty-expanded="' + (emptyProjectsExpanded ? '1' : '0') + '">' +
+                '<button class="proj-empty-toggle" type="button" data-proj-empty-toggle="1" aria-expanded="' + (emptyProjectsExpanded ? 'true' : 'false') + '">' +
+                  '<span class="proj-chev">' + emptyChev + '</span>' +
+                  '<span class="proj-icon">' + FOLDER_ICON_SVG + '</span>' +
+                  '<span class="proj-empty-label">空项目</span>' +
+                  '<span class="proj-count">' + emptyProjects.length + '</span>' +
+                '</button>' +
+                emptyBodyHtml +
+              '</div>';
+            }
+          }
         }
       }
 
@@ -20760,6 +21732,8 @@ function buildMobileAppHtml() {
     function openFvWorkbenchContainer() {
       const bd = $('file-viewer-backdrop');
       if (!bd) return false;
+      const btwBd = $('btw-backdrop');
+      if (btwBd && !btwBd.hidden && typeof closeBtwPanel === 'function') closeBtwPanel();
       bd.hidden = false;
       fvState.openedExplicitly = true;
       if (isWideDesktopWorkbench()) {
@@ -21493,7 +22467,7 @@ function buildMobileAppHtml() {
         body.innerHTML = renderPanelStateHtml({
           isError: true,
           title: '无法读取文件内容',
-          desc: humanizeRemoteError(errMsg, '读取文件失败，请确认文件存在且处于允许访问的目录内'),
+          desc: humanizeRemoteError(errMsg, '读取文件失败，请确认文件存在且处于允许访问的目录内', { context: 'file' }),
           actionId: 'fv-file-retry',
           actionLabel: '重试读取'
         });
@@ -21682,7 +22656,7 @@ function buildMobileAppHtml() {
         body.innerHTML = buildWsBarHtml(wsPaths, matchedRoot, dirParam) + renderPanelStateHtml({
           isError: true,
           title: '读取项目文件失败',
-          desc: humanizeRemoteError(errMsg, '无法加载项目目录，请检查电脑端连接后重试'),
+          desc: humanizeRemoteError(errMsg, '无法加载项目目录，请检查电脑端连接后重试', { context: 'file' }),
           actionId: 'fv-tree-retry',
           actionLabel: '重试加载'
         });
@@ -22665,7 +23639,7 @@ function buildMobileAppHtml() {
       } catch (err) {
         if (myDirSeq !== projBrowserState.dirLoadSeq) return false;
         projBrowserState.loading = false;
-        const readableErr = humanizeRemoteError(err?.message, '读取电脑目录失败，请检查电脑端连接后重试');
+        const readableErr = humanizeRemoteError(err?.message, '读取电脑目录失败，请检查电脑端连接后重试', { context: 'file' });
         if (!opts?.silentError) {
           if (listEl && !projBrowserState.currentPath) {
             listEl.innerHTML = renderPanelStateHtml({
@@ -23032,6 +24006,8 @@ function buildMobileAppHtml() {
           projBrowserState.existingProject = { id: createdId, name: createdName };
           projBrowserState.navFailedError = reason;
           projBrowserState.justCreatedButNavFailed = !data.alreadyExists;
+          emptyProjectsExpanded = true;
+          if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
           const nameIn = $('proj-name-input');
           if (nameIn) nameIn.value = createdName;
           renderProjModalSummary();
@@ -23323,14 +24299,27 @@ function buildMobileAppHtml() {
       }
       return '<button class="conv-menu-item" data-conv-act="rename" data-cid="' + cidAttr + '" type="button">' + CONV_EDIT_SVG + '<span>重命名</span></button>' +
         '<button class="conv-menu-item" data-conv-act="toggle-pin" data-cid="' + cidAttr + '" type="button">' + CONV_PIN_OUTLINE_SVG + '<span>' + (c.pinned ? '取消置顶' : '置顶对话') + '</span></button>' +
+        '<button class="conv-menu-item" data-conv-act="toggle-unread" data-cid="' + cidAttr + '" type="button">' + (c.unread ? (CONV_MARK_READ_SVG + '<span>标为已读</span>') : (CONV_MARK_UNREAD_SVG + '<span>标记未读</span>')) + '</button>' +
         '<button class="conv-menu-item" data-conv-act="archive" data-cid="' + cidAttr + '" type="button">' + CONV_ARCHIVE_SVG + '<span>归档对话…</span></button>' +
         '<div class="conv-menu-divider"></div>' +
         '<button class="conv-menu-item danger-item" data-conv-act="delete" data-cid="' + cidAttr + '" type="button">' + CONV_TRASH_SVG + '<span>彻底删除…</span></button>';
     }
 
-    function closeConvDialog() {
+    let convDialogSeq = 0;
+
+    function openConvDialogBackdrop(kind) {
+      const bd = $('conv-dialog-backdrop');
+      if (!bd) return null;
+      const token = String(++convDialogSeq);
+      bd.dataset.kind = kind;
+      bd.dataset.dialogToken = token;
+      return { bd, token };
+    }
+
+    function closeConvDialog(expectedToken) {
       const bd = $('conv-dialog-backdrop');
       if (!bd) return;
+      if (expectedToken !== undefined && expectedToken !== null && bd.dataset.dialogToken !== String(expectedToken)) return;
       if (bd.contains(document.activeElement)) {
         try { document.activeElement.blur(); } catch {}
       }
@@ -23338,6 +24327,7 @@ function buildMobileAppHtml() {
       bd.innerHTML = '';
       bd.classList.remove('is-sheet-bottom');
       delete bd.dataset.kind;
+      delete bd.dataset.dialogToken;
     }
 
     function closeConvActionMenu() {
@@ -23368,9 +24358,9 @@ function buildMobileAppHtml() {
       if (!usePopover) {
         const pop = $('conv-popover');
         if (pop) { pop.hidden = true; pop.innerHTML = ''; }
-        const bd = $('conv-dialog-backdrop');
-        if (!bd) return;
-        bd.dataset.kind = 'sheet';
+        const opened = openConvDialogBackdrop('sheet');
+        if (!opened) return;
+        const bd = opened.bd;
         bd.classList.add('is-sheet-bottom');
         bd.innerHTML =
           '<div class="conv-action-sheet" role="dialog" aria-modal="true" aria-label="对话操作菜单">' +
@@ -23560,9 +24550,9 @@ function buildMobileAppHtml() {
     function openRenameConvDialog(conv) {
       if (!conv || !conv.id) return;
       closeConvActionMenu();
-      const bd = $('conv-dialog-backdrop');
-      if (!bd) return;
-      bd.dataset.kind = 'dialog';
+      const opened = openConvDialogBackdrop('dialog');
+      if (!opened) return;
+      const bd = opened.bd;
       bd.classList.remove('is-sheet-bottom');
       bd.innerHTML =
         '<div class="conv-dialog-card" role="dialog" aria-modal="true" aria-label="重命名对话">' +
@@ -23616,7 +24606,7 @@ function buildMobileAppHtml() {
           closeConvDialog();
           showToast('已重命名为「' + nextTitle + '」');
         } catch (err) {
-          showToast(humanizeRemoteError(err?.message, '重命名对话失败，请重试'));
+          showToast(humanizeRemoteError(err?.message, '重命名对话失败，请重试', { context: 'conversation' }));
           if (saveBtn) {
             saveBtn.textContent = '保存名称';
             syncValid();
@@ -23652,7 +24642,75 @@ function buildMobileAppHtml() {
       } catch (err) {
         applyLocalConvPatch(conv.id, { pinned: prevPinned });
         if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
-        showToast(humanizeRemoteError(err?.message, '更新置顶状态失败，请重试'));
+        showToast(humanizeRemoteError(err?.message, '更新置顶状态失败，请重试', { context: 'conversation' }));
+      } finally {
+        convMutationBusy = false;
+      }
+    }
+
+    async function toggleUnreadConversation(conv) {
+      if (!conv || !conv.id || conv.archived || convMutationBusy) return;
+      closeConvActionMenu();
+      const prevUnread = Boolean(conv.unread);
+      const prevCompletedUnread = Boolean(conv.completedUnread);
+      const prevManualUnread = Boolean(conv.manualUnread);
+      const nextUnread = !prevUnread;
+      const nextCompletedUnread = Boolean(nextUnread && (conv.status || 'idle') === 'idle');
+      const pid = conv.projectId || 'ungrouped';
+      const snapProjects = Array.isArray(latestSnap?.projects) ? latestSnap.projects : [];
+      const projObj = snapProjects.find((p) => p && p.id === pid);
+      const prevProjUnreadCount = projObj ? Number(projObj.unreadCount || 0) : 0;
+      const prevGlobalCompleted = latestSnap?.completedUnreadCount;
+      const deltaProj = (nextUnread ? 1 : 0) - (prevUnread ? 1 : 0);
+
+      convMutationBusy = true;
+      applyLocalConvPatch(conv.id, {
+        unread: nextUnread,
+        completedUnread: nextCompletedUnread,
+        manualUnread: nextUnread
+      });
+      if (projObj && deltaProj !== 0) {
+        projObj.unreadCount = Math.max(0, prevProjUnreadCount + deltaProj);
+      }
+      if (latestSnap) {
+        renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+      } else {
+        syncAppBadgeCount(nextCompletedUnread ? 1 : 0);
+      }
+      try {
+        const data = await postConversationApi('/api/conversations/' + encodeURIComponent(conv.id) + '/unread', {
+          unread: nextUnread
+        });
+        if (!data) return;
+        applyLocalConvPatch(conv.id, {
+          unread: Boolean(data.unread),
+          completedUnread: Boolean(data.completedUnread),
+          manualUnread: Boolean(data.manualUnread)
+        });
+        if (projObj && typeof data.projectUnreadCount === 'number') {
+          projObj.unreadCount = data.projectUnreadCount;
+        }
+        if (latestSnap && typeof data.completedUnreadCount === 'number') {
+          latestSnap.completedUnreadCount = data.completedUnreadCount;
+        }
+        if (latestSnap) {
+          renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+        }
+        showToast(data.unread ? '已标记为未读' : '已标为已读');
+      } catch (err) {
+        applyLocalConvPatch(conv.id, {
+          unread: prevUnread,
+          completedUnread: prevCompletedUnread,
+          manualUnread: prevManualUnread
+        });
+        if (projObj) projObj.unreadCount = prevProjUnreadCount;
+        if (latestSnap && prevGlobalCompleted !== undefined) {
+          latestSnap.completedUnreadCount = prevGlobalCompleted;
+        }
+        if (latestSnap) {
+          renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+        }
+        showToast(humanizeRemoteError(err?.message, '更新未读状态失败，请重试', { context: 'conversation' }));
       } finally {
         convMutationBusy = false;
       }
@@ -23661,9 +24719,9 @@ function buildMobileAppHtml() {
     function openArchiveConvConfirmDialog(conv) {
       if (!conv || !conv.id) return;
       closeConvActionMenu();
-      const bd = $('conv-dialog-backdrop');
-      if (!bd) return;
-      bd.dataset.kind = 'dialog';
+      const opened = openConvDialogBackdrop('dialog');
+      if (!opened) return;
+      const bd = opened.bd;
       bd.classList.remove('is-sheet-bottom');
       bd.innerHTML =
         '<div class="conv-dialog-card" role="dialog" aria-modal="true" aria-label="确认归档对话">' +
@@ -23707,7 +24765,7 @@ function buildMobileAppHtml() {
           syncArchiveBadgeUi(data.snapshot || latestSnap);
           showToast('已归档「' + (conv.title || '') + '」，可在归档箱恢复');
         } catch (err) {
-          showToast(humanizeRemoteError(err?.message, '归档对话失败，请重试'));
+          showToast(humanizeRemoteError(err?.message, '归档对话失败，请重试', { context: 'conversation' }));
           btn.disabled = false;
           btn.textContent = '确认归档';
         } finally {
@@ -23743,7 +24801,7 @@ function buildMobileAppHtml() {
         showToast('已恢复「' + (conv.title || '') + '」到 ' + (conv.projectName || '原项目'));
         return { ok: true, id: conv.id };
       } catch (err) {
-        const msg = humanizeRemoteError(err?.message, '恢复对话失败，请重试');
+        const msg = humanizeRemoteError(err?.message, '恢复对话失败，请重试', { context: 'conversation' });
         showToast(msg);
         return { ok: false, error: msg };
       } finally {
@@ -23775,9 +24833,9 @@ function buildMobileAppHtml() {
     function openDeleteConvConfirmDialog(conv) {
       if (!conv || !conv.id) return;
       closeConvActionMenu();
-      const bd = $('conv-dialog-backdrop');
-      if (!bd) return;
-      bd.dataset.kind = 'dialog';
+      const opened = openConvDialogBackdrop('dialog');
+      if (!opened) return;
+      const bd = opened.bd;
       bd.classList.remove('is-sheet-bottom');
       bd.innerHTML =
         '<div class="conv-dialog-card is-danger" role="dialog" aria-modal="true" aria-label="永久删除对话确认">' +
@@ -23811,7 +24869,7 @@ function buildMobileAppHtml() {
         try {
           await deleteConversationConfirmed(conv);
         } catch (err) {
-          showToast(humanizeRemoteError(err?.message, '永久删除对话失败，请重试'));
+          showToast(humanizeRemoteError(err?.message, '永久删除对话失败，请重试', { context: 'conversation' }));
           delBtn.disabled = false;
           delBtn.textContent = '永久删除';
         }
@@ -23827,6 +24885,7 @@ function buildMobileAppHtml() {
       }
       if (act === 'rename') openRenameConvDialog(conv);
       else if (act === 'toggle-pin') void togglePinConversation(conv);
+      else if (act === 'toggle-unread') void toggleUnreadConversation(conv);
       else if (act === 'archive') openArchiveConvConfirmDialog(conv);
       else if (act === 'unarchive') void unarchiveConversation(conv);
       else if (act === 'delete') openDeleteConvConfirmDialog(conv);
@@ -24164,6 +25223,14 @@ function buildMobileAppHtml() {
         return;
       }
 
+      const emptySecToggle = e.target?.closest?.('[data-proj-empty-toggle]');
+      if (emptySecToggle) {
+        e.stopPropagation();
+        emptyProjectsExpanded = !emptyProjectsExpanded;
+        if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+        return;
+      }
+
       const toggleBtn = e.target?.closest?.('.proj-toggle') || e.target?.closest?.('.proj-head')?.querySelector?.('.proj-toggle');
       if (toggleBtn) {
         const pid = toggleBtn.getAttribute('data-proj-toggle') || '';
@@ -24257,11 +25324,16 @@ function buildMobileAppHtml() {
       const mySwitchSelEpoch = matchedConv
         ? setUserSelectedProject(matchedConv.projectId, matchedConv.projectName)
         : selectedProjectEpoch;
+      const wasActiveManualUnread = Boolean(matchedConv && matchedConv.unread && String(latestSnap?.sessionId || '') === cid);
       if (matchedConv) {
         matchedConv.unread = false;
         matchedConv.completedUnread = false;
+        matchedConv.manualUnread = false;
         syncAppBadgeCount(computeClientCompletedUnreadCount(getMergedConversations(latestSnap)));
         syncNewChatButtonUi(latestSnap);
+      }
+      if (wasActiveManualUnread) {
+        void postConversationApi('/api/conversations/' + encodeURIComponent(cid) + '/unread', { unread: false }).catch(() => null);
       }
       applyOptimisticSidebarConvClick(btn);
       const prevSessionIdBeforeSwitch = (
@@ -24827,7 +25899,8 @@ function buildMobileAppHtml() {
         autoGrow();
       }
     }
-    ta.addEventListener('input', autoGrow);
+    let mainInputEditRev = 0;
+    ta.addEventListener('input', () => { mainInputEditRev += 1; autoGrow(); });
     ta.addEventListener('focus', () => { setTimeout(syncViewportHeight, 120); });
     ta.addEventListener('blur', () => { setTimeout(syncViewportHeight, 80); });
     ta.addEventListener('paste', (e) => {
@@ -24852,6 +25925,7 @@ function buildMobileAppHtml() {
       if (e.key !== 'Escape') return;
       if (!$('proj-modal-backdrop').hidden) { closeCreateProjectModal(); return; }
       if (!$('sheet-backdrop').hidden) { closeSheet(); return; }
+      if ($('btw-backdrop') && !$('btw-backdrop').hidden) { closeBtwPanel(); return; }
       if (!$('quota-drawer').hidden || ($('context-drawer') && !$('context-drawer').hidden) || ($('usage-drawer') && !$('usage-drawer').hidden)) {
         openTopDrawer(null);
         return;
@@ -24859,9 +25933,499 @@ function buildMobileAppHtml() {
       if (!isDesktopLayout() && backdropEl.classList.contains('open')) closeDrawer();
     });
 
+    let btwPanelOpen = false;
+    let btwParentId = '';
+    let btwList = [];
+    let activeBtwId = '';
+    let btwComposeNew = false;
+    let btwDetailCache = null;
+    let btwFetchSeq = 0;
+    let btwPollTimer = 0;
+    let btwSending = false;
+    let btwSendSeq = 0;
+    let btwInputEditRev = 0;
+
+    function clearBtwPollTimer() {
+      if (btwPollTimer) {
+        clearTimeout(btwPollTimer);
+        btwPollTimer = 0;
+      }
+    }
+
+    function scheduleBtwPoll() {
+      clearBtwPollTimer();
+      if (!btwPanelOpen || btwComposeNew || !activeBtwId) return;
+      const activeItem = btwList.find((x) => x && x.id === activeBtwId);
+      const isRun = Boolean(btwDetailCache?.busy || activeItem?.status === 'running');
+      btwPollTimer = setTimeout(() => {
+        if (btwPanelOpen && !btwComposeNew && activeBtwId) {
+          void loadBtwMessages(activeBtwId, { quiet: true });
+        }
+      }, isRun ? 1200 : 3500);
+    }
+
+    function updateBtwTopbarButton() {
+      const btn = $('btn-btw-panel');
+      const cntEl = $('btw-top-count');
+      if (!btn) return;
+      const curSid = String(selectedConversationId || latestSnap?.sessionId || '').trim();
+      const canShow = Boolean(curSid && curSid !== '__new__' && !latestSnap?.isNewConversation);
+      btn.hidden = !canShow;
+      if (!canShow) return;
+      const count = Array.isArray(btwList) ? btwList.length : 0;
+      const hasRun = Array.isArray(btwList) && btwList.some((x) => x && (x.status === 'running' || x.status === 'waiting'));
+      btn.classList.toggle('active', btwPanelOpen);
+      btn.classList.toggle('is-running', hasRun);
+      if (cntEl) {
+        cntEl.textContent = String(count);
+        cntEl.hidden = count <= 0;
+      }
+    }
+
+    function syncBtwSendButtonUi() {
+      const sendBtn = $('btw-send-btn');
+      const inp = $('btw-input');
+      if (!sendBtn) return;
+      const hasTxt = Boolean(inp && inp.value.trim());
+      const activeRun = Boolean(!btwComposeNew && activeBtwId && (btwDetailCache?.busy || btwList.find((x) => x.id === activeBtwId)?.status === 'running'));
+      if (btwSending) {
+        sendBtn.disabled = true;
+        sendBtn.className = 'send-circle pending';
+        sendBtn.innerHTML = '<span class="mini-spin"></span>';
+      } else if (hasTxt) {
+        sendBtn.disabled = false;
+        sendBtn.className = 'send-circle ready';
+        sendBtn.innerHTML = SEND_ARROW_SVG;
+        sendBtn.setAttribute('aria-label', btwComposeNew ? '发起副问题' : '发送追问');
+      } else if (activeRun) {
+        sendBtn.disabled = false;
+        sendBtn.className = 'send-circle stop';
+        sendBtn.innerHTML = STOP_SQUARE_SVG;
+        sendBtn.setAttribute('aria-label', '停止副问题生成');
+      } else {
+        sendBtn.disabled = true;
+        sendBtn.className = 'send-circle';
+        sendBtn.innerHTML = SEND_ARROW_SVG;
+      }
+    }
+
+    function renderBtwPanel() {
+      const tabsEl = $('btw-tabs');
+      const metaEl = $('btw-active-meta');
+      const titleEl = $('btw-meta-title');
+      const statusEl = $('btw-meta-status');
+      const msgsEl = $('btw-messages');
+      if (!msgsEl) return;
+
+      if (tabsEl) {
+        if (btwList.length > 0) {
+          tabsEl.hidden = false;
+          tabsEl.innerHTML = btwList.map((sq) => {
+            const isAct = Boolean(!btwComposeNew && sq.id === activeBtwId);
+            const isRun = sq.status === 'running' || sq.status === 'waiting';
+            return '<button class="btw-tab' + (isAct ? ' active' : '') + '" data-btw-id="' + esc(sq.id) + '" type="button" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '" title="' + esc(sq.title || '副问题') + '">' +
+              (isRun ? '<span class="btw-tab-dot"></span>' : '') +
+              '<span class="btw-tab-t">' + esc(sq.title || '副问题') + '</span>' +
+            '</button>';
+          }).join('');
+        } else {
+          tabsEl.hidden = true;
+          tabsEl.innerHTML = '';
+        }
+      }
+
+      const activeItem = (!btwComposeNew && activeBtwId) ? btwList.find((x) => x.id === activeBtwId) : null;
+      if (metaEl) {
+        metaEl.hidden = Boolean(btwComposeNew || !activeItem);
+      }
+      if (activeItem && titleEl && statusEl) {
+        titleEl.textContent = btwDetailCache?.title || activeItem.title || '副问题';
+        statusEl.textContent = btwDetailCache?.statusLabel || activeItem.statusLabel || '空闲';
+      }
+
+      if (btwComposeNew || !activeBtwId) {
+        msgsEl.innerHTML = renderPanelStateHtml({
+          icon: EMPTY_CHAT_ICON_SVG,
+          compact: true,
+          title: '发起副问题 (BTW)',
+          desc: '基于当前对话上下文独立提问与查阅，不打断主对话流程。也可在主输入框直接发送 /btw 问题。'
+        });
+        syncBtwSendButtonUi();
+        return;
+      }
+
+      const detail = (btwDetailCache && btwDetailCache.id === activeBtwId) ? btwDetailCache : null;
+      if (!detail) {
+        msgsEl.innerHTML = renderSkeletonRowsHtml(4);
+        syncBtwSendButtonUi();
+        return;
+      }
+      const list = Array.isArray(detail.messages) ? detail.messages : [];
+      if (!list.length) {
+        msgsEl.innerHTML = renderPanelStateHtml({
+          icon: EMPTY_CHAT_ICON_SVG,
+          compact: true,
+          title: detail.busy ? '正在生成副问题回复…' : '暂无副问题消息',
+          desc: detail.busy ? '请稍候，回复生成后将自动显示' : '在下方继续输入追问内容'
+        });
+      } else {
+        msgsEl.innerHTML = list.map((m) => {
+          const isUser = m.role === 'user';
+          if (isUser) {
+            return '<div class="msg user"><div class="bubble">' + esc(m.text || '') + '</div></div>';
+          }
+          const bodyHtml = m.html || (typeof renderMarkdownSafe === 'function' ? renderMarkdownSafe(m.text || '') : esc(m.text || ''));
+          return '<div class="msg assistant"><div class="md-body">' + bodyHtml + '</div></div>';
+        }).join('');
+        msgsEl.scrollTop = msgsEl.scrollHeight;
+      }
+      syncBtwSendButtonUi();
+    }
+
+    async function loadBtwMessages(sqId, opts) {
+      const targetSqId = String(sqId || activeBtwId || '').trim();
+      const targetParent = btwParentId;
+      if (!targetSqId || !targetParent) return null;
+      const mySeq = ++btwFetchSeq;
+      if (!opts?.quiet && (!btwDetailCache || btwDetailCache.id !== targetSqId)) {
+        renderBtwPanel();
+      }
+      try {
+        const activeItem = btwList.find((x) => x.id === targetSqId);
+        const qs = 'parentId=' + encodeURIComponent(targetParent) + (activeItem?.title ? ('&title=' + encodeURIComponent(activeItem.title)) : '');
+        const res = await fetchWithTimeout((apiBase || '') + '/api/side-questions/' + encodeURIComponent(targetSqId) + '/messages?' + qs, {
+          headers: authHeaders(),
+          cache: 'no-store'
+        }, 6000);
+        if (res.status === 401) { location.reload(); return null; }
+        const data = await res.json().catch(() => null);
+        if (mySeq !== btwFetchSeq || targetParent !== btwParentId || targetSqId !== activeBtwId || btwComposeNew) return null;
+        if (data?.ok) {
+          btwDetailCache = data;
+          const idx = btwList.findIndex((x) => x.id === targetSqId);
+          if (idx >= 0) {
+            btwList[idx] = { ...btwList[idx], title: data.title || btwList[idx].title, status: data.status, statusLabel: data.statusLabel };
+          }
+          updateBtwTopbarButton();
+          renderBtwPanel();
+        } else if (!opts?.quiet && data?.error) {
+          showToast(humanizeRemoteError(data.error, '读取副问题消息失败', { context: 'conversation' }));
+        }
+        return data;
+      } catch (err) {
+        if (!opts?.quiet && mySeq === btwFetchSeq && targetParent === btwParentId) {
+          showToast(humanizeRemoteError(err?.message, '读取副问题消息失败', { context: 'conversation' }));
+        }
+        return null;
+      } finally {
+        if (mySeq === btwFetchSeq && targetParent === btwParentId && targetSqId === activeBtwId) {
+          scheduleBtwPoll();
+        }
+      }
+    }
+
+    function openBtwPanel(opts) {
+      const curSid = String(selectedConversationId || latestSnap?.sessionId || '').trim();
+      if (!curSid || curSid === '__new__' || latestSnap?.isNewConversation) {
+        showToast('请先打开一条具体对话再使用 BTW 副问题');
+        return false;
+      }
+      if ($('file-viewer-backdrop') && !$('file-viewer-backdrop').hidden && typeof closeFileViewerModal === 'function') {
+        closeFileViewerModal();
+      }
+      if (btwParentId !== curSid) {
+        btwFetchSeq += 1;
+        btwSendSeq += 1;
+        btwSending = false;
+      } else if (opts?.composeNew && !btwComposeNew) {
+        btwFetchSeq += 1;
+      }
+      btwParentId = curSid;
+      btwPanelOpen = true;
+      const bd = $('btw-backdrop');
+      if (bd) bd.hidden = false;
+      if (opts?.composeNew || !btwList.length) {
+        btwComposeNew = true;
+        activeBtwId = '';
+        btwDetailCache = null;
+      } else {
+        btwComposeNew = false;
+        if (!activeBtwId || !btwList.some((x) => x.id === activeBtwId)) {
+          activeBtwId = btwList[0].id;
+        }
+      }
+      updateBtwTopbarButton();
+      renderBtwPanel();
+      if (!btwComposeNew && activeBtwId) {
+        void loadBtwMessages(activeBtwId);
+      } else {
+        setTimeout(() => { $('btw-input')?.focus?.(); }, 30);
+      }
+      return true;
+    }
+
+    function closeBtwPanel() {
+      btwPanelOpen = false;
+      clearBtwPollTimer();
+      const bd = $('btw-backdrop');
+      if (bd) bd.hidden = true;
+      updateBtwTopbarButton();
+    }
+
+    function syncBtwStateFromSnapshot(snap) {
+      const nextParent = (snap && !snap.isNewConversation && snap.sessionId && snap.sessionId !== '__new__')
+        ? String(snap.sessionId)
+        : '';
+      const parentChanged = nextParent !== btwParentId;
+      let needLoadActive = false;
+      let stateSwitched = parentChanged;
+      if (parentChanged) {
+        btwParentId = nextParent;
+        btwFetchSeq += 1;
+        btwSendSeq += 1;
+        btwSending = false;
+        clearBtwPollTimer();
+        btwDetailCache = null;
+        btwList = Array.isArray(snap?.sideQuestions) ? snap.sideQuestions.slice() : [];
+        activeBtwId = btwList.length ? btwList[0].id : '';
+        btwComposeNew = !activeBtwId;
+        if (!nextParent && btwPanelOpen) closeBtwPanel();
+        else if (btwPanelOpen && !btwComposeNew && activeBtwId) needLoadActive = true;
+      } else if (nextParent && Array.isArray(snap?.sideQuestions)) {
+        btwList = snap.sideQuestions.slice();
+        if (!btwComposeNew && activeBtwId && !btwList.some((x) => x.id === activeBtwId)) {
+          activeBtwId = btwList.length ? btwList[0].id : '';
+          btwComposeNew = !activeBtwId;
+          btwDetailCache = null;
+          btwFetchSeq += 1;
+          btwSendSeq += 1;
+          btwSending = false;
+          stateSwitched = true;
+          if (btwPanelOpen && !btwComposeNew && activeBtwId) needLoadActive = true;
+        }
+      }
+      updateBtwTopbarButton();
+      if (btwPanelOpen) {
+        renderBtwPanel();
+        if (stateSwitched) syncBtwSendButtonUi();
+        if (needLoadActive) void loadBtwMessages(activeBtwId);
+      }
+    }
+
+    async function sendBtwPrompt(explicitText) {
+      const curSid = String(btwParentId || selectedConversationId || latestSnap?.sessionId || '').trim();
+      if (!curSid || curSid === '__new__') {
+        showToast('请先进入具体对话后再发起副问题');
+        return false;
+      }
+      if (btwSending) return false;
+      const inp = $('btw-input');
+      const text = String(explicitText !== undefined ? explicitText : (inp?.value || '')).trim();
+      const origBtwInputVal = String(inp?.value || '');
+      const origBtwInputRev = btwInputEditRev;
+      const isCreate = Boolean(explicitText !== undefined || btwComposeNew || !activeBtwId);
+      const reqParentId = curSid;
+      const reqSqId = isCreate ? '' : activeBtwId;
+      if (!text) {
+        if (!isCreate && reqSqId && (btwDetailCache?.busy || btwList.find((x) => x.id === reqSqId)?.status === 'running')) {
+          const myStopSeq = ++btwSendSeq;
+          btwSending = true;
+          syncBtwSendButtonUi();
+          try {
+            await postConversationApi('/api/side-questions/' + encodeURIComponent(reqSqId) + '/stop', { parentId: reqParentId });
+            if (myStopSeq !== btwSendSeq || btwParentId !== reqParentId || activeBtwId !== reqSqId || btwComposeNew) return false;
+            showToast('已请求停止副问题生成');
+            void loadBtwMessages(reqSqId, { quiet: true });
+            return true;
+          } catch (err) {
+            if (myStopSeq === btwSendSeq && btwParentId === reqParentId && activeBtwId === reqSqId) {
+              showToast(humanizeRemoteError(err?.message, '停止副问题失败', { context: 'conversation' }));
+            }
+          } finally {
+            if (myStopSeq === btwSendSeq) {
+              btwSending = false;
+              syncBtwSendButtonUi();
+            }
+          }
+        }
+        return false;
+      }
+      const mySendSeq = ++btwSendSeq;
+      btwSending = true;
+      syncBtwSendButtonUi();
+      try {
+        if (isCreate) {
+          const data = await postConversationApi('/api/side-questions', { parentId: reqParentId, text }, 10000);
+          if (!data) return false;
+          if (mySendSeq !== btwSendSeq || btwParentId !== reqParentId) return false;
+          if (explicitText === undefined && inp && btwInputEditRev === origBtwInputRev && inp.value === origBtwInputVal) {
+            inp.value = '';
+          }
+          const created = { id: data.id, parentId: reqParentId, title: data.title || text.slice(0, 48), status: 'running', statusLabel: '运行中', updatedAt: Date.now() };
+          btwList = [created, ...btwList.filter((x) => x.id !== data.id)];
+          activeBtwId = data.id;
+          btwComposeNew = false;
+          btwDetailCache = null;
+          updateBtwTopbarButton();
+          renderBtwPanel();
+          void loadBtwMessages(data.id);
+          return true;
+        }
+        const data = await postConversationApi('/api/side-questions/' + encodeURIComponent(reqSqId) + '/send', { parentId: reqParentId, text }, 10000);
+        if (!data) return false;
+        if (mySendSeq !== btwSendSeq || btwParentId !== reqParentId || activeBtwId !== reqSqId || btwComposeNew) return false;
+        if (inp && btwInputEditRev === origBtwInputRev && inp.value === origBtwInputVal) {
+          inp.value = '';
+        }
+        if (btwDetailCache && btwDetailCache.id === reqSqId) {
+          btwDetailCache.busy = true;
+          btwDetailCache.status = 'running';
+          btwDetailCache.statusLabel = '运行中';
+          btwDetailCache.messages = [...(btwDetailCache.messages || []), { role: 'user', text }];
+        }
+        renderBtwPanel();
+        void loadBtwMessages(reqSqId, { quiet: true });
+        return true;
+      } catch (err) {
+        if (btwParentId === reqParentId && mySendSeq === btwSendSeq) {
+          showToast(humanizeRemoteError(err?.message, '发送副问题失败，请重试', { context: 'conversation' }));
+        }
+        return false;
+      } finally {
+        if (mySendSeq === btwSendSeq) {
+          btwSending = false;
+          syncBtwSendButtonUi();
+        }
+      }
+    }
+
+    function openDeleteBtwConfirmDialog(sq) {
+      if (!sq || !sq.id) return;
+      const delParentId = String(btwParentId || selectedConversationId || latestSnap?.sessionId || '').trim();
+      const delSeq = btwSendSeq;
+      const opened = openConvDialogBackdrop('dialog');
+      if (!opened) return;
+      const bd = opened.bd;
+      const dialogToken = opened.token;
+      bd.classList.remove('is-sheet-bottom');
+      bd.innerHTML =
+        '<div class="conv-dialog-card is-danger" role="dialog" aria-modal="true" aria-label="删除副问题确认">' +
+          '<div class="conv-dialog-head">' +
+            '<div class="conv-dialog-title-row"><span class="conv-dialog-icon">' + CONV_WARN_SVG + '</span><h2 class="conv-dialog-title">删除此副问题？</h2></div>' +
+            '<button class="conv-dialog-close" data-conv-dialog-close="1" type="button" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div class="conv-dialog-target"><div class="conv-dialog-target-title">' + esc(sq.title || '副问题') + '</div></div>' +
+          '<p class="conv-dialog-desc">将从当前对话移除并删除该副问题轨迹，不影响主对话记录。</p>' +
+          '<div class="conv-dialog-actions">' +
+            '<button id="btw-del-cancel" class="conv-btn-ghost" data-conv-dialog-close="1" type="button">取消</button>' +
+            '<button id="btw-del-confirm" class="conv-btn-danger" type="button">确认删除</button>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      $('btw-del-confirm')?.addEventListener('click', async () => {
+        if (bd.dataset.dialogToken !== dialogToken || btwParentId !== delParentId || btwSendSeq !== delSeq) return;
+        const delBtn = $('btw-del-confirm');
+        if (delBtn) delBtn.disabled = true;
+        try {
+          await postConversationApi('/api/side-questions/' + encodeURIComponent(sq.id) + '/delete', {
+            parentId: delParentId,
+            confirm: true
+          }, 8000);
+          if (btwParentId !== delParentId || btwSendSeq !== delSeq) return;
+          closeConvDialog(dialogToken);
+          btwList = btwList.filter((x) => x.id !== sq.id);
+          if (activeBtwId === sq.id) {
+            activeBtwId = btwList.length ? btwList[0].id : '';
+            btwComposeNew = !activeBtwId;
+            btwDetailCache = null;
+          }
+          updateBtwTopbarButton();
+          renderBtwPanel();
+          if (!btwComposeNew && activeBtwId) void loadBtwMessages(activeBtwId);
+          showToast('已删除副问题');
+        } catch (err) {
+          if (btwParentId === delParentId && btwSendSeq === delSeq) {
+            if (delBtn && bd.dataset.dialogToken === dialogToken) delBtn.disabled = false;
+            showToast(humanizeRemoteError(err?.message, '删除副问题失败，请重试', { context: 'conversation' }));
+          }
+        }
+      });
+    }
+
+    $('btn-btw-panel')?.addEventListener('click', () => {
+      if (btwPanelOpen) closeBtwPanel();
+      else openBtwPanel();
+    });
+    $('btw-close-btn')?.addEventListener('click', () => { closeBtwPanel(); });
+    $('btw-new-btn')?.addEventListener('click', () => { openBtwPanel({ composeNew: true }); });
+    $('btw-refresh-btn')?.addEventListener('click', () => { if (activeBtwId) void loadBtwMessages(activeBtwId); });
+    $('btw-delete-btn')?.addEventListener('click', () => {
+      const sq = btwList.find((x) => x.id === activeBtwId);
+      if (sq) openDeleteBtwConfirmDialog(sq);
+    });
+    $('btw-tabs')?.addEventListener('click', (e) => {
+      const tabBtn = e.target?.closest?.('[data-btw-id]');
+      if (!tabBtn) return;
+      const nextId = tabBtn.getAttribute('data-btw-id') || '';
+      if (!nextId) return;
+      if (nextId !== activeBtwId || btwComposeNew) {
+        btwFetchSeq += 1;
+        btwSendSeq += 1;
+        btwSending = false;
+      }
+      btwComposeNew = false;
+      activeBtwId = nextId;
+      btwDetailCache = null;
+      renderBtwPanel();
+      void loadBtwMessages(nextId);
+    });
+    $('btw-input')?.addEventListener('input', () => { btwInputEditRev += 1; syncBtwSendButtonUi(); });
+    bindSafeImeEnter($('btw-input'), () => { void sendBtwPrompt(); }, { requireMod: true });
+    $('btw-send-btn')?.addEventListener('click', () => { void sendBtwPrompt(); });
+
     async function sendInput() {
       if (sending) return;
       const rawText = ta.value.trim();
+      const btwMatch = rawText.match(/^\\/btw(?:\\s+([\\s\\S]*))?$/i);
+      if (btwMatch && !uploadedNames.length) {
+        const btwQuestion = String(btwMatch[1] || '').trim();
+        if (btwQuestion && btwSending) return;
+        const origDraftConvId = String(selectedConversationId || '').trim();
+        const origParentId = String(selectedConversationId || latestSnap?.sessionId || '').trim();
+        const origRawValue = String(ta.value || '');
+        const origMainInputRev = mainInputEditRev;
+        const origDraftRev = getDraftRevForConv(origDraftConvId);
+        if (!openBtwPanel({ composeNew: true })) return;
+        const clearOrigBtwInput = () => {
+          const sameConv = String(selectedConversationId || '').trim() === origDraftConvId && btwParentId === origParentId;
+          const inputUnchanged = mainInputEditRev === origMainInputRev && ta.value === origRawValue;
+          if (sameConv && inputUnchanged) {
+            ta.value = '';
+            ta.style.height = 'auto';
+            syncSendButtonUI();
+          }
+          if (getDraftRevForConv(origDraftConvId) === origDraftRev && loadDraftForConv(origDraftConvId) === origRawValue && (!sameConv || inputUnchanged)) {
+            saveDraftForConv(origDraftConvId, '');
+          }
+        };
+        if (!btwQuestion) {
+          clearOrigBtwInput();
+          return;
+        }
+        sending = true;
+        syncSendButtonUI();
+        let sentOk = false;
+        try {
+          sentOk = await sendBtwPrompt(btwQuestion);
+        } finally {
+          sending = false;
+          syncSendButtonUI();
+        }
+        if (sentOk) {
+          clearOrigBtwInput();
+        }
+        return;
+      }
       if (!rawText && !uploadedNames.length && latestSnap?.busy) {
         sending = true;
         syncSendButtonUI();
@@ -27910,6 +29474,10 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         const clientId = extractRequestClientId(req, urlObj, payload);
         const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
         const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const rawTargetCid = String(payload?.conversationId || payload?.id || '').trim();
+        if (payload?.archived === true && rawTargetCid && activeCatStore.isSideQuestionId?.(rawTargetCid, options.catalogOptions || {})) {
+          throw Object.assign(new Error('副问题不支持单独归档，请在父会话的 BTW 面板中查看或删除'), { status: 400 });
+        }
         const result = await updateRemoteConversation(payload, {
           ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
           ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
@@ -27993,6 +29561,151 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         if (err?.status === 413) errHeaders.Connection = 'close';
         res.writeHead(err?.status || 400, errHeaders);
         res.end(JSON.stringify({ ok: false, error: err?.message || '永久删除对话失败' }));
+      }
+      return;
+    }
+
+    const unreadRouteMatch = req.method === 'POST' ? pathname.match(/^\/api\/conversations\/([^/]+)\/unread$/) : null;
+    if (unreadRouteMatch) {
+      try {
+        let rawCid = '';
+        try {
+          rawCid = decodeURIComponent(unreadRouteMatch[1]);
+        } catch {
+          throw Object.assign(new Error('无效的对话 ID'), { status: 400 });
+        }
+        const cid = validateRemoteConversationId(rawCid);
+        const payload = await readJsonBody(req);
+        if (typeof payload?.unread !== 'boolean') {
+          throw Object.assign(new Error('unread 参数必须为布尔值'), { status: 400 });
+        }
+        const clientId = extractRequestClientId(req, urlObj, payload);
+        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const resUnread = activeCatStore.setConversationUnread(cid, payload.unread, {
+          ...(options.catalogOptions || {}),
+          activeSessionId: session?.conversationId || ''
+        });
+        if (!resUnread.ok) {
+          throw Object.assign(new Error(resUnread.error || '更新未读状态失败'), { status: resUnread.notFound ? 404 : (resUnread.status || 400) });
+        }
+        if (Array.isArray(resUnread.items)) {
+          const { completedUnreadCount: pushUnreadCount } = webPushManager.observeCatalogItems(resUnread.items);
+          lastCompletedUnreadCount = pushUnreadCount;
+        }
+        const rpcOpts = {
+          ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
+          ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
+        };
+        const annSync = {
+          markedAsUnread: payload.unread,
+          ...(payload.unread ? {} : { lastUserViewTime: new Date().toISOString() })
+        };
+        await invokeConversationLsRpc('UpdateConversationAnnotations', { cascadeId: cid, annotations: annSync, mergeAnnotations: true }, rpcOpts, 2500).catch(() => null);
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+          ok: true,
+          conversationId: cid,
+          projectId: resUnread.projectId,
+          unread: resUnread.unread,
+          completedUnread: resUnread.completedUnread,
+          manualUnread: resUnread.manualUnread,
+          unreadCount: resUnread.unreadCount,
+          completedUnreadCount: lastCompletedUnreadCount,
+          projectUnreadCount: resUnread.projectUnreadCount,
+          catalogRevision: resUnread.catalogRevision
+        }));
+      } catch (err) {
+        const errHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (err?.status === 413) errHeaders.Connection = 'close';
+        res.writeHead(err?.status || 400, errHeaders);
+        res.end(JSON.stringify({ ok: false, error: err?.message || '更新未读状态失败' }));
+      }
+      return;
+    }
+
+    const commonSideQOpts = {
+      catalogStore: options.catalogStore || defaultCatalogStore,
+      catalogOptions: options.catalogOptions || {},
+      historyManager,
+      ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
+      ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
+    };
+
+    if (req.method === 'GET' && pathname === '/api/side-questions') {
+      try {
+        const parentId = String(urlObj.searchParams.get('parentId') || '').trim();
+        const data = await listSideQuestionsForParent(parentId, commonSideQOpts);
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(data));
+      } catch (err) {
+        res.writeHead(err?.status || 400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || '获取副问题列表失败' }));
+      }
+      return;
+    }
+
+    const sqMsgsMatch = req.method === 'GET' ? pathname.match(/^\/api\/side-questions\/([^/]+)\/messages$/) : null;
+    if (sqMsgsMatch) {
+      try {
+        let rawSqId = '';
+        try { rawSqId = decodeURIComponent(sqMsgsMatch[1]); } catch { throw Object.assign(new Error('无效的副问题 ID'), { status: 400 }); }
+        const data = await fetchSideQuestionDetail(rawSqId, {
+          ...commonSideQOpts,
+          parentId: String(urlObj.searchParams.get('parentId') || '').trim(),
+          knownTitle: String(urlObj.searchParams.get('title') || '').trim()
+        });
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(data));
+      } catch (err) {
+        res.writeHead(err?.status || 400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || '读取副问题消息失败' }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/side-questions') {
+      try {
+        const payload = await readJsonBody(req);
+        const data = await createSideQuestion(payload, commonSideQOpts);
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(data));
+      } catch (err) {
+        const errHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (err?.status === 413) errHeaders.Connection = 'close';
+        res.writeHead(err?.status || 400, errHeaders);
+        res.end(JSON.stringify({
+          ok: false,
+          error: err?.message || '发起副问题失败',
+          ...(err?.annotationWriteFailed ? { annotationWriteFailed: true } : {}),
+          ...(err?.rollbackAnnotationFailed ? { rollbackAnnotationFailed: true } : {}),
+          ...(err?.rollbackDeleteFailed ? { rollbackDeleteFailed: true } : {})
+        }));
+      }
+      return;
+    }
+
+    const sqPostMatch = req.method === 'POST' ? pathname.match(/^\/api\/side-questions\/([^/]+)\/(send|stop|delete)$/) : null;
+    if (sqPostMatch) {
+      try {
+        let rawSqId = '';
+        try { rawSqId = decodeURIComponent(sqPostMatch[1]); } catch { throw Object.assign(new Error('无效的副问题 ID'), { status: 400 }); }
+        const sqAction = sqPostMatch[2];
+        const payload = await readJsonBody(req);
+        let data;
+        if (sqAction === 'send') data = await sendSideQuestionMessage(rawSqId, payload, commonSideQOpts);
+        else if (sqAction === 'stop') data = await stopSideQuestion(rawSqId, { ...commonSideQOpts, parentId: payload?.parentId });
+        else data = await deleteSideQuestion(rawSqId, payload, commonSideQOpts);
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(data));
+      } catch (err) {
+        const errHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (err?.status === 413) errHeaders.Connection = 'close';
+        res.writeHead(err?.status || 400, errHeaders);
+        res.end(JSON.stringify({
+          ok: false,
+          error: err?.message || '操作副问题失败',
+          ...(err?.partialSuccess ? { partialSuccess: true } : {}),
+          ...(err?.deleted ? { deleted: true } : {}),
+          ...(err?.annotationCleanupFailed ? { annotationCleanupFailed: true } : {}),
+          ...(err?.id ? { id: err.id } : {}),
+          ...(err?.parentId ? { parentId: err.parentId } : {})
+        }));
       }
       return;
     }
@@ -30658,6 +32371,14 @@ module.exports = {
   updateRemoteConversation,
   deleteRemoteConversation,
   listArchivedRemoteConversations,
+  isSideQuestionTrajectory,
+  sliceSideQuestionOwnSteps,
+  listSideQuestionsForParent,
+  fetchSideQuestionDetail,
+  createSideQuestion,
+  sendSideQuestionMessage,
+  stopSideQuestion,
+  deleteSideQuestion,
   evalInCdpTarget,
   evalInPickedTarget,
   buildEnrichFallbackSnapshot,

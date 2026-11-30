@@ -12387,6 +12387,7 @@
         if (!summaries || typeof summaries !== 'object') return;
         for (const [cid, meta] of Object.entries(summaries)) {
           if (!cid || !meta || typeof meta !== 'object') continue;
+          if (meta.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION' || meta.trajectoryType === 22 || meta.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_COMMIT_MESSAGE_GENERATION' || meta.trajectoryType === 23) continue;
           const title = String(meta.summary || '').trim();
           const trajPid = String(meta.trajectoryMetadata?.projectId || '').trim();
           const ws0 = Array.isArray(meta.workspaces) ? meta.workspaces[0] : null;

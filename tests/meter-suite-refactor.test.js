@@ -6341,13 +6341,18 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     await new Promise((r) => setTimeout(r, 40));
 
     const convListEl = envUi.doc.getElementById('conv-list');
-    // 4a. 验证无「空项目」折叠栏、所有空项目直接平铺展示；顶部 #btn-new-chat 始终新建空白默认对话，项目内新建走对应项目头 + 按钮
-    assert.equal(convListEl.querySelector('.proj-empty-toggle'), null, '侧边栏不应存在空项目折叠开关');
-    assert.equal(convListEl.querySelector('.proj-empty-sec'), null, '侧边栏不应单独隔离空项目区块');
+    // 4a. 验证「空项目」默认折叠收纳至最底部，点击展开后展示空项目及其 + 按钮；顶部 #btn-new-chat 始终新建空白默认对话
+    const emptySecInit = convListEl.querySelector('.proj-empty-sec');
+    const emptySecToggleInit = convListEl.querySelector('.proj-empty-toggle');
+    assert.ok(emptySecInit && emptySecToggleInit, '侧边栏底部应存在空项目折叠区块');
+    assert.equal(emptySecToggleInit.getAttribute('aria-expanded'), 'false', '空项目折叠区默认应处于收起状态');
+    assert.equal(convListEl.querySelector('button[data-proj-toggle="proj-empty"]'), null, '未展开空项目区前，空项目 EmptyProj 应收纳折叠在底部');
+    emptySecToggleInit.click();
+    assert.equal(convListEl.querySelector('.proj-empty-toggle')?.getAttribute('aria-expanded'), 'true', '点击空项目折叠头应展开空项目列表');
     const emptyProjToggle = convListEl.querySelector('button[data-proj-toggle="proj-empty"]');
-    assert.ok(emptyProjToggle, '空项目 EmptyProj 应直接作为普通项目头展示在列表中');
+    assert.ok(emptyProjToggle, '展开后空项目 EmptyProj 应展示在底部折叠区内');
     const cliProjToggle = convListEl.querySelector('button[data-proj-toggle="default-cli-project"]');
-    assert.ok(cliProjToggle, '空 CLI Project 应无需展开折叠即可直接点中');
+    assert.ok(cliProjToggle, '展开后空 CLI Project 应可直接点中');
 
     // 先点选 EmptyProj 验证高亮，再点选 CLI Project 并点击该项目行内「+」按钮，确认向目标项目新建会话而不串项目
     emptyProjToggle.click();
@@ -7769,10 +7774,11 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     assert.ok((envUi.doc.getElementById('toast').textContent || '').includes('桌面端路由正忙'));
     assert.ok((envUi.doc.getElementById('proj-selected-summary').textContent || '').includes('已创建，但未成功进入新对话'));
     assert.equal(envUi.doc.getElementById('proj-create-submit').textContent, '重试进入已有项目「brand-new-dir」');
-    assert.equal(convListEl.querySelector('.proj-empty-toggle'), null, '不得渲染空项目折叠控件');
-    assert.equal(convListEl.querySelector('.proj-empty-sec'), null, '新建空项目应直接展示在项目列表中');
+    const navFailEmptySec = convListEl.querySelector('.proj-empty-sec');
+    assert.ok(navFailEmptySec, '新建空项目应收纳在底部空项目区');
+    assert.equal(navFailEmptySec.getAttribute('data-empty-expanded'), '1', '创建项目导航失败时应自动展开底部空项目区以便一键重试');
     const brandNewToggleBtn = convListEl.querySelector(`button[data-proj-toggle="${brandNewProjId}"]`);
-    assert.ok(brandNewToggleBtn, '新建的空项目无需展开折叠即可直接看见并点击');
+    assert.ok(brandNewToggleBtn, '自动展开后应可直接看见并点击新建的空项目');
     brandNewToggleBtn.click();
     const curProjGroups = convListEl.querySelectorAll('.is-current');
     assert.equal(curProjGroups.length, 1, '侧边栏高亮项目应切换为唯一的新建空项目');
@@ -9241,6 +9247,7 @@ test('PR #5 / 远程需求 29: 融合回归——隔离会话后跨项目新建�
     await new Promise((r) => setTimeout(r, 30));
     assert.ok(uiSnapUrls[uiSnapUrls.length - 1].includes('conversationId=conv-proj-a-1'));
 
+    convListEl.querySelector('.proj-empty-toggle')?.click();
     convListEl.querySelector('button[data-proj-toggle="proj-b-empty"]').click();
     convListEl.querySelector('button[data-new-proj="proj-b-empty"]').click();
     await new Promise((r) => setTimeout(r, 30));
@@ -29601,13 +29608,33 @@ test('锁定服务端项目顺序防跳动、新项目默认置顶、瞬态漏�
     };
     vm.runInContext(inlineScript, envDom.sandbox);
     await new Promise((r) => setTimeout(r, 35));
-    const renderedTitles = envDom.doc.getElementById('conv-list')
+    const domConvList = envDom.doc.getElementById('conv-list');
+    const renderedTitles = domConvList
       .querySelectorAll('.proj-group .proj-name')
       .map((el) => (el.textContent || '').trim());
     assert.deepEqual(
       renderedTitles,
+      ['Gamma', 'Alpha', '未归属项目'],
+      '正常浏览态主列表保留非空项目与未归属项目，空项目默认收进底部 .proj-empty-sec'
+    );
+    domConvList.querySelector('.proj-empty-toggle')?.click();
+    const emptyTitles = domConvList
+      .querySelectorAll('.proj-empty-body .proj-group .proj-name')
+      .map((el) => (el.textContent || '').trim());
+    assert.deepEqual(
+      emptyTitles,
+      ['RemoteTopProj', 'NewDesktopApp', 'CLI Project'],
+      '展开底部空项目区后，各空项目应保持与服务端锁定一致的相对顺序'
+    );
+    const sortHooksA = envDom.win.__projSortHooks || envDom.sandbox.__projSortHooks;
+    sortHooksA.setSortMode(true);
+    const fullSortedTitles = domConvList
+      .querySelectorAll('.proj-group .proj-name')
+      .map((el) => (el.textContent || '').trim());
+    assert.deepEqual(
+      fullSortedTitles,
       ['RemoteTopProj', 'Gamma', 'Alpha', 'NewDesktopApp', 'CLI Project', '未归属项目'],
-      '前端侧边栏项目组 DOM 顺序必须与服务端锁定顺序完全一致且未归属项目固定垫底'
+      '排序态下前端侧边栏项目组 DOM 顺序必须与服务端锁定顺序完全一致且未归属项目固定垫底'
     );
 
     // 6. 超过 500 个有效项目（505 项）回归：连续快照无截断振荡、部分排序提交不丢失保底项、跨重启顺序 100% 稳定
@@ -42137,5 +42164,888 @@ test('长对话(>=600步)隔离快照快速通道：trajectory 为空时不崩�
   } finally {
     enh?.dispose?.();
     env.sandbox.__AGContextMeter?.dispose?.();
+  }
+});
+
+function httpReqJson(port, method, reqPath, hdrs, body = null) {
+  const http = require('node:http');
+  const payload = body === null ? null : JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers: { ...(payload !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}), ...hdrs } }, (res) => {
+      const ch = []; res.on('data', (c) => ch.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(ch).toString('utf8')) }));
+    });
+    r.on('error', reject); if (payload !== null) r.write(payload); r.end();
+  });
+}
+
+function createBtwRemoteVm(html, fetchFn, exportStmt) {
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  const mainScript = scripts[scripts.length - 1];
+  const byId = {};
+  const mkNode = (id) => {
+    const lsMap = {}; const cls = new Set();
+    return {
+      id, hidden: false, disabled: false, textContent: '', innerHTML: '', value: '', scrollTop: 0, scrollHeight: 120,
+      style: { setProperty() {}, height: '' }, dataset: {},
+      classList: { add: (...a) => a.forEach((x) => cls.add(x)), remove: (...a) => a.forEach((x) => cls.delete(x)), toggle: (x, f) => (f === undefined ? (cls.has(x) ? cls.delete(x) : cls.add(x)) : (f ? cls.add(x) : cls.delete(x))), contains: (x) => cls.has(x) },
+      setAttribute(k, v) { this[k] = String(v); }, getAttribute(k) { return this[k] ?? null; }, removeAttribute(k) { delete this[k]; },
+      appendChild() {}, contains: () => false, focus() {}, blur() {}, querySelector: () => null, querySelectorAll: () => [],
+      addEventListener(t, fn) { (lsMap[t] || (lsMap[t] = [])).push(fn); }, removeEventListener() {},
+      async emit(t) { for (const fn of (lsMap[t] || []).slice()) await fn({ target: this }); },
+      async click() { return this.emit('click'); }
+    };
+  };
+  const getEl = (id) => (byId[id] || (byId[id] = mkNode(id)));
+  const memS = new Map(); const memL = new Map(); const ts = new Set();
+  const jRes = (b, st = 200) => ({ ok: st < 400, status: st, headers: { get: () => 'application/json' }, json: async () => b });
+  const sbx = {
+    console, URL, URLSearchParams, Math, Date, JSON, Promise, Set, Map, RegExp, Array, Object, Number, String, Boolean,
+    encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite, AbortController: globalThis.AbortController,
+    navigator: { userAgent: 'Demo' }, location: { origin: 'http://127.0.0.1:18765', href: 'http://127.0.0.1:18765/?t=tok', search: '?t=tok', pathname: '/', hash: '', protocol: 'http:', reload() {} },
+    history: { replaceState() {} },
+    localStorage: { getItem: (k) => memL.get(k) ?? null, setItem: (k, v) => memL.set(k, String(v)), removeItem: (k) => memL.delete(k) },
+    sessionStorage: { getItem: (k) => memS.get(k) ?? null, setItem: (k, v) => memS.set(k, String(v)), removeItem: (k) => memS.delete(k) },
+    document: { documentElement: getEl('html'), body: getEl('body'), activeElement: null, getElementById: getEl, querySelector: () => mkNode('q'), querySelectorAll: () => [], createElement: mkNode, addEventListener() {} },
+    matchMedia: () => ({ matches: false, addEventListener() {} }), requestAnimationFrame: (f) => { if (f) f(); return 1; },
+    innerWidth: 1280, innerHeight: 800, visualViewport: null,
+    setTimeout: (fn, ms) => { const t = setTimeout(fn, Math.min(Number(ms) || 0, 15)); if (t.unref) t.unref(); ts.add(t); return t; },
+    clearTimeout: (t) => clearTimeout(t),
+    fetch: (url, init) => fetchFn(String(url), init, jRes)
+  };
+  sbx.window = sbx; sbx.addEventListener = () => {};
+  const endIdx = mainScript.lastIndexOf('})();');
+  vm.runInNewContext(mainScript.slice(0, endIdx) + '\n' + exportStmt + '\n' + mainScript.slice(endIdx), sbx);
+  return { byId, memS, ts, sbx, jRes };
+}
+
+test('P1 #60: 侧边栏单条对话标记未读/标为已读（manualUnread 持久化、路由鉴权 CSRF、菜单操作与失败回滚）', async () => {
+  const http = require('node:http');
+  const remoteMod = require('../mobile-remote');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-test-60-'));
+  const token = 'demo-unread-tok-0123456789';
+  const lsCalls = [];
+  const catStore = remoteMod.createSessionCatalogStore();
+  const nowSec = new Date().toISOString();
+  const mockLs = async (method, body) => {
+    lsCalls.push({ method, body });
+    if (method === 'GetAllCascadeTrajectories') {
+      return {
+        trajectorySummaries: {
+          'conv-u1': { summary: 'Active Chat 1', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec, annotations: { lastUserViewTime: nowSec }, trajectoryMetadata: { projectId: 'proj-a' } },
+          'conv-u2': { summary: 'Idle Chat 2', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec, annotations: { lastUserViewTime: nowSec }, trajectoryMetadata: { projectId: 'proj-a' } },
+          'conv-arch-1': { summary: 'Archived Chat', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec, annotations: { archived: true }, trajectoryMetadata: { projectId: 'proj-a' } }
+        }
+      };
+    }
+    return {};
+  };
+  try {
+    const snap1 = await catStore.enrichSnapshot({
+      ok: true, sessionId: 'conv-u1', currentProjectId: 'proj-a',
+      projects: [{ id: 'proj-a', name: 'Project A' }],
+      conversations: [{ id: 'conv-u1', title: 'Active Chat 1', active: true, projectId: 'proj-a', projectName: 'Project A' }],
+      messages: []
+    }, { stateDir: tmpDir, configDir: tmpDir, homeDir: tmpDir, localApiConnect: async () => ({ call: mockLs }) });
+    const c1Init = snap1.conversations.find((c) => c.id === 'conv-u1');
+    assert.equal(c1Init.unread, false);
+
+    // 1. 当前激活对话也可手动标记未读，且跨轮询不被 isActive 清掉，直到 markViewed() 才清除
+    const setRes = catStore.setConversationUnread('conv-u1', true, { stateDir: tmpDir, configDir: tmpDir, activeSessionId: 'conv-u1' });
+    assert.equal(setRes.ok, true); assert.equal(setRes.unread, true); assert.equal(setRes.completedUnread, true); assert.equal(setRes.projectUnreadCount, 1);
+
+    const catStoreReloaded = remoteMod.createSessionCatalogStore();
+    const snap2 = await catStoreReloaded.enrichSnapshot({ ok: true, sessionId: 'conv-u1', currentProjectId: 'proj-a', projects: [{ id: 'proj-a', name: 'Project A' }], conversations: [], messages: [] }, { stateDir: tmpDir, configDir: tmpDir, homeDir: tmpDir, localApiConnect: async () => ({ call: mockLs }) });
+    const c1AfterPoll = snap2.conversations.find((c) => c.id === 'conv-u1');
+    assert.equal(c1AfterPoll.unread, true, '重启重载后手动未读必须保持');
+    assert.equal(c1AfterPoll.completedUnread, true);
+    assert.equal(snap2.projects.find((p) => p.id === 'proj-a')?.unreadCount, 1);
+
+    assert.equal(catStoreReloaded.markViewed('conv-u1', Date.now(), { stateDir: tmpDir, configDir: tmpDir }), true);
+    assert.equal(catStoreReloaded.listConversations({ stateDir: tmpDir, configDir: tmpDir, activeSessionId: 'conv-u1' }).conversations.find((c) => c.id === 'conv-u1')?.unread, false, 'markViewed 应清除手动未读');
+
+    // 2. HTTP 路由鉴权(401) / CSRF(403) / 入参校验 / 切换未读与已读闭环
+    const srv = http.createServer(remoteMod.createRemoteHttpHandler({ port: 0, token, enabledChannels: ['lan'] }, { stateDir: tmpDir, configDir: tmpDir, catalogStore: catStoreReloaded, catalogOptions: { stateDir: tmpDir, configDir: tmpDir }, callLanguageServer: mockLs, fetchSnapshot: async () => snap2 }));
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const reqHttp = (p, h, b) => httpReqJson(port, 'POST', p, h, b);
+    try {
+      assert.equal((await reqHttp('/api/conversations/conv-u2/unread', {}, { unread: true })).status, 401);
+      assert.equal((await reqHttp('/api/conversations/conv-u2/unread', { Cookie: `ag_remote_token=${token}`, Origin: 'https://evil.example' }, { unread: true })).status, 403);
+      const originHdr = { Cookie: `ag_remote_token=${token}`, Origin: `http://127.0.0.1:${port}` };
+      assert.equal((await reqHttp('/api/conversations/conv-u2/unread', originHdr, { unread: 'yes' })).status, 400);
+      assert.equal((await reqHttp('/api/conversations/missing-conv-99/unread', originHdr, { unread: true })).status, 404);
+      assert.equal((await reqHttp('/api/conversations/conv-arch-1/unread', originHdr, { unread: true })).status, 400);
+
+      const okUnread = await reqHttp('/api/conversations/conv-u2/unread', originHdr, { unread: true });
+      assert.equal(okUnread.status, 200); assert.equal(okUnread.json.unread, true); assert.equal(okUnread.json.unreadCount, 1);
+      assert.ok(lsCalls.some((x) => x.method === 'UpdateConversationAnnotations' && x.body.cascadeId === 'conv-u2' && x.body.annotations?.markedAsUnread === true));
+
+      const okRead = await reqHttp('/api/conversations/conv-u2/unread', originHdr, { unread: false });
+      assert.equal(okRead.status, 200); assert.equal(okRead.json.unread, false); assert.equal(okRead.json.unreadCount, 0);
+    } finally { await new Promise((r) => srv.close(r)); }
+
+    // 3. 前端 VM 实测：菜单渲染、悲观回滚与状态联动
+    const html = remoteMod.buildMobileAppHtml({ deviceName: 'DemoHost' });
+    assert.ok(html.includes('.proj-stat-dot.unread{background:var(--accent)}'));
+    let apiShouldFail = true;
+    const { byId, ts, sbx } = createBtwRemoteVm(html, async (u, _init, jRes) => {
+      if (u.includes('/api/snapshot')) return jRes({ ok: false }, 503);
+      if (u.includes('/unread') && apiShouldFail) return jRes({ ok: false, error: 'server down' }, 500);
+      return jRes({ ok: true, unread: true, completedUnread: true, manualUnread: true, projectUnreadCount: 1, completedUnreadCount: 1 });
+    }, 'globalThis.__t60 = { buildConvMenuItemsHtml, toggleUnreadConversation, renderSnapshot };');
+    try {
+      const convItem = { id: 'conv-u1', title: 'Chat 1', projectId: 'proj-a', projectName: 'Project A', unread: false, completedUnread: false, status: 'idle', updatedAt: Date.now() };
+      sbx.__t60.renderSnapshot({ ok: true, sessionId: 'conv-u1', activeConversationId: 'conv-u1', currentProjectId: 'proj-a', projects: [{ id: 'proj-a', name: 'Project A', unreadCount: 0 }], conversations: [convItem], messages: [], historySource: 'dom', totalMessages: 0 });
+      assert.ok(sbx.__t60.buildConvMenuItemsHtml(convItem).includes('data-conv-act="toggle-unread"') && sbx.__t60.buildConvMenuItemsHtml(convItem).includes('标记未读'));
+      assert.ok(sbx.__t60.buildConvMenuItemsHtml({ ...convItem, unread: true }).includes('标为已读'));
+      await sbx.__t60.toggleUnreadConversation(convItem);
+      assert.equal(convItem.unread, false, '接口失败后必须回滚 unread 为 false');
+      assert.ok(!byId['conv-list'].innerHTML.includes('is-unread'), '回滚后不得残留 is-unread');
+      apiShouldFail = false;
+      await sbx.__t60.toggleUnreadConversation(convItem);
+      assert.equal(convItem.unread, true, '接口成功后应标记为 unread');
+      assert.ok(byId['conv-list'].innerHTML.includes('is-unread') && byId['conv-list'].innerHTML.includes('conv-unread-dot'));
+    } finally { for (const t of ts) clearTimeout(t); }
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+});
+
+test('P1 #59: 官方 BTW 副问题模式（主列表/归档/推送净化、步骤裁切、Phase B 创建/续聊/停止/删除、404/Toast 修复与前端 BTW 面板）', async () => {
+  const http = require('node:http');
+  const remoteMod = require('../mobile-remote');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-test-59-'));
+  const token = 'demo-btw-tok-0123456789';
+  const nowSec = new Date().toISOString();
+  const rpcLog = [];
+  let failSendOnCreate = false;
+  const parentConvs = {
+    'conv-parent-1': {
+      summary: 'Main Parent Chat', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec, stepCount: 100,
+      trajectoryMetadata: { projectId: 'proj-a' },
+      annotations: { lastUserViewTime: nowSec, sideQuestionCascadeIds: ['conv-sq-1'], sideQuestionTitles: { 'conv-sq-1': 'Side Question One' } }
+    },
+    'conv-sq-1': {
+      summary: 'Main Parent Chat', trajectoryType: 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION',
+      status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec, stepCount: 650,
+      annotations: { archived: false }
+    },
+    'conv-commit-gen': {
+      summary: 'Internal Commit Msg', trajectoryType: 'CORTEX_TRAJECTORY_TYPE_COMMIT_MESSAGE_GENERATION',
+      status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec
+    }
+  };
+  const mockLs = async (method, body) => {
+    rpcLog.push({ method, body });
+    if (method === 'GetAllCascadeTrajectories') return { trajectorySummaries: parentConvs };
+    if (method === 'StartCascade') {
+      parentConvs[body.cascadeId] = { summary: 'SQ', trajectoryType: body.trajectoryType, status: 'CASCADE_RUN_STATUS_RUNNING', lastModifiedTime: nowSec };
+      return {};
+    }
+    if (method === 'UpdateConversationAnnotations') {
+      const target = parentConvs[body.cascadeId];
+      if (target) target.annotations = { ...(target.annotations || {}), ...(body.annotations || {}) };
+      return {};
+    }
+    if (method === 'DeleteCascadeTrajectory') {
+      delete parentConvs[body.cascadeId];
+      return {};
+    }
+    if (method === 'product.v1.ConversationService/ListConversations') {
+      return { conversations: [{ id: 'conv-parent-1', annotations: { archived: false } }], nextPageToken: '' };
+    }
+    if (method === 'GetCascadeTrajectory') {
+      if (body.cascadeId === 'conv-sq-1') {
+        return {
+          numTotalSteps: 650,
+          trajectory: {
+            trajectoryId: 'traj-sq-1', status: 'CASCADE_RUN_STATUS_IDLE',
+            steps: Array.from({ length: 10 }, (_, i) => ({ type: 'CORTEX_STEP_TYPE_USER_INPUT', metadata: { sourceTrajectoryStepInfo: { cascadeId: 'conv-parent-1' } }, userInput: { items: [{ text: `parent-msg-${i}` }] } }))
+          }
+        };
+      }
+      return { trajectory: { trajectoryId: 'traj-other', status: 'CASCADE_RUN_STATUS_IDLE', steps: [] } };
+    }
+    if (method === 'GetCascadeTrajectorySteps' && body.cascadeId === 'conv-sq-1') {
+      return {
+        steps: [
+          { type: 'CORTEX_STEP_TYPE_USER_INPUT', metadata: { sourceTrajectoryStepInfo: { cascadeId: 'conv-parent-1' } }, userInput: { items: [{ text: 'inherited-tail' }] } },
+          { type: 'CORTEX_STEP_TYPE_USER_INPUT', metadata: { sourceTrajectoryStepInfo: { cascadeId: 'conv-sq-1' } }, userInput: { items: [{ text: 'Own BTW Question' }] } },
+          { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', metadata: { sourceTrajectoryStepInfo: { cascadeId: 'conv-sq-1' } }, plannerResponse: { response: 'Own BTW Answer' } }
+        ]
+      };
+    }
+    if (method === 'SendUserCascadeMessage' && failSendOnCreate) {
+      throw new Error('send failed');
+    }
+    return {};
+  };
+
+  try {
+    // 1. Catalog 净化：Side Question 与 Commit Gen 绝不泄漏进主列表/归档计数，只挂载到父会话 sideQuestions
+    const catStore = remoteMod.createSessionCatalogStore();
+    const snap = await catStore.enrichSnapshot({
+      ok: true, sessionId: 'conv-parent-1', currentProjectId: 'proj-a',
+      projects: [{ id: 'proj-a', name: 'Project A' }],
+      conversations: [
+        { id: 'conv-parent-1', title: 'Main Parent Chat', active: true, projectId: 'proj-a' },
+        { id: 'conv-sq-1', title: 'Leaked BTW' }
+      ],
+      messages: []
+    }, { stateDir: tmpDir, configDir: tmpDir, homeDir: tmpDir, localApiConnect: async () => ({ call: mockLs }) });
+    assert.deepEqual(snap.conversations.map((c) => c.id), ['conv-parent-1'], 'BTW 与内部轨迹严禁泄漏为主列表条目');
+    assert.equal(snap.conversations[0].sideQuestionCount, 1);
+    assert.equal(snap.sideQuestions?.length, 1);
+    assert.equal(snap.sideQuestions[0].id, 'conv-sq-1');
+    assert.equal(snap.sideQuestions[0].title, 'Side Question One');
+
+    const archRes = await remoteMod.listArchivedRemoteConversations({ stateDir: tmpDir, configDir: tmpDir, homeDir: tmpDir, catalogStore: catStore, callLanguageServer: mockLs });
+    assert.equal(archRes.conversations.some((c) => c.id === 'conv-sq-1'), false, 'BTW 不得进入归档列表');
+
+    // 2. 步骤裁切：精确剔除继承自父会话的前缀，保留 BTW 自身问答并支持长分叉尾段反溯
+    const slicedOnly = remoteMod.sliceSideQuestionOwnSteps([
+      { metadata: { sourceTrajectoryStepInfo: { cascadeId: 'conv-parent-1' } }, userInput: { text: 'p0' } },
+      { metadata: { sourceTrajectoryStepInfo: { cascadeId: 'conv-sq-1' } }, userInput: { text: 'q0' } },
+      { plannerResponse: { response: 'a0' } }
+    ], 'conv-sq-1', 100);
+    assert.equal(slicedOnly.startOffset, 101);
+    assert.equal(slicedOnly.steps.length, 2);
+
+    const detail = await remoteMod.fetchSideQuestionDetail('conv-sq-1', { stateDir: tmpDir, configDir: tmpDir, catalogStore: catStore, callLanguageServer: mockLs });
+    assert.equal(detail.title, 'Side Question One');
+    assert.deepEqual(detail.messages.map((m) => m.text), ['Own BTW Question', 'Own BTW Answer']);
+
+    // 3. Phase B RPC 失败回滚验证：SendUserCascadeMessage 失败时必须回滚父注释并 DeleteCascadeTrajectory
+    failSendOnCreate = true;
+    await assert.rejects(
+      () => remoteMod.createSideQuestion({ parentId: 'conv-parent-1', text: 'Should Rollback' }, { generateId: () => 'conv-sq-fail', catalogStore: catStore, catalogOptions: { stateDir: tmpDir }, callLanguageServer: mockLs }),
+      /send failed/
+    );
+    assert.ok(rpcLog.some((c) => c.method === 'DeleteCascadeTrajectory' && c.body.cascadeId === 'conv-sq-fail'));
+    assert.deepEqual(parentConvs['conv-parent-1'].annotations.sideQuestionCascadeIds, ['conv-sq-1']);
+    assert.deepEqual(parentConvs['conv-parent-1'].annotations.sideQuestionTitles, { 'conv-sq-1': 'Side Question One' });
+    failSendOnCreate = false;
+
+    // 4. HTTP 路由（鉴权 401 / CSRF 403 / 禁归档 BTW / create -> send -> stop -> delete 闭环）
+    const srv = http.createServer(remoteMod.createRemoteHttpHandler({ port: 0, token, enabledChannels: ['lan'] }, { stateDir: tmpDir, configDir: tmpDir, catalogStore: catStore, catalogOptions: { stateDir: tmpDir, configDir: tmpDir }, callLanguageServer: mockLs, fetchSnapshot: async () => snap }));
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const reqJson = (m, p, h, b = null) => httpReqJson(port, m, p, h, b);
+    try {
+      assert.equal((await reqJson('GET', '/api/side-questions?parentId=conv-parent-1', {})).status, 401);
+      assert.equal((await reqJson('POST', '/api/side-questions', { Cookie: `ag_remote_token=${token}`, Origin: 'https://evil.example' }, { parentId: 'conv-parent-1', text: 'hi' })).status, 403);
+      const okHdr = { Cookie: `ag_remote_token=${token}`, Origin: `http://127.0.0.1:${port}` };
+      assert.equal((await reqJson('POST', '/api/conversations/update', okHdr, { conversationId: 'conv-sq-1', archived: true })).status, 400);
+
+      const listHttp = await reqJson('GET', '/api/side-questions?parentId=conv-parent-1', { Cookie: `ag_remote_token=${token}` });
+      assert.equal(listHttp.status, 200); assert.equal(listHttp.json.sideQuestions[0].id, 'conv-sq-1');
+
+      const created = await reqJson('POST', '/api/side-questions', okHdr, { parentId: 'conv-parent-1', text: 'Why is X slow?' });
+      assert.equal(created.status, 200);
+      const newSqId = created.json.id;
+      assert.ok(rpcLog.some((c) => c.method === 'StartCascade' && c.body.cascadeId === newSqId && c.body.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION'));
+
+      assert.equal((await reqJson('POST', `/api/side-questions/${newSqId}/send`, okHdr, { parentId: 'conv-parent-1', text: 'Follow-up?' })).status, 200);
+      assert.equal((await reqJson('POST', `/api/side-questions/${newSqId}/send`, okHdr, { parentId: 'conv-other-parent', text: 'Mismatch' })).status, 403);
+      assert.equal((await reqJson('POST', '/api/side-questions/conv-parent-1/delete', okHdr, { confirm: true })).status, 400);
+      assert.equal((await reqJson('POST', `/api/side-questions/${newSqId}/delete`, okHdr, { parentId: 'conv-other-parent', confirm: true })).status, 403);
+      assert.equal((await reqJson('POST', `/api/side-questions/${newSqId}/stop`, okHdr, {})).status, 200);
+      assert.equal((await reqJson('POST', `/api/side-questions/${newSqId}/delete`, okHdr, { parentId: 'conv-parent-1', confirm: false })).status, 400);
+      assert.equal((await reqJson('POST', `/api/side-questions/${newSqId}/delete`, okHdr, { parentId: 'conv-parent-1', confirm: true })).status, 200);
+      assert.equal(catStore.getSideQuestionsForParent('conv-parent-1', { stateDir: tmpDir }).some((x) => x.id === newSqId), false);
+    } finally { await new Promise((r) => srv.close(r)); }
+
+    // 5. 通用 UX 修复与前端 BTW 面板 /btw 指令 VM 实测
+    const html = remoteMod.buildMobileAppHtml({ deviceName: 'DemoHost' });
+    const toastZ = Number((html.match(/\.toast\{[^}]*z-index:(\d+)/) || [])[1] || 0);
+    const dialogZ = Number((html.match(/\.conv-dialog-backdrop\{[^}]*z-index:(\d+)/) || [])[1] || 0);
+    assert.ok(toastZ > dialogZ, `.toast z-index(${toastZ}) 必须高于 .conv-dialog-backdrop(${dialogZ})`);
+
+    const fetched = [];
+    const { byId, ts, sbx } = createBtwRemoteVm(html, async (u, init, jRes) => {
+      fetched.push({ url: u, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null });
+      if (u.includes('/api/snapshot')) return jRes({ ok: false }, 503);
+      if (u.endsWith('/api/side-questions') && init?.method === 'POST') return jRes({ ok: true, id: 'conv-sq-new', parentId: 'conv-parent-1', title: 'Quick BTW' });
+      if (u.includes('/api/side-questions/') && u.includes('/messages')) return jRes({ ok: true, id: 'conv-sq-new', title: 'Quick BTW', status: 'idle', statusLabel: '空闲', busy: false, messages: [{ role: 'user', text: 'Quick BTW' }, { role: 'assistant', text: 'Answer BTW' }] });
+      return jRes({ ok: true });
+    }, 'globalThis.__t59 = { humanizeRemoteError, renderSnapshot, openBtwPanel, sendInput };');
+    try {
+      assert.equal(sbx.__t59.humanizeRemoteError('HTTP 404', '归档失败', { context: 'conversation' }).includes('找不到目标路径'), false);
+      assert.equal(sbx.__t59.humanizeRemoteError('HTTP 404', '读取失败', { context: 'file' }).includes('找不到目标路径或文件'), true);
+
+      sbx.__t59.renderSnapshot({
+        ok: true, sessionId: 'conv-parent-1', activeConversationId: 'conv-parent-1', currentProjectId: 'proj-a',
+        projects: [{ id: 'proj-a', name: 'Project A' }],
+        conversations: [{ id: 'conv-parent-1', title: 'Main Parent', active: true, sideQuestionCount: 1 }],
+        sideQuestions: [{ id: 'conv-sq-1', parentId: 'conv-parent-1', title: 'Existing BTW', status: 'idle', statusLabel: '空闲' }],
+        messages: [], historySource: 'dom', totalMessages: 0
+      });
+      assert.equal(byId['btn-btw-panel'].hidden, false);
+      assert.equal(byId['btw-top-count'].textContent, '1');
+
+      byId['input'].value = '/btw Quick BTW';
+      await sbx.__t59.sendInput();
+      assert.equal(fetched.some((f) => f.url.endsWith('/api/action')), false, '/btw 指令不得发往主对话');
+      assert.equal(fetched.some((f) => f.url.endsWith('/api/side-questions') && f.body?.text === 'Quick BTW'), true);
+      assert.equal(byId['btw-backdrop'].hidden, false);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.ok(byId['btw-messages'].innerHTML.includes('Quick BTW') && byId['btw-messages'].innerHTML.includes('Answer BTW'));
+    } finally {
+      for (const t of ts) clearTimeout(t);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('P1 #59-R4: 副问题归属 fail-closed、注释并发与部分失败处理、前端跨会话隔离', async () => {
+  const http = require('node:http');
+  const remoteMod = require('../mobile-remote');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-test-59r4-'));
+  const token = 'demo-r4-tok-0123456789';
+  const nowSec = new Date().toISOString();
+  try {
+    const catStore = remoteMod.createSessionCatalogStore();
+    const convs = {
+      'conv-parent-1': {
+        summary: 'Parent 1', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec,
+        trajectoryMetadata: { projectId: 'proj-a' },
+        annotations: { sideQuestionCascadeIds: ['conv-sq-1'], sideQuestionTitles: { 'conv-sq-1': 'SQ One' } }
+      },
+      'conv-sq-1': {
+        summary: 'Parent 1', trajectoryType: 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION',
+        status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec
+      },
+      'conv-sq-orphan': {
+        summary: 'Orphan', trajectoryType: 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION',
+        status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec
+      }
+    };
+    const rpcs = [];
+    let flags = { failTraj: false, failAnn: false, failSend: false, annDelay: 0, failSendIds: new Set() };
+    const ls = async (method, body) => {
+      rpcs.push({ method, body });
+      if (method === 'GetAllCascadeTrajectories') {
+        if (flags.failTraj) throw new Error('ls unavailable');
+        return { trajectorySummaries: structuredClone(convs) };
+      }
+      if (method === 'StartCascade') {
+        convs[body.cascadeId] = { summary: 'SQ', trajectoryType: body.trajectoryType, status: 'CASCADE_RUN_STATUS_RUNNING', lastModifiedTime: nowSec };
+        return {};
+      }
+      if (method === 'UpdateConversationAnnotations') {
+        if (flags.annDelay) await new Promise((r) => setTimeout(r, flags.annDelay));
+        if (flags.failAnn) throw new Error('ann write failed');
+        if (convs[body.cascadeId]) {
+          convs[body.cascadeId].annotations = { ...(convs[body.cascadeId].annotations || {}), ...body.annotations };
+        }
+        return {};
+      }
+      if (method === 'SendUserCascadeMessage') {
+        if (flags.failSend || flags.failSendIds.has(body.cascadeId)) throw new Error('send rpc failed');
+        return {};
+      }
+      if (method === 'DeleteCascadeTrajectory') {
+        delete convs[body.cascadeId];
+        return {};
+      }
+      return {};
+    };
+    const baseOpts = { catalogStore: catStore, catalogOptions: { stateDir: tmpDir }, callLanguageServer: ls };
+
+    // (a) assertSideQuestionOwnership fail-closed: GetAllCascadeTrajectories 失败、父缺失/隐藏、以及暖缓存后父失效/撤销映射
+    flags.failTraj = true;
+    await assert.rejects(() => remoteMod.sendSideQuestionMessage('conv-sq-unverified', { text: 'hi' }, baseOpts), /ls unavailable/);
+    await assert.rejects(() => remoteMod.stopSideQuestion('conv-sq-unverified', baseOpts), /ls unavailable/);
+    await assert.rejects(() => remoteMod.deleteSideQuestion('conv-sq-unverified', { confirm: true }, baseOpts), /ls unavailable/);
+    flags.failTraj = false;
+    await assert.rejects((() => remoteMod.sendSideQuestionMessage('conv-sq-1', { parentId: 'conv-missing-parent', text: 'hi' }, baseOpts)), (e) => e.status === 404);
+    await assert.rejects((() => remoteMod.stopSideQuestion('conv-sq-1', { ...baseOpts, parentId: 'conv-missing-parent' })), (e) => e.status === 404);
+    await assert.rejects((() => remoteMod.deleteSideQuestion('conv-sq-1', { parentId: 'conv-missing-parent', confirm: true }, baseOpts)), (e) => e.status === 404);
+
+    // 暖缓存后父缺失 / 父隐藏 / 父撤销映射仍必须拦截，不得调用操作 RPC
+    catStore.upsertSideQuestion('conv-parent-1', { id: 'conv-sq-1', title: 'SQ One', status: 'idle' }, { stateDir: tmpDir });
+    const origParent1 = convs['conv-parent-1'];
+    for (const [expSt, mockP, optP] of [
+      [404, null, false],
+      [404, { trajectoryType: 'CORTEX_TRAJECTORY_TYPE_COMMIT_MESSAGE_GENERATION', annotations: { sideQuestionCascadeIds: ['conv-sq-1'] } }, true],
+      [403, { summary: 'Parent 1', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec, annotations: { sideQuestionCascadeIds: [], sideQuestionTitles: {} } }, false]
+    ]) {
+      if (mockP) convs['conv-parent-1'] = mockP;
+      else delete convs['conv-parent-1'];
+      await assert.rejects(() => remoteMod.sendSideQuestionMessage('conv-sq-1', { parentId: 'conv-parent-1', text: 'hi' }, baseOpts), (e) => e.status === expSt);
+      await assert.rejects(() => remoteMod.stopSideQuestion('conv-sq-1', optP ? { ...baseOpts, parentId: 'conv-parent-1' } : baseOpts), (e) => e.status === expSt);
+      await assert.rejects(() => remoteMod.deleteSideQuestion('conv-sq-1', { parentId: 'conv-parent-1', confirm: true }, baseOpts), (e) => e.status === expSt);
+    }
+    convs['conv-parent-1'] = origParent1;
+    // 未传 parentId + 冷缓存 + 活体注释无归属的孤儿副问题：读取/续聊/停止/删除全部拒绝且不调操作 RPC
+    await assert.rejects(() => remoteMod.fetchSideQuestionDetail('conv-sq-orphan', baseOpts), (e) => e.status === 403);
+    await assert.rejects(() => remoteMod.sendSideQuestionMessage('conv-sq-orphan', { text: 'hi' }, baseOpts), (e) => e.status === 403);
+    await assert.rejects(() => remoteMod.stopSideQuestion('conv-sq-orphan', baseOpts), (e) => e.status === 403);
+    await assert.rejects(() => remoteMod.deleteSideQuestion('conv-sq-orphan', { confirm: true }, baseOpts), (e) => e.status === 403);
+    assert.equal(rpcs.some((c) => ['GetCascadeTrajectory', 'SendUserCascadeMessage', 'CancelCascadeInvocation', 'DeleteCascadeTrajectory'].includes(c.method)), false);
+
+    // (b) createSideQuestion 注释写入失败 / 发送+回滚失败 / deleteSideQuestion 清理部分失败 (HTTP 502)
+    flags.failAnn = true;
+    await assert.rejects(
+      () => remoteMod.createSideQuestion({ parentId: 'conv-parent-1', text: 'Q ann fail' }, { ...baseOpts, generateId: () => 'conv-sq-ann-fail' }),
+      (e) => e.annotationWriteFailed === true
+    );
+    assert.ok(rpcs.some((c) => c.method === 'DeleteCascadeTrajectory' && c.body.cascadeId === 'conv-sq-ann-fail'));
+    assert.equal(rpcs.some((c) => c.method === 'SendUserCascadeMessage' && c.body.cascadeId === 'conv-sq-ann-fail'), false);
+    flags.failAnn = false;
+
+    const failSendThenAnnLs = async (m, b) => {
+      if (m === 'UpdateConversationAnnotations' && Array.isArray(b.annotations?.sideQuestionCascadeIds) && !b.annotations.sideQuestionCascadeIds.includes('conv-sq-rb-fail')) {
+        throw new Error('rollback ann failed');
+      }
+      return ls(m, b);
+    };
+    flags.failSend = true;
+    await assert.rejects(
+      () => remoteMod.createSideQuestion({ parentId: 'conv-parent-1', text: 'Q rb fail' }, { ...baseOpts, callLanguageServer: failSendThenAnnLs, generateId: () => 'conv-sq-rb-fail' }),
+      (e) => e.rollbackAnnotationFailed === true
+    );
+    flags.failSend = false;
+    convs['conv-parent-1'].annotations = { sideQuestionCascadeIds: ['conv-sq-1'], sideQuestionTitles: { 'conv-sq-1': 'SQ One' } };
+
+    // deleteSideQuestion 部分失败（轨迹已删但清理父注释失败 -> HTTP 502）
+    const handler = remoteMod.createRemoteHttpHandler(
+      { port: 0, token, enabledChannels: ['lan'] },
+      { stateDir: tmpDir, configDir: tmpDir, catalogStore: catStore, catalogOptions: { stateDir: tmpDir }, callLanguageServer: async (m, b) => {
+        if (m === 'UpdateConversationAnnotations') throw new Error('clean ann failed');
+        return ls(m, b);
+      } }
+    );
+    const srv = http.createServer(handler);
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    try {
+      const delRes = await httpReqJson(port, 'POST', '/api/side-questions/conv-sq-1/delete', { Cookie: `ag_remote_token=${token}`, Origin: `http://127.0.0.1:${port}` }, { parentId: 'conv-parent-1', confirm: true });
+      assert.equal(delRes.status, 502);
+      assert.equal(delRes.json.partialSuccess, true);
+      assert.equal(delRes.json.deleted, true);
+      assert.equal(delRes.json.annotationCleanupFailed, true);
+    } finally { await new Promise((r) => srv.close(r)); }
+    convs['conv-parent-1'].annotations = { sideQuestionCascadeIds: ['conv-sq-1'], sideQuestionTitles: { 'conv-sq-1': 'SQ One' } };
+    convs['conv-sq-1'] = { summary: 'Parent 1', trajectoryType: 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowSec };
+
+    // (c) 并发 createSideQuestion：按父会话串行 + 原子补偿保留成功兄弟映射
+    flags.annDelay = 5;
+    flags.failSendIds = new Set(['conv-sq-b']);
+    const [resA, resB] = await Promise.allSettled([
+      remoteMod.createSideQuestion({ parentId: 'conv-parent-1', text: 'Alpha BTW' }, { ...baseOpts, generateId: () => 'conv-sq-a' }),
+      remoteMod.createSideQuestion({ parentId: 'conv-parent-1', text: 'Beta BTW' }, { ...baseOpts, generateId: () => 'conv-sq-b' })
+    ]);
+    flags.annDelay = 0;
+    flags.failSendIds.clear();
+    assert.equal(resA.status, 'fulfilled');
+    assert.equal(resB.status, 'rejected');
+    assert.ok(convs['conv-parent-1'].annotations.sideQuestionCascadeIds.includes('conv-sq-1'));
+    assert.ok(convs['conv-parent-1'].annotations.sideQuestionCascadeIds.includes('conv-sq-a'));
+    assert.equal(convs['conv-parent-1'].annotations.sideQuestionTitles['conv-sq-a'], 'Alpha BTW');
+    assert.equal(convs['conv-parent-1'].annotations.sideQuestionCascadeIds.includes('conv-sq-b'), false);
+
+    // (d) 前端 VM：切换父会话自动加载已打开 BTW 面板，异步响应不污染新会话
+    const html = remoteMod.buildMobileAppHtml({ deviceName: 'DemoHost' });
+    const msgFetches = []; const createResolvers = []; const sendResolvers = []; const stopResolvers = []; const delResolvers = [];
+    let sq1Running = false; let failCreate = false;
+    const { byId, memS, ts, sbx, jRes } = createBtwRemoteVm(html, async (u, init, jr) => {
+      if (u.includes('/api/snapshot')) return jr({ ok: false }, 503);
+      if (u.includes('/api/side-questions/') && u.includes('/messages')) {
+        msgFetches.push(u);
+        const id = u.includes('conv-sq-newer') ? 'conv-sq-newer' : (u.includes('conv-sq-2') ? 'conv-sq-2' : 'conv-sq-1');
+        const run = id === 'conv-sq-1' && sq1Running;
+        return jr({ ok: true, id, title: id, status: run ? 'running' : 'idle', statusLabel: run ? '运行中' : '空闲', busy: run, messages: [{ role: 'user', text: 'Msg ' + id }] });
+      }
+      if (u.endsWith('/api/side-questions') && init?.method === 'POST') return failCreate ? jr({ ok: false, error: 'create err' }, 500) : new Promise((r) => createResolvers.push(r));
+      if (u.includes('/send') && init?.method === 'POST') return new Promise((r) => sendResolvers.push(r));
+      if (u.includes('/stop') && init?.method === 'POST') return new Promise((r) => stopResolvers.push(r));
+      if (u.includes('/delete') && init?.method === 'POST') return new Promise((r) => delResolvers.push(r));
+      return jr({ ok: true });
+    }, 'globalThis.__r4 = { renderSnapshot, applySelectedConversation, openBtwPanel, sendBtwPrompt, openDeleteBtwConfirmDialog, sendInput, getState: () => ({ btwParentId, activeBtwId, btwList, btwDetailCache }) };');
+    const snap1 = {
+      ok: true, sessionId: 'conv-parent-1', activeConversationId: 'conv-parent-1', currentProjectId: 'proj-a',
+      projects: [{ id: 'proj-a', name: 'Project A' }], conversations: [{ id: 'conv-parent-1', title: 'P1', active: true }],
+      sideQuestions: [{ id: 'conv-sq-1', parentId: 'conv-parent-1', title: 'SQ One', status: 'running', statusLabel: '运行中' }], messages: [], historySource: 'dom', totalMessages: 0
+    };
+    const snap2 = {
+      ok: true, sessionId: 'conv-parent-2', activeConversationId: 'conv-parent-2', currentProjectId: 'proj-a',
+      projects: [{ id: 'proj-a', name: 'Project A' }], conversations: [{ id: 'conv-parent-2', title: 'P2', active: true }],
+      sideQuestions: [{ id: 'conv-sq-2', parentId: 'conv-parent-2', title: 'SQ Two', status: 'idle', statusLabel: '空闲' }], messages: [], historySource: 'dom', totalMessages: 0
+    };
+    try {
+      sbx.__r4.renderSnapshot(snap1);
+      sbx.__r4.openBtwPanel();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(byId['btw-messages'].innerHTML.includes('Msg conv-sq-1'));
+
+      // 切换父会话 -> 自动加载 conv-sq-2，而不是卡在骨架屏
+      sbx.__r4.renderSnapshot(snap2);
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(msgFetches.some((u) => u.includes('conv-sq-2/messages')));
+      assert.ok(byId['btw-messages'].innerHTML.includes('Msg conv-sq-2'));
+
+      // A->B->A 往返切换期间：旧 create / send / stop 均不得清空新输入或覆盖当前状态，且旧响应晚于新请求返回也被拦截
+      sbx.__r4.renderSnapshot(snap1);
+      await new Promise((r) => setTimeout(r, 10));
+      const pOldCreate = sbx.__r4.sendBtwPrompt('Old Create');
+      await new Promise((r) => setTimeout(r, 5));
+      sbx.__r4.renderSnapshot(snap2);
+      sbx.__r4.renderSnapshot(snap1);
+      byId['btw-input'].value = 'Keep Draft';
+      const pNewCreate = sbx.__r4.sendBtwPrompt('New Create');
+      await new Promise((r) => setTimeout(r, 5));
+      createResolvers[1](jRes({ ok: true, id: 'conv-sq-newer', parentId: 'conv-parent-1', title: 'New Create' }));
+      await pNewCreate;
+      createResolvers[0](jRes({ ok: true, id: 'conv-sq-older', parentId: 'conv-parent-1', title: 'Old Create' }));
+      await pOldCreate;
+      assert.equal(byId['btw-input'].value, 'Keep Draft');
+      assert.equal(sbx.__r4.getState().activeBtwId, 'conv-sq-newer');
+      assert.equal(sbx.__r4.getState().btwList.some((x) => x.id === 'conv-sq-older'), false);
+
+      sbx.__r4.renderSnapshot(snap2);
+      sbx.__r4.renderSnapshot(snap1);
+      await new Promise((r) => setTimeout(r, 10));
+      byId['btw-input'].value = 'Follow RoundTrip';
+      const pSendRt = sbx.__r4.sendBtwPrompt();
+      await new Promise((r) => setTimeout(r, 5));
+      sbx.__r4.renderSnapshot(snap2);
+      sbx.__r4.renderSnapshot(snap1);
+      byId['btw-input'].value = 'New Draft';
+      sendResolvers[0](jRes({ ok: true, id: 'conv-sq-1', status: 'running' }));
+      await pSendRt;
+      assert.equal(byId['btw-input'].value, 'New Draft');
+      assert.equal(byId['btw-messages'].innerHTML.includes('Follow RoundTrip'), false);
+
+      // 停止分支 A->B->A 世代校验
+      sq1Running = true; sbx.__r4.renderSnapshot(snap2); sbx.__r4.renderSnapshot(snap1);
+      await new Promise((r) => setTimeout(r, 10));
+      byId['btw-input'].value = ''; msgFetches.length = 0;
+      const pStopRt = sbx.__r4.sendBtwPrompt();
+      await new Promise((r) => setTimeout(r, 5));
+      sbx.__r4.renderSnapshot(snap2); sbx.__r4.renderSnapshot(snap1); msgFetches.length = 0;
+      stopResolvers[0](jRes({ ok: true, stopped: true }));
+      await pStopRt;
+      assert.equal(msgFetches.length, 0);
+
+      // openDeleteBtwConfirmDialog 延迟删除期间切会话 + 开新弹窗，旧删除响应不得关闭新弹窗或改写新会话 btwList
+      sbx.__r4.openDeleteBtwConfirmDialog({ id: 'conv-sq-1', title: 'SQ One' });
+      const pDelClick = byId['btw-del-confirm'].click();
+      await new Promise((r) => setTimeout(r, 5));
+      sbx.__r4.renderSnapshot(snap2);
+      sbx.__r4.openDeleteBtwConfirmDialog({ id: 'conv-sq-2', title: 'SQ Two' });
+      const newDialogToken = byId['conv-dialog-backdrop'].dataset.dialogToken;
+      delResolvers[0](jRes({ ok: true, deleted: true }));
+      await pDelClick;
+      assert.equal(byId['conv-dialog-backdrop'].hidden, false);
+      assert.equal(byId['conv-dialog-backdrop'].dataset.dialogToken, newDialogToken);
+      assert.ok(byId['conv-dialog-backdrop'].innerHTML.includes('SQ Two'));
+      assert.equal(sbx.__r4.getState().btwParentId, 'conv-parent-2');
+      assert.ok(sbx.__r4.getState().btwList.some((x) => x.id === 'conv-sq-2'));
+
+      // /btw 分支草稿保护：__new__ 拒绝、请求失败保留、清空重输相同文本保护与 btw-input 修订号校验
+      sbx.__r4.applySelectedConversation('__new__');
+      sbx.__r4.renderSnapshot({ ok: true, isNewConversation: true, sessionId: '__new__', projects: [], conversations: [], messages: [] });
+      byId['input'].value = '/btw Wait'; await byId['input'].emit('input');
+      await sbx.__r4.sendInput();
+      assert.equal(byId['input'].value, '/btw Wait'); assert.equal(memS.get('ag_remote_draft_v1:__new__'), '/btw Wait');
+
+      sbx.__r4.applySelectedConversation('conv-parent-1');
+      sbx.__r4.renderSnapshot(snap1); failCreate = true;
+      byId['input'].value = '/btw Fail'; await byId['input'].emit('input');
+      await sbx.__r4.sendInput();
+      assert.equal(byId['input'].value, '/btw Fail'); assert.equal(memS.get('ag_remote_draft_v1:conv-parent-1'), '/btw Fail');
+
+      failCreate = false; byId['input'].value = '/btw Same Text'; await byId['input'].emit('input');
+      const pSlash = sbx.__r4.sendInput(); await new Promise((r) => setTimeout(r, 5));
+      byId['input'].value = ''; await byId['input'].emit('input');
+      byId['input'].value = '/btw Same Text'; await byId['input'].emit('input');
+      createResolvers.pop()(jRes({ ok: true, id: 'conv-sq-slash', parentId: 'conv-parent-1', title: 'Same Text' }));
+      await pSlash;
+      assert.equal(byId['input'].value, '/btw Same Text'); assert.equal(memS.get('ag_remote_draft_v1:conv-parent-1'), '/btw Same Text');
+
+      // btw-input 修订号校验：新建与续聊延迟成功时若用户清空白/编辑或重输相同文本，均不清空新输入
+      sbx.__r4.openBtwPanel({ composeNew: true });
+      byId['btw-input'].value = 'Btw Create Edit'; await byId['btw-input'].emit('input');
+      const pBtwNew = sbx.__r4.sendBtwPrompt(); await new Promise((r) => setTimeout(r, 5));
+      byId['btw-input'].value = ''; await byId['btw-input'].emit('input');
+      byId['btw-input'].value = 'Btw Create Edit'; await byId['btw-input'].emit('input');
+      createResolvers.pop()(jRes({ ok: true, id: 'conv-sq-new2', parentId: 'conv-parent-1', title: 'Btw Create Edit' }));
+      await pBtwNew;
+      assert.equal(byId['btw-input'].value, 'Btw Create Edit');
+
+      byId['btw-input'].value = 'Btw Follow Edit'; await byId['btw-input'].emit('input');
+      const pBtwSend = sbx.__r4.sendBtwPrompt(); await new Promise((r) => setTimeout(r, 5));
+      byId['btw-input'].value = 'Btw Follow Draft New'; await byId['btw-input'].emit('input');
+      sendResolvers.pop()(jRes({ ok: true, id: 'conv-sq-new2', status: 'running' }));
+      await pBtwSend;
+      assert.equal(byId['btw-input'].value, 'Btw Follow Draft New');
+
+      // sendInput /btw 连续调用与 openBtwPanel 重试互斥：仅产生 1 次创建请求
+      const c0 = createResolvers.length;
+      byId['input'].value = '/btw Dedup One';
+      const pi1 = sbx.__r4.sendInput();
+      const pi2 = sbx.__r4.sendInput();
+      sbx.__r4.openBtwPanel({ composeNew: true });
+      const pi3 = sbx.__r4.sendInput();
+      await new Promise((r) => setTimeout(r, 5));
+      assert.equal(createResolvers.length - c0, 1);
+      createResolvers.pop()(jRes({ ok: true, id: 'conv-sq-dedup', parentId: 'conv-parent-1', title: 'Dedup One' }));
+      await Promise.all([pi1, pi2, pi3]);
+
+      // 运行中追问等待期间清空并按 Cmd+Enter 停止：不中断 seq，原请求收尾复位按钮，随后可正常停止
+      sq1Running = true; sbx.__r4.renderSnapshot(snap1);
+      await new Promise((r) => setTimeout(r, 10));
+      const st0 = stopResolvers.length;
+      byId['btw-input'].value = 'Inflight Follow';
+      const pRun = sbx.__r4.sendBtwPrompt();
+      byId['btw-input'].value = ''; await byId['btw-input'].emit('input');
+      assert.equal(await sbx.__r4.sendBtwPrompt(), false);
+      assert.equal(stopResolvers.length, st0);
+      sendResolvers.pop()(jRes({ ok: true, id: 'conv-sq-1', status: 'running' }));
+      await pRun;
+      assert.equal(byId['btw-send-btn'].disabled, false);
+      const pRealStop = sbx.__r4.sendBtwPrompt();
+      await new Promise((r) => setTimeout(r, 5));
+      assert.equal(stopResolvers.length, st0 + 1);
+      stopResolvers.pop()(jRes({ ok: true, stopped: true }));
+      await pRealStop;
+      assert.equal(byId['btw-send-btn'].disabled, false);
+    } finally {
+      for (const t of ts) clearTimeout(t);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('P1 #61: 侧边栏按项目视图将不含归档会话的空项目自动折叠收纳至底部，排序态平铺且恢复/新建后自动回主列表', async () => {
+  const remoteMod = require('../mobile-remote.js');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-empty-proj-collapse-'));
+  try {
+    const configDir = path.join(tmpRoot, 'cfg');
+    const stateDir = path.join(tmpRoot, 'state');
+    const projDir = path.join(configDir, 'projects');
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.mkdirSync(stateDir, { recursive: true });
+
+    const dirActive = path.join(tmpRoot, 'ws-active');
+    const dirArchOnly = path.join(tmpRoot, 'ws-arch-only');
+    const dirZero = path.join(tmpRoot, 'ws-zero');
+    fs.mkdirSync(dirActive, { recursive: true });
+    fs.mkdirSync(dirArchOnly, { recursive: true });
+    fs.mkdirSync(dirZero, { recursive: true });
+
+    for (const [id, name, ws] of [
+      ['proj-active', 'ActiveProj', dirActive],
+      ['proj-arch-only', 'ArchOnlyProj', dirArchOnly],
+      ['proj-zero', 'ZeroProj', dirZero]
+    ]) {
+      fs.writeFileSync(path.join(projDir, `${id}.json`), JSON.stringify({
+        id,
+        name,
+        workspacePaths: [ws],
+        createdAt: '2026-11-29T00:00:00Z'
+      }), 'utf8');
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    let includeRestoredConv = false;
+    let includeZeroConv = false;
+    const mockCall = async (method) => {
+      if (method === 'ListProjects') return { projectIds: ['proj-active', 'proj-arch-only', 'proj-zero'] };
+      if (method === 'ListConversations') {
+        const list = [
+          { conversationId: 'conv-act-1', projectId: 'proj-active', title: 'Active Conv', archived: false, lastUpdatedAt: new Date(nowSec * 1000).toISOString() },
+          { conversationId: 'conv-act-arch', projectId: 'proj-active', title: 'Active Archived', archived: true, lastUpdatedAt: new Date((nowSec - 10) * 1000).toISOString() },
+          { conversationId: 'conv-only-arch', projectId: 'proj-arch-only', title: 'Archived Only', archived: !includeRestoredConv, lastUpdatedAt: new Date((nowSec - 20) * 1000).toISOString() }
+        ];
+        if (includeZeroConv) {
+          list.push({ conversationId: 'conv-zero-1', projectId: 'proj-zero', title: 'Zero First', archived: false, lastUpdatedAt: new Date(nowSec * 1000).toISOString() });
+        }
+        return { conversations: list };
+      }
+      if (method === 'GetAllCascadeTrajectories') {
+        const trajectorySummaries = {
+          'conv-act-1': {
+            summary: 'Active Conv',
+            lastModifiedTime: new Date(nowSec * 1000).toISOString(),
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            trajectoryMetadata: { projectId: 'proj-active', workspaces: [{ workspaceFolderAbsoluteUri: `file://${dirActive}` }] }
+          },
+          'conv-act-arch': {
+            summary: 'Active Archived',
+            lastModifiedTime: new Date((nowSec - 10) * 1000).toISOString(),
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            annotations: { archived: true },
+            trajectoryMetadata: { projectId: 'proj-active', archived: true, workspaces: [{ workspaceFolderAbsoluteUri: `file://${dirActive}` }] }
+          },
+          'conv-only-arch': {
+            summary: 'Archived Only',
+            lastModifiedTime: new Date((nowSec - 20) * 1000).toISOString(),
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            annotations: { archived: !includeRestoredConv },
+            trajectoryMetadata: { projectId: 'proj-arch-only', archived: !includeRestoredConv, workspaces: [{ workspaceFolderAbsoluteUri: `file://${dirArchOnly}` }] }
+          }
+        };
+        if (includeZeroConv) {
+          trajectorySummaries['conv-zero-1'] = {
+            summary: 'Zero First',
+            lastModifiedTime: new Date(nowSec * 1000).toISOString(),
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            trajectoryMetadata: { projectId: 'proj-zero', workspaces: [{ workspaceFolderAbsoluteUri: `file://${dirZero}` }] }
+          };
+        }
+        return { trajectorySummaries };
+      }
+      return {};
+    };
+    const mockConnect = async () => ({ call: mockCall });
+
+    const catStore = remoteMod.createSessionCatalogStore();
+    const snap1 = await remoteMod.enrichSnapshotWithCatalog({
+      ok: true,
+      sessionId: 'conv-act-1',
+      currentProjectId: 'proj-active',
+      currentProjectName: 'ActiveProj',
+      conversations: [],
+      projects: []
+    }, { stateDir, configDir, catalogStore: catStore, localApiConnect: mockConnect, bypassCache: true });
+
+    const pAct = snap1.projects.find((p) => p.id === 'proj-active');
+    const pArch = snap1.projects.find((p) => p.id === 'proj-arch-only');
+    const pZero = snap1.projects.find((p) => p.id === 'proj-zero');
+    assert.equal(pAct?.conversationCount, 1, '已归档会话不得计入活跃项目计数');
+    assert.equal(pAct?.isEmpty, false);
+    assert.equal(pArch?.conversationCount, 0, '仅含归档会话的项目活跃计数必须为 0');
+    assert.equal(pArch?.isEmpty, true, '仅含归档会话的项目必须判定为空项目');
+    assert.equal(pZero?.conversationCount, 0);
+    assert.equal(pZero?.isEmpty, true);
+
+    // 客户端 UI 集成校验：正常折叠收纳、点击展开/收起、排序态全量平铺、恢复与新建后回主列表
+    const html = remoteMod.buildMobileAppHtml();
+    const cssMatch = html.match(/<style>([\s\S]*?)<\/style>/);
+    const mainMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(cssMatch && mainMatch);
+    assert.ok(cssMatch[1].includes('.proj-empty-sec{') && cssMatch[1].includes('.proj-empty-toggle{'));
+
+    let liveSnap = snap1;
+    const envUi = createDomEnv();
+    const uiTimers = new Set();
+    const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+    assert.ok(bodyMatch);
+    envUi.doc.body.innerHTML = bodyMatch[1];
+    envUi.win.innerWidth = 1200;
+    envUi.win.innerHeight = 800;
+    envUi.win.AbortController = AbortController;
+    envUi.win.location = { pathname: '/', search: '?token=testtok', protocol: 'http:', reload() {} };
+    envUi.win.history = { replaceState() {} };
+    envUi.sandbox.location = envUi.win.location;
+    envUi.sandbox.history = envUi.win.history;
+    envUi.sandbox.AbortController = AbortController;
+    envUi.sandbox.URLSearchParams = URLSearchParams;
+    envUi.sandbox.setTimeout = (fn, ms) => {
+      const t = setTimeout(() => { uiTimers.delete(t); fn(); }, Math.min(Number(ms) || 0, 20));
+      uiTimers.add(t);
+      return t;
+    };
+    envUi.sandbox.clearTimeout = (t) => { uiTimers.delete(t); clearTimeout(t); };
+    envUi.sandbox.fetch = async (rawUrl) => {
+      const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+      const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+      if (u.pathname === '/api/snapshot') {
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => liveSnap };
+      }
+      if (u.pathname === '/api/conversations') {
+        const pid = u.searchParams.get('projectId') || '';
+        const items = (liveSnap.conversations || []).filter((c) => !pid || (c.projectId || 'ungrouped') === pid);
+        return {
+          ok: true,
+          status: 200,
+          headers: jsonHeaders,
+          json: async () => ({ ok: true, total: items.length, conversations: items, projects: liveSnap.projects })
+        };
+      }
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+    };
+
+    try {
+      vm.runInContext(mainMatch[1], envUi.sandbox);
+      await new Promise((r) => setTimeout(r, 40));
+
+    const convListEl = envUi.doc.getElementById('conv-list');
+    // 1. 仅 proj-active 留在主列表，proj-arch-only 与 proj-zero 收进底部 .proj-empty-sec 并默认折叠
+    assert.ok(convListEl.querySelector('button[data-proj-toggle="proj-active"]'), '有活跃会话的项目应在主列表中直接展示');
+    const sec1 = convListEl.querySelector('.proj-empty-sec');
+    const secToggle1 = convListEl.querySelector('.proj-empty-toggle');
+    assert.ok(sec1 && secToggle1, '存在空项目时底部应渲染 .proj-empty-sec');
+    assert.equal(secToggle1.getAttribute('aria-expanded'), 'false', '底部空项目组默认应折叠');
+    assert.equal((secToggle1.querySelector('.proj-count')?.textContent || '').trim(), '2');
+    assert.equal(convListEl.querySelector('button[data-proj-toggle="proj-arch-only"]'), null, '默认折叠时不应展开空项目节点');
+    assert.equal(convListEl.querySelector('button[data-proj-toggle="proj-zero"]'), null);
+
+    // 确认空项目区位于主列表所有 .proj-group 最底部
+    const mainIdx = convListEl.innerHTML.indexOf('data-proj-group-id="proj-active"');
+    const emptySecIdx = convListEl.innerHTML.indexOf('class="proj-empty-sec"');
+    assert.ok(mainIdx >= 0 && emptySecIdx > mainIdx, '空项目折叠组必须位于项目列表最底部');
+
+    // 2. 点击展开空项目折叠组：保留各空项目的 + 与编辑按钮，再点一次重新收起
+    secToggle1.click();
+    assert.equal(convListEl.querySelector('.proj-empty-toggle')?.getAttribute('aria-expanded'), 'true');
+    assert.ok(convListEl.querySelector('button[data-proj-toggle="proj-arch-only"]'));
+    assert.ok(convListEl.querySelector('button[data-proj-toggle="proj-zero"]'));
+    assert.ok(convListEl.querySelector('button[data-new-proj="proj-arch-only"]'), '空项目展开后应保留 + 新建对话按钮');
+    assert.ok(convListEl.querySelector('button[data-edit-proj="proj-zero"]'), '空项目展开后应保留编辑项目按钮');
+    assert.equal(convListEl.querySelector('.proj-empty-body [data-proj-drag-handle]'), null, '常规浏览空项目区内不展示拖拽手柄');
+
+    convListEl.querySelector('.proj-empty-toggle').click();
+    assert.equal(convListEl.querySelector('.proj-empty-toggle')?.getAttribute('aria-expanded'), 'false');
+    assert.equal(convListEl.querySelector('button[data-proj-toggle="proj-arch-only"]'), null);
+
+    // 3. 排序态平铺显示全量项目且不藏匿空项目；退出排序后恢复底部空项目折叠区
+    const projSortHooks = envUi.win.__projSortHooks || envUi.sandbox.__projSortHooks;
+    projSortHooks.setSortMode(true);
+    assert.equal(convListEl.querySelector('.proj-empty-sec'), null, '排序态下不得再分隔隐藏空项目');
+    assert.deepEqual(
+      Array.from(projSortHooks.getOrderedProjectIds()).sort(),
+      ['proj-active', 'proj-arch-only', 'proj-zero']
+    );
+    assert.ok(convListEl.querySelector('button[data-proj-toggle="proj-arch-only"]'));
+    assert.ok(convListEl.querySelector('button[data-proj-toggle="proj-zero"]'));
+    projSortHooks.setSortMode(false);
+    assert.ok(convListEl.querySelector('.proj-empty-sec'), '退出排序态应恢复底部空项目折叠组');
+
+    // 4. 从归档箱恢复对话回 proj-arch-only 后自动回到主列表，底部空项目计数降为 1
+    includeRestoredConv = true;
+    liveSnap = await remoteMod.enrichSnapshotWithCatalog({
+      ok: true,
+      sessionId: 'conv-act-1',
+      currentProjectId: 'proj-active',
+      currentProjectName: 'ActiveProj',
+      conversations: [],
+      projects: []
+    }, { stateDir, configDir, catalogStore: catStore, localApiConnect: mockConnect, bypassCache: true });
+    projSortHooks.renderSnapshot(liveSnap);
+    assert.ok(convListEl.querySelector('button[data-proj-toggle="proj-arch-only"]'), '恢复归档对话后 proj-arch-only 应自动回到主列表');
+    assert.equal((convListEl.querySelector('.proj-empty-toggle .proj-count')?.textContent || '').trim(), '1');
+
+    // 5. proj-zero 也有活跃对话后，底部空项目折叠区自动消失
+    includeZeroConv = true;
+    liveSnap = await remoteMod.enrichSnapshotWithCatalog({
+      ok: true,
+      sessionId: 'conv-act-1',
+      currentProjectId: 'proj-active',
+      currentProjectName: 'ActiveProj',
+      conversations: [],
+      projects: []
+    }, { stateDir, configDir, catalogStore: catStore, localApiConnect: mockConnect, bypassCache: true });
+      projSortHooks.renderSnapshot(liveSnap);
+      assert.equal(convListEl.querySelector('.proj-empty-sec'), null, '当不存在任何空项目时底部空项目折叠组应自动消失');
+    } finally {
+      for (const t of uiTimers) clearTimeout(t);
+      uiTimers.clear();
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
