@@ -48,7 +48,7 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
   <img src="../assets/mobile-preview.jpg" alt="Mobile PWA remote control preview" width="88%">
 </p>
 
-- **Scan and go, feels like a native app**: Scan the QR code under **`📱 Remote`** and add to your iOS/Android Home Screen for full-screen use, swipe between chats, send images/files, and receive Web Push alerts with Home Screen badges (with optional content privacy hiding).
+- **Scan and go, feels like a native app**: Scan the QR code under **`📱 Remote`** and add to your iOS/Android Home Screen for full-screen use, swipe between chats, one-tap copy for replies and code blocks, send images/files, and receive Web Push alerts with Home Screen badges (with optional content privacy hiding).
 - **Zero-lag multi-chat switching**: Direct millisecond connection on local Wi-Fi and fast encrypted routing outside; switch smoothly across long conversations without interrupting active desktop tasks.
 - **Tap real question & permission cards on mobile**: Answer single-select, multi-select, custom write-in questions, and permission prompts directly from your phone — **even when your desktop window is open on a different conversation**.
 - **Complete workspace & queue control**: Browse and reorder grouped projects, create or edit multi-folder workspaces, preview files/code/pages, switch models & reasoning depth, and send/edit/cancel queued messages (adaptive two-column desktop view; `Enter` for newline, `Cmd/Ctrl + Enter` to send).
