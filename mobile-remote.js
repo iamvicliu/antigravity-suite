@@ -658,7 +658,9 @@ function buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, isBlankWorksp
     pendingApprovals: [],
     pendingPrompts: [],
     queuedMessages: [],
-    busy: false
+    busy: false,
+    busySignal: '',
+    strongDomBusy: false
   };
 }
 
@@ -3612,6 +3614,8 @@ function createSessionCatalogStore() {
     }
 
     const activeSessionId = String(snap.sessionId || '').trim();
+    const desktopSessionId = String(snap.desktopSessionId || '').trim();
+    const isIsolatedSnap = Boolean(snap.isolated === true || snap.isNewConversation === true);
     const hasPendingApprovals = (Array.isArray(snap.pendingApprovals) && snap.pendingApprovals.length > 0)
       || (Array.isArray(snap.pendingPrompts) && snap.pendingPrompts.length > 0);
 
@@ -3664,7 +3668,13 @@ function createSessionCatalogStore() {
           : (t?.annotations?.pinned !== undefined ? t.annotations.pinned : prev?.pinned)
       );
 
-      const hasStrongActiveDomBusy = Boolean(isActive && (snap.strongDomBusy || snap.busySignal));
+      const isDesktopDomTarget = Boolean(
+        !isIsolatedSnap &&
+        isActive &&
+        desktopSessionId &&
+        id === desktopSessionId
+      );
+      const hasStrongActiveDomBusy = Boolean(isDesktopDomTarget && (snap.strongDomBusy || snap.busySignal));
       const status = normalizeTrajectoryStatus(t?.status, t?.latestExecutorTerminationReason, {
         hasPendingApprovals: isActive && hasPendingApprovals,
         stepWaiting: waitingStepIds.has(id),
@@ -6957,6 +6967,32 @@ function isSafeMarkdownLinkHref(rawHref) {
   return /^(?:https?:\/\/|mailto:)/i.test(href);
 }
 
+function trimBareMarkdownUrl(rawCandidate) {
+  let url = String(rawCandidate || '');
+  let suffix = '';
+  const pairs = { ')': '(', ']': '[', '}': '{' };
+  while (url.length > 0) {
+    const ch = url.charAt(url.length - 1);
+    if (/[.,;:!?~*\u2018-\u201f\u2026\u3000-\u303f\uff00-\uffef]/.test(ch)) {
+      suffix = ch + suffix;
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (pairs[ch]) {
+      const openCh = pairs[ch];
+      const openCnt = url.split(openCh).length - 1;
+      const closeCnt = url.split(ch).length - 1;
+      if (closeCnt > openCnt) {
+        suffix = ch + suffix;
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return { url, suffix };
+}
+
 function splitGfmTableRowCells(line) {
   let trimmed = String(line || '').trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
@@ -7175,10 +7211,31 @@ function renderSafeMarkdownToHtml(rawMd, bqDepth = 0, mdOpts = null) {
     s = s.replace(/<agent-embed\b([^>]{0,800})>(?:\s*<\/agent-embed>)?/gi, (fullTag, attrs) => {
       const srcM = /\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(String(attrs || ''));
       const target = srcM ? resolveSafeAgentEmbedTarget(srcM[1] ?? srcM[2] ?? '', embedBaseDir) : null;
-      if (!target) return fullTag;
       const idx = tokens.length;
-      tokens.push(renderSafeAgentEmbedLinkHtml(target));
+      tokens.push(target ? renderSafeAgentEmbedLinkHtml(target) : escSafeHtml(fullTag));
       return `\u0000LN${idx}\u0000`;
+    });
+    s = s.replace(/<(https?:\/\/[^\s<>`\u0000"']+)>/gi, (fullMatch, rawUrl) => {
+      const { url, suffix } = trimBareMarkdownUrl(rawUrl);
+      if (!url || !/^https?:\/\/[^\s/?#]+/i.test(url) || !isSafeMarkdownLinkHref(url)) return fullMatch;
+      const idx = tokens.length;
+      const safeUrl = escSafeHtml(url);
+      tokens.push(`<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${safeUrl}</a>`);
+      return `\u0000LN${idx}\u0000${suffix}`;
+    });
+    s = s.replace(/(^|[^A-Za-z0-9_:=\/])(https?:\/\/[^\s<>`\u0000"'\u2018-\u201f\u2026\u3000-\u303f\uff00-\uffef]+)/gi, (fullMatch, prefix, rawUrl, offset, wholeStr) => {
+      const beforeStart = wholeStr.slice(0, offset);
+      if (/(?:^|[\s<])[a-zA-Z0-9_:-]+=\s*["']?$/.test(beforeStart + prefix)) return fullMatch;
+      const lastLt = beforeStart.lastIndexOf('<');
+      if (lastLt >= 0 && lastLt > beforeStart.lastIndexOf('>')) return fullMatch;
+      const { url, suffix } = trimBareMarkdownUrl(rawUrl);
+      if (!url || !/^https?:\/\/[^\s/?#]+/i.test(url) || !isSafeMarkdownLinkHref(url)) {
+        return fullMatch;
+      }
+      const idx = tokens.length;
+      const safeUrl = escSafeHtml(url);
+      tokens.push(`<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${safeUrl}</a>`);
+      return `${prefix}\u0000LN${idx}\u0000${suffix}`;
     });
     let escaped = escSafeHtml(s);
     escaped = escaped.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
@@ -17694,6 +17751,32 @@ function buildMobileAppHtml() {
       return low.startsWith('http://') || low.startsWith('https://') || low.startsWith('mailto:') || low.startsWith('file://');
     }
 
+    function trimBareClientUrl(rawCandidate) {
+      let url = String(rawCandidate || '');
+      let suffix = '';
+      const pairs = { ')': '(', ']': '[', '}': '{' };
+      while (url.length > 0) {
+        const ch = url.charAt(url.length - 1);
+        if (/[.,;:!?~*\\u2018-\\u201f\\u2026\\u3000-\\u303f\\uff00-\\uffef]/.test(ch)) {
+          suffix = ch + suffix;
+          url = url.slice(0, -1);
+          continue;
+        }
+        if (pairs[ch]) {
+          const openCh = pairs[ch];
+          const openCnt = url.split(openCh).length - 1;
+          const closeCnt = url.split(ch).length - 1;
+          if (closeCnt > openCnt) {
+            suffix = ch + suffix;
+            url = url.slice(0, -1);
+            continue;
+          }
+        }
+        break;
+      }
+      return { url, suffix };
+    }
+
     function resolveClientRelativeFilePath(baseDir, relPath) {
       const BS = String.fromCharCode(92);
       const b = String(baseDir || '').trim().split(BS).join('/').replace(/\\/+$/, '');
@@ -17839,10 +17922,37 @@ function buildMobileAppHtml() {
       textWithLinks = textWithLinks.replace(/<agent-embed\\b([^>]{0,800})>(?:\\s*<\\/agent-embed>)?/gi, (fullTag, attrs) => {
         const srcM = /\\bsrc\\s*=\\s*(?:"([^"]+)"|'([^']+)')/i.exec(String(attrs || ''));
         const target = srcM ? resolveClientAgentEmbedTarget(srcM[1] ?? srcM[2] ?? '', baseDir) : null;
-        if (!target) return fullTag;
         const idx = links.length;
-        links.push(renderEmbeddedAgentLinkHtml(target));
+        links.push(target ? renderEmbeddedAgentLinkHtml(target) : esc(fullTag));
         return '\\u0000MLNK' + idx + '\\u0000';
+      });
+
+      textWithLinks = textWithLinks.replace(/<(https?:\\/\\/[^\\s<>\\x60\\u0000"']+)>/gi, (fullMatch, rawUrl) => {
+        const trimmed = trimBareClientUrl(rawUrl);
+        const url = trimmed.url;
+        const suffix = trimmed.suffix;
+        if (!url || !/^https?:\\/\\/[^\\s/?#]+/i.test(url) || !isSafeClientMdHref(url)) return fullMatch;
+        const idx = links.length;
+        const safeUrl = esc(url);
+        links.push('<a href="' + safeUrl + '" target="_blank" rel="noopener noreferrer">' + safeUrl + '</a>');
+        return '\\u0000MLNK' + idx + '\\u0000' + suffix;
+      });
+
+      textWithLinks = textWithLinks.replace(/(^|[^A-Za-z0-9_:=\\/])(https?:\\/\\/[^\\s<>\\x60\\u0000"'\\u2018-\\u201f\\u2026\\u3000-\\u303f\\uff00-\\uffef]+)/gi, (fullMatch, prefix, rawUrl, offset, wholeStr) => {
+        const beforeStart = wholeStr.slice(0, offset);
+        if (/(?:^|[\\s<])[a-zA-Z0-9_:-]+=\\s*["']?$/.test(beforeStart + prefix)) return fullMatch;
+        const lastLt = beforeStart.lastIndexOf('<');
+        if (lastLt >= 0 && lastLt > beforeStart.lastIndexOf('>')) return fullMatch;
+        const trimmed = trimBareClientUrl(rawUrl);
+        const url = trimmed.url;
+        const suffix = trimmed.suffix;
+        if (!url || !/^https?:\\/\\/[^\\s/?#]+/i.test(url) || !isSafeClientMdHref(url)) {
+          return fullMatch;
+        }
+        const idx = links.length;
+        const safeUrl = esc(url);
+        links.push('<a href="' + safeUrl + '" target="_blank" rel="noopener noreferrer">' + safeUrl + '</a>');
+        return prefix + '\\u0000MLNK' + idx + '\\u0000' + suffix;
       });
 
       let safe = esc(textWithLinks);

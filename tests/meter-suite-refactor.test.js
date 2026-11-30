@@ -15475,7 +15475,7 @@ test('会话列表多态状态显示升级：未读蓝色光晕圆点、待审�
   const startIdx = html.indexOf('function formatRelTime(ts)');
   const endIdx = html.indexOf('const FOLDER_ICON_SVG');
   assert.ok(startIdx > 0 && endIdx > startIdx);
-  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const ctx = vm.createContext({ Date, Math, Number, Boolean, String, esc: escFn });
   vm.runInContext(html.slice(startIdx, endIdx) + '\nglobalThis.__renderConv = renderConvItemHtml;', ctx);
   const now = Date.now();
@@ -15804,7 +15804,7 @@ test('带图消息缩略图、极简附件展示与后台队列协议/轨迹分�
   assert.ok(stripStart > 0 && stripEnd > stripStart);
   const stripFnSrc = html.slice(stripStart, stripEnd);
   const hintState = { hidden: true, innerHTML: '', rmHandlers: [] };
-  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const stripCtx = vm.createContext({
     uploadedAttachments: [
       { name: 'a.png', isImage: true, previewUrl: `data:image/png;base64,${tinyPngB64}`, size: 120 },
@@ -40142,7 +40142,7 @@ test('内置文件预览：精修 Markdown 文档排版 + 内嵌 SVG（围栏与
   const svgEnd = html.indexOf('function renderFvPreviewCurrentItem()', svgStart);
   assert.ok(svgStart > 0 && svgEnd > svgStart);
 
-  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const ctx = vm.createContext({
     esc: escFn,
     apiBase: '',
@@ -40550,7 +40550,7 @@ test('P1 #56: ask_question 选项框高度自适应、底栏常显、主题色�
 
   let apiBehavior = async () => ({ ok: false, error: '网络超时' });
   let renderMsgsCount = 0;
-  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const ctx = vm.createContext({
     activePrompt,
     activePromptKey: activePrompt.promptKey,
@@ -45052,7 +45052,7 @@ test('可收起选项审批停靠条：选择题与常规审批默认收起、�
     }
   };
 
-  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const ctx = vm.createContext({
     $: (id) => (id === 'approval-dock' ? fakeDock : null),
     esc: escFn,
@@ -47306,18 +47306,31 @@ test('live-host 性能优化回归：collectTurnStats 增量探针与骨架瘦�
 
   // 2. QR SVG 缓存与 buildRemoteInfo({ lite: true }) 跳过 SVG 生成
   {
-    const svgA = renderQrSvg('http://127.0.0.1:18765/?token=demo-qr-cache-1');
-    const svgB = renderQrSvg('http://127.0.0.1:18765/?token=demo-qr-cache-1');
-    assert.ok(svgA.startsWith('<svg') && svgA === svgB);
+    const tmpStateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-qr-lite-'));
+    const prevStateDir = process.env.AG_METER_STATE_DIR;
+    const prevContextStateDir = process.env.AG_CONTEXT_METER_STATE_DIR;
+    process.env.AG_METER_STATE_DIR = tmpStateDir;
+    process.env.AG_CONTEXT_METER_STATE_DIR = tmpStateDir;
+    try {
+      const svgA = renderQrSvg('http://127.0.0.1:18765/?token=demo-qr-cache-1');
+      const svgB = renderQrSvg('http://127.0.0.1:18765/?token=demo-qr-cache-1');
+      assert.ok(svgA.startsWith('<svg') && svgA === svgB);
 
-    const liteInfo = buildRemoteInfo({
-      lite: true,
-      addresses: { tailscale: [], lan: [{ address: '127.0.0.1', iface: 'lo0' }], physicalLan: [{ address: '127.0.0.1', iface: 'lo0' }] },
-      hostMeta: { deviceName: 'test-mac', bonjourHost: 'test-mac.local', tailscaleDnsName: '', tailscaleRunning: false }
-    });
-    assert.equal(liteInfo.qrSvg, '', 'lite 模式必须跳过 qrSvg 生成');
-    assert.ok(liteInfo.channels.every((c) => c.qrSvg === ''), 'lite 模式全部通道不得生成 qrSvg');
-    assert.ok(liteInfo.localUrl.includes('127.0.0.1'), 'lite 模式仍应保留 URL 字段');
+      const liteInfo = buildRemoteInfo({
+        lite: true,
+        addresses: { tailscale: [], lan: [{ address: '127.0.0.1', iface: 'lo0' }], physicalLan: [{ address: '127.0.0.1', iface: 'lo0' }] },
+        hostMeta: { deviceName: 'test-mac', bonjourHost: 'test-mac.local', tailscaleDnsName: '', tailscaleRunning: false }
+      });
+      assert.equal(liteInfo.qrSvg, '', 'lite 模式必须跳过 qrSvg 生成');
+      assert.ok(liteInfo.channels.every((c) => c.qrSvg === ''), 'lite 模式全部通道不得生成 qrSvg');
+      assert.ok(liteInfo.localUrl.includes('127.0.0.1'), 'lite 模式仍应保留 URL 字段');
+    } finally {
+      if (prevStateDir === undefined) delete process.env.AG_METER_STATE_DIR;
+      else process.env.AG_METER_STATE_DIR = prevStateDir;
+      if (prevContextStateDir === undefined) delete process.env.AG_CONTEXT_METER_STATE_DIR;
+      else process.env.AG_CONTEXT_METER_STATE_DIR = prevContextStateDir;
+      try { fs.rmSync(tmpStateDir, { recursive: true, force: true }); } catch {}
+    }
   }
 
   // 3. 源码静态验证：/token-history 传 knownRevision、/record-calls 异步化、ag-enhancer 后台暂停与退避、Worker unref
@@ -47610,15 +47623,28 @@ test('三审修复回归：S1~S6与M1~M3关键链路门禁校验', async () => {
 
   // 3. M2：resetToken 后清空 qrSvg 缓存（哈希键）
   {
-    const svgBefore = renderQrSvg('http://127.0.0.1:18765/?token=demo-reset-token-1');
-    assert.ok(svgBefore.startsWith('<svg'));
-    buildRemoteInfo({
-      resetToken: true,
-      lite: true,
-      addresses: { tailscale: [], lan: [{ address: '127.0.0.1', iface: 'lo0' }], physicalLan: [{ address: '127.0.0.1', iface: 'lo0' }] },
-      hostMeta: { deviceName: 'test-mac', bonjourHost: 'test-mac.local', tailscaleDnsName: '', tailscaleRunning: false }
-    });
-    assert.match(mrSrc, /createHash\('sha256'\)\.update\(raw\)\.digest\('hex'\)/, 'renderQrSvg 应使用 SHA-256 哈希键');
+    const tmpStateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-m2-reset-'));
+    const prevStateDir = process.env.AG_METER_STATE_DIR;
+    const prevContextStateDir = process.env.AG_CONTEXT_METER_STATE_DIR;
+    process.env.AG_METER_STATE_DIR = tmpStateDir;
+    process.env.AG_CONTEXT_METER_STATE_DIR = tmpStateDir;
+    try {
+      const svgBefore = renderQrSvg('http://127.0.0.1:18765/?token=demo-reset-token-1');
+      assert.ok(svgBefore.startsWith('<svg'));
+      buildRemoteInfo({
+        resetToken: true,
+        lite: true,
+        addresses: { tailscale: [], lan: [{ address: '127.0.0.1', iface: 'lo0' }], physicalLan: [{ address: '127.0.0.1', iface: 'lo0' }] },
+        hostMeta: { deviceName: 'test-mac', bonjourHost: 'test-mac.local', tailscaleDnsName: '', tailscaleRunning: false }
+      });
+      assert.match(mrSrc, /createHash\('sha256'\)\.update\(raw\)\.digest\('hex'\)/, 'renderQrSvg 应使用 SHA-256 哈希键');
+    } finally {
+      if (prevStateDir === undefined) delete process.env.AG_METER_STATE_DIR;
+      else process.env.AG_METER_STATE_DIR = prevStateDir;
+      if (prevContextStateDir === undefined) delete process.env.AG_CONTEXT_METER_STATE_DIR;
+      else process.env.AG_CONTEXT_METER_STATE_DIR = prevContextStateDir;
+      try { fs.rmSync(tmpStateDir, { recursive: true, force: true }); } catch {}
+    }
   }
 
   // 4. S6（流式 outputTokens 更新不击穿全量）& S5（超长会话遇最新 error 回落全量不吞错）
@@ -47723,3 +47749,304 @@ test('三审修复回归：S1~S6与M1~M3关键链路门禁校验', async () => {
     }
   }
 });
+
+test('远程 Markdown 裸 URL 与 <https://...> 自动链接前后端一致识别及标点/行内代码/安全协议边界', () => {
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote');
+  const html = remoteMod.buildMobileAppHtml({ token: 'tok-autolink', title: 'test' });
+
+  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scripts.length >= 2);
+  for (let i = 0; i < scripts.length; i++) {
+    assert.doesNotThrow(() => new vm.Script(scripts[i][1], { filename: `autolink-script-${i}.js` }));
+  }
+
+  const mdStart = html.indexOf('function fmtNumShort(');
+  const mdEnd = html.indexOf('function saveDraftForConv(', mdStart);
+  assert.ok(mdStart > 0 && mdEnd > mdStart);
+  const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const ctx = vm.createContext({
+    esc: escFn,
+    apiBase: '',
+    pairState: { token: '' },
+    String, Number, Boolean, Array, Math, RegExp, encodeURIComponent,
+    scrubParentLocationSecrets: () => true
+  });
+  vm.runInContext(
+    html.slice(mdStart, mdEnd) + '\nglobalThis.__md = { renderMarkdownSafe };',
+    ctx
+  );
+
+  const sampleMd = [
+    '**在线查看：** https://example.com/a/abc123',
+    '（本地参考：`http://localhost:27319/document/abc123`，见 https://example.com/doc/1，详见 https://example.com/doc/2。）',
+    '中文省略号：https://example.com/a…… 以及单个 https://example.com/b…',
+    '带括号路径：(https://example.com/wiki/Foo_(bar)) 以及尾句号 https://example.com/path/end.',
+    '加粗包裹：**https://example.com/bold**',
+    '下划线路径：https://example.com/a/foo_bar__baz 结束',
+    '尖括号链接：<https://example.com/angle?x=1&y=2> 省略号 <https://example.com/a……> 复合尾部 <https://example.com/a.)> 与退化：<https:///>',
+    '英文引号：\'https://example.com/q1\' 与 "https://example.com/q2" 及句尾 "https://example.com/q3."',
+    '未放行嵌入：<agent-embed src="https://evil.example.com/bad.html"></agent-embed>',
+    '显式链接：[docs](https://example.com/docs)',
+    '危险协议：javascript:alert(1) 与 <javascript:alert(1)>',
+    '',
+    '```text',
+    'https://example.com/in-fence',
+    '```'
+  ].join('\n');
+
+  const srvHtml = remoteMod.renderSafeMarkdownToHtml(sampleMd);
+  const cliHtml = ctx.__md.renderMarkdownSafe(sampleMd);
+
+  for (const [label, rendered] of [['服务端', srvHtml], ['客户端', cliHtml]]) {
+    assert.ok(
+      rendered.includes('<a href="https://example.com/a/abc123" target="_blank" rel="noopener noreferrer">https://example.com/a/abc123</a>'),
+      `${label}必须把正文裸 URL 转为可点击新窗口链接`
+    );
+    assert.ok(
+      rendered.includes('<code>http://localhost:27319/document/abc123</code>'),
+      `${label}不得把反引号行内代码里的 URL 误转成链接`
+    );
+    assert.equal(rendered.includes('href="http://localhost:27319/document/abc123"'), false, `${label}行内代码不应产生 href`);
+    assert.ok(
+      rendered.includes('<a href="https://example.com/doc/1" target="_blank" rel="noopener noreferrer">https://example.com/doc/1</a>，'),
+      `${label}应剥离中文逗号尾标点`
+    );
+    assert.ok(
+      rendered.includes('<a href="https://example.com/doc/2" target="_blank" rel="noopener noreferrer">https://example.com/doc/2</a>。）'),
+      `${label}应剥离中文句号与右括号`
+    );
+    assert.ok(
+      rendered.includes('<a href="https://example.com/a" target="_blank" rel="noopener noreferrer">https://example.com/a</a>……'),
+      `${label}应剥离尾随中文省略号 …… 并仅链接 URL 本体`
+    );
+    assert.ok(
+      rendered.includes('<a href="https://example.com/b" target="_blank" rel="noopener noreferrer">https://example.com/b</a>…'),
+      `${label}应剥离尾随单个省略号 …`
+    );
+    assert.ok(
+      rendered.includes('(<a href="https://example.com/wiki/Foo_(bar)" target="_blank" rel="noopener noreferrer">https://example.com/wiki/Foo_(bar)</a>)'),
+      `${label}应保留 URL 内成对括号并剥离外层孤立括号`
+    );
+    assert.ok(
+      rendered.includes('<a href="https://example.com/path/end" target="_blank" rel="noopener noreferrer">https://example.com/path/end</a>.'),
+      `${label}应剥离英文句号`
+    );
+    assert.ok(
+      rendered.includes('<strong><a href="https://example.com/bold" target="_blank" rel="noopener noreferrer">https://example.com/bold</a></strong>'),
+      `${label}应支持加粗包裹的裸 URL 并正确闭合 strong`
+    );
+    assert.ok(
+      rendered.includes('<a href="https://example.com/a/foo_bar__baz" target="_blank" rel="noopener noreferrer">https://example.com/a/foo_bar__baz</a>'),
+      `${label}不得把 URL 里的下划线拆解成加粗标签`
+    );
+    assert.ok(
+      rendered.includes('<a href="https://example.com/angle?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">https://example.com/angle?x=1&amp;y=2</a>'),
+      `${label}应支持 <https://...> 自动链接并正确转义 &`
+    );
+    assert.ok(
+      rendered.includes('<a href="https://example.com/a" target="_blank" rel="noopener noreferrer">https://example.com/a</a>……'),
+      `${label}尖括号分支 <https://example.com/a……> 必须剥离省略号至链接外`
+    );
+    assert.ok(
+      rendered.includes('<a href="https://example.com/a" target="_blank" rel="noopener noreferrer">https://example.com/a</a>.)'),
+      `${label}尖括号分支 <https://example.com/a.)> 必须剥离复合尾部至链接外`
+    );
+    assert.ok(
+      rendered.includes('&#39;<a href="https://example.com/q1" target="_blank" rel="noopener noreferrer">https://example.com/q1</a>&#39;'),
+      `${label}必须支持英文单引号包裹的裸 URL`
+    );
+    assert.ok(
+      rendered.includes('&quot;<a href="https://example.com/q2" target="_blank" rel="noopener noreferrer">https://example.com/q2</a>&quot;'),
+      `${label}必须支持英文双引号包裹的裸 URL`
+    );
+    assert.ok(
+      rendered.includes('&quot;<a href="https://example.com/q3" target="_blank" rel="noopener noreferrer">https://example.com/q3</a>.&quot;'),
+      `${label}英文双引号内尾随句号应剥离在链接外`
+    );
+    assert.equal(
+      rendered.includes('href="https://evil.example.com/bad.html"'),
+      false,
+      `${label}未放行的 <agent-embed> 内部 URL 绝不得被转成可点击 <a>`
+    );
+    assert.ok(
+      rendered.includes('<a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">docs</a>'),
+      `${label}显式 Markdown 链接不得被二次嵌套`
+    );
+    assert.equal(/href="javascript:/i.test(rendered), false, `${label}必须拦截危险协议`);
+    assert.equal(/href="https?:\/\/\/"/i.test(rendered), false, `${label}退化空主机 URL 不得生成链接`);
+    assert.equal(rendered.includes('href="https://example.com/in-fence"'), false, `${label}代码块内 URL 不得转成链接`);
+  }
+
+  // 每个尖括号尾部裁剪用例单独渲染并精确断言整段输出，避免受同一文本内其他 URL 干扰
+  const isolatedAngleCases = [
+    ['<https://example.com/a，>', '<p><a href="https://example.com/a" target="_blank" rel="noopener noreferrer">https://example.com/a</a>，</p>'],
+    ['<https://example.com/a。）>', '<p><a href="https://example.com/a" target="_blank" rel="noopener noreferrer">https://example.com/a</a>。）</p>'],
+    ['<https://example.com/a……>', '<p><a href="https://example.com/a" target="_blank" rel="noopener noreferrer">https://example.com/a</a>……</p>'],
+    ['<https://example.com/a_(1)>', '<p><a href="https://example.com/a_(1)" target="_blank" rel="noopener noreferrer">https://example.com/a_(1)</a></p>']
+  ];
+  for (const [input, expectedHtml] of isolatedAngleCases) {
+    assert.equal(remoteMod.renderSafeMarkdownToHtml(input), expectedHtml, `服务端独立用例 ${input} 必须将标点置于链接外`);
+    assert.equal(ctx.__md.renderMarkdownSafe(input), expectedHtml, `客户端独立用例 ${input} 必须将标点置于链接外`);
+  }
+});
+
+test('隔离会话与草稿快照严禁继承桌面忙碌信号导致点谁谁变进行中，真实运行中桌面对话不受影响', async () => {
+  const http = require('node:http');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-busy-leak-'));
+  try {
+    const stateDir = path.join(tmpRoot, 'state');
+    const configDir = path.join(tmpRoot, 'config');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(configDir, { recursive: true });
+
+    delete require.cache[require.resolve('../mobile-remote.js')];
+    const remoteMod = require('../mobile-remote.js');
+    const catStore = remoteMod.createSessionCatalogStore();
+    const nowIso = new Date().toISOString();
+    const mockConnect = async () => ({
+      call: async (method) => {
+        if (method === 'GetAllCascadeTrajectories') {
+          return {
+            trajectorySummaries: {
+              'conv-desk-busy': { summary: 'Desktop Busy', status: 'CASCADE_RUN_STATUS_RUNNING', lastModifiedTime: nowIso },
+              'conv-desk-dom': { summary: 'Desktop Lagging Idle', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowIso },
+              'conv-done-1': { summary: 'Finished One', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowIso },
+              'conv-done-2': { summary: 'Finished Two', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: nowIso }
+            }
+          };
+        }
+        if (method === 'ListProjects') return { projectIds: [] };
+        return {};
+      }
+    });
+
+    // 1. 即使快照意外残留 strongDomBusy/busySignal，isolated=true 且非桌面当前会话时绝不得把已完成对话染成 running
+    const isoSnap = await catStore.enrichSnapshot({
+      ok: true,
+      isolated: true,
+      sessionId: 'conv-done-1',
+      activeConversationId: 'conv-done-1',
+      desktopSessionId: 'conv-desk-busy',
+      busy: false,
+      busySignal: 'cancel-btn',
+      strongDomBusy: true,
+      conversations: [
+        { id: 'conv-desk-busy', title: 'Desktop Busy', active: false, domBusy: true },
+        { id: 'conv-done-1', title: 'Finished One', active: true, domBusy: false },
+        { id: 'conv-done-2', title: 'Finished Two', active: false, domBusy: false }
+      ],
+      projects: []
+    }, { stateDir, configDir, bypassCache: true, localApiConnect: mockConnect });
+
+    const done1 = isoSnap.conversations.find((c) => c.id === 'conv-done-1');
+    const deskBusy = isoSnap.conversations.find((c) => c.id === 'conv-desk-busy');
+    assert.equal(done1?.status, 'idle', '切入隔离历史已完成对话时绝不能因桌面忙碌而显示进行中');
+    assert.equal(deskBusy?.status, 'running', '桌面真正运行中的对话必须继续保留运行中状态');
+
+    // 2. 非隔离标识缺失或 desktopSessionId 缺失 / 指向另一会话时，均不得把桌面 strongDomBusy 贴给当前查看会话
+    const mismatchSnap = await catStore.enrichSnapshot({
+      ok: true,
+      isolated: false,
+      sessionId: 'conv-done-2',
+      desktopSessionId: 'conv-desk-busy',
+      busy: false,
+      busySignal: 'thinking',
+      strongDomBusy: true,
+      conversations: [
+        { id: 'conv-desk-busy', title: 'Desktop Busy', active: false, domBusy: true },
+        { id: 'conv-done-2', title: 'Finished Two', active: true, domBusy: false }
+      ],
+      projects: []
+    }, { stateDir, configDir, bypassCache: true, localApiConnect: mockConnect });
+    assert.equal(mismatchSnap.conversations.find((c) => c.id === 'conv-done-2')?.status, 'idle');
+
+    const missingDesktopIdSnap = await catStore.enrichSnapshot({
+      ok: true,
+      isolated: false,
+      sessionId: 'conv-done-1',
+      desktopSessionId: '',
+      busy: true,
+      busySignal: 'cancel-btn',
+      strongDomBusy: true,
+      conversations: [
+        { id: 'conv-done-1', title: 'Finished One', active: true, domBusy: false }
+      ],
+      projects: []
+    }, { stateDir, configDir, bypassCache: true, localApiConnect: mockConnect });
+    assert.equal(missingDesktopIdSnap.conversations.find((c) => c.id === 'conv-done-1')?.status, 'idle', 'desktopSessionId 缺失时不得仅凭 strongDomBusy 误标进行中');
+
+    // 3. 轨迹状态为 IDLE 且 sc.domBusy=false 时，真实桌面对话（isolated=false 且 id === desktopSessionId）仍仅靠强 DOM 忙碌信号维持 running
+    const realDesktopDomOnlySnap = await catStore.enrichSnapshot({
+      ok: true,
+      isolated: false,
+      sessionId: 'conv-desk-dom',
+      desktopSessionId: 'conv-desk-dom',
+      busy: true,
+      busySignal: 'cancel-btn',
+      strongDomBusy: true,
+      conversations: [
+        { id: 'conv-desk-dom', title: 'Desktop Lagging Idle', active: true, domBusy: false }
+      ],
+      projects: []
+    }, { stateDir, configDir, bypassCache: true, localApiConnect: mockConnect });
+    assert.equal(realDesktopDomOnlySnap.conversations.find((c) => c.id === 'conv-desk-dom')?.status, 'running', '真实桌面对话轨迹滞后为 IDLE 时应仅凭强 DOM 忙碌信号维持 running');
+
+    // 4. GET /api/snapshot?conversationId=__new__ 生成的空白草稿必须彻底清空 busy/busySignal/strongDomBusy
+    const draftHandler = remoteMod.createRemoteHttpHandler({ port: 0, token: 'tok-draft' }, {
+      catalogStore: catStore,
+      catalogOptions: { stateDir, configDir },
+      fetchSnapshot: async () => ({
+        ok: true,
+        sessionId: 'conv-desk-busy',
+        activeConversationId: 'conv-desk-busy',
+        busy: true,
+        busySignal: 'cancel-btn',
+        strongDomBusy: true,
+        conversations: [{ id: 'conv-desk-busy', title: 'Desktop Busy', status: 'running', domBusy: true }],
+        projects: []
+      })
+    });
+    const srv = http.createServer(draftHandler);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = srv.address().port;
+      const draftActionRes = await fetch(`http://127.0.0.1:${port}/api/action`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Origin': `http://127.0.0.1:${port}`,
+          'X-AG-Remote-Token': 'tok-draft',
+          'X-AG-Client-Id': 'cli-draft'
+        },
+        body: JSON.stringify({ action: 'switch-conversation', id: 'new', isolated: true })
+      });
+      const draftActionData = await draftActionRes.json();
+      assert.equal(draftActionData.snapshot?.isNewConversation, true);
+      assert.equal(draftActionData.snapshot?.busy, false);
+      assert.equal(draftActionData.snapshot?.busySignal, '');
+      assert.equal(draftActionData.snapshot?.strongDomBusy, false);
+
+      const res = await fetch(`http://127.0.0.1:${port}/api/snapshot?conversationId=__new__`, {
+        headers: { 'X-AG-Remote-Token': 'tok-draft', 'X-AG-Client-Id': 'cli-draft' }
+      });
+      const data = await res.json();
+      assert.equal(data.isNewConversation, true);
+      assert.equal(data.busy, false);
+      assert.equal(data.busySignal, '');
+      assert.equal(data.strongDomBusy, false);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+
+    // 5. 校验 ag-enhancer-overlay.js 隔离缓存还原与异常兜底均显式清除 busySignal 与 strongDomBusy
+    const overlaySrc = fs.readFileSync(path.join(__dirname, '..', 'ag-enhancer-overlay.js'), 'utf8');
+    const matMatch = overlaySrc.match(/function materializeIsolatedFromCached\([\s\S]*?\n  \}\n/);
+    assert.ok(matMatch && matMatch[0].includes('busySignal: sameAsDesktop') && matMatch[0].includes('strongDomBusy: sameAsDesktop'));
+    const errMatch = overlaySrc.match(/isolatedError: true,[\s\S]*?isolationWarning:/);
+    assert.ok(errMatch && errMatch[0].includes("busySignal: ''") && errMatch[0].includes('strongDomBusy: false'));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+

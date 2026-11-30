@@ -14497,6 +14497,7 @@
     const isoPendingPrompts = (Array.isArray(cached.pendingPrompts) && cached.pendingPrompts.length > 0)
       ? cached.pendingPrompts
       : ((reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.pendingPrompts || []) : []);
+    const sameAsDesktop = Boolean(reqConvId && reqConvId === (baseSnap.sessionId || ''));
     return {
       ...baseSnap,
       sessionId: reqConvId,
@@ -14511,6 +14512,8 @@
       isolatedWorkspaceUris: cached.isolatedWorkspaceUris,
       title,
       busy: cached.busy,
+      busySignal: sameAsDesktop ? (baseSnap.busySignal || '') : '',
+      strongDomBusy: sameAsDesktop ? Boolean(baseSnap.strongDomBusy) : false,
       // 底部输入区模型按钮与「切换模型」弹窗均代表当前实时生效的模型选择器，必须优先跟随 baseSnap.model（如 Orchestrator · Neon (Extra High)），
       // 避免被隔离会话历史轨迹中的旧 cached.isolatedModel 覆盖导致“外面显示旧模型、点进去是新模型且切换后不刷新”；历史上下文模型仍保留在 contextPanel 中。
       model: baseSnap.model || cached.isolatedModel || '',
@@ -15095,6 +15098,8 @@
         currentWorkspacePaths: undefined,
         title,
         busy: false,
+        busySignal: '',
+        strongDomBusy: false,
         pendingApprovals: (reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.pendingApprovals || []) : [],
         pendingPrompts: (reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.pendingPrompts || []) : [],
         queuedMessages: (reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.queuedMessages || []) : [],
