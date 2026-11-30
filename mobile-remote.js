@@ -11685,10 +11685,13 @@ function createConversationHistoryManager() {
             });
           }
         }
+        const trajPendingPrompts = trajInteractions.pendingPrompts.length > 0
+          ? trajInteractions.pendingPrompts
+          : extractPendingPromptsFromTrajectorySteps(allSteps);
         return {
           messages: extractedMsgs,
           queuedMessages: extractQueuedMessagesFromTrajectorySteps(allSteps, res?.trajectory || res),
-          pendingPrompts: trajInteractions.pendingPrompts,
+          pendingPrompts: trajPendingPrompts,
           pendingApprovals: trajInteractions.pendingApprovals,
           hasWaitingStep: trajInteractions.hasWaitingStep,
           subagentHints: subTasksInfo.subagentHints,
@@ -19402,13 +19405,18 @@ function buildMobileAppHtml() {
       const dock = $('approval-dock');
       const curDockSid = String(dock.dataset.promptSig || '').split('::')[0];
       const suppressNow = Date.now();
-      for (const [sKey, ts] of submittedPromptSuppressMap.entries()) {
-        if ((suppressNow - ts) >= 5000) submittedPromptSuppressMap.delete(sKey);
+      const suppressMap = (typeof submittedPromptSuppressMap !== 'undefined' && submittedPromptSuppressMap && typeof submittedPromptSuppressMap.entries === 'function')
+        ? submittedPromptSuppressMap
+        : null;
+      if (suppressMap) {
+        for (const [sKey, ts] of suppressMap.entries()) {
+          if ((suppressNow - ts) >= 5000) suppressMap.delete(sKey);
+        }
       }
-      const effectivePrompts = submittedPromptSuppressMap.size
+      const effectivePrompts = (suppressMap && suppressMap.size)
         ? prompts.filter((p) => {
             const pKey = String(p?.promptKey || p?.id || '');
-            const supTs = submittedPromptSuppressMap.get(String(snapSid || '') + '::' + pKey);
+            const supTs = suppressMap.get(String(snapSid || '') + '::' + pKey);
             return !(supTs && (suppressNow - supTs) < 5000);
           })
         : prompts;
@@ -19719,7 +19727,8 @@ function buildMobileAppHtml() {
             }
             renderTrajAskPrompt();
           } else {
-            if (!promptDockExpandState.has(promptSig)) {
+            const hasExpandStoreDom = typeof promptDockExpandState !== 'undefined' && promptDockExpandState && typeof promptDockExpandState.has === 'function';
+            if (hasExpandStoreDom && !promptDockExpandState.has(promptSig)) {
               promptDockExpandState.set(promptSig, Boolean(isPromptRisk || highRiskApprovals.length > 0));
             }
             const formatPromptActionDisplayLabel = (rawLabel) => {
@@ -19735,7 +19744,7 @@ function buildMobileAppHtml() {
               return map[s.toLowerCase()] || s;
             };
             const renderDomPrompt = () => {
-              const isDomExpanded = Boolean(promptDockExpandState.get(promptSig));
+              const isDomExpanded = (!hasExpandStoreDom || !promptDockExpandState.has(promptSig)) ? true : Boolean(promptDockExpandState.get(promptSig));
               const domIsRisk = Boolean(isPromptRisk || highRiskApprovals.length > 0);
               if (!isDomExpanded) {
                 const hasDraftAns = draft.selected.size > 0 || Boolean(String(draft.otherText || '').trim());
@@ -19747,7 +19756,7 @@ function buildMobileAppHtml() {
                   + '<span class="prompt-expand-pill">展开 ▴</span>'
                   + '</button>';
                 const expBtn = dock.querySelector('.prompt-collapsed-bar');
-                if (expBtn) {
+                if (expBtn && hasExpandStoreDom) {
                   expBtn.onclick = () => {
                     promptDockExpandState.set(promptSig, true);
                     renderDomPrompt();

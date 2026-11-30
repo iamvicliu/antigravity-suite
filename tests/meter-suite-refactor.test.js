@@ -45807,7 +45807,7 @@ test('手机发消息提速与附件发送后清理：后端暂存、长会话�
 
     const attStart = appHtml.indexOf('let uploadedAttachments = [];');
     const attEnd = appHtml.indexOf("$('btn-img').onclick");
-    const applyStart = appHtml.indexOf('function applySelectedConversation(nextId)');
+    const applyStart = appHtml.indexOf('function applySelectedConversation(nextId');
     const applyEnd = appHtml.indexOf('function getEffectiveDisplayConfig(snap)');
     const sendStart = appHtml.indexOf('async function sendInput()');
     const sendEnd = appHtml.indexOf("bindButtonClick($('btn-send'), sendInput);");
@@ -46761,7 +46761,7 @@ test('三审全量修复回归验证 (S1-S4/S6/M2/M3/M5)', async () => {
   // S6: 选择框纯中文操作按钮 + 自定义中文占位 + aria-pressed + Skip 提示文案
   {
     const pStart = html.indexOf('// Pending Prompts (交互式单选/多选确认框)');
-    const pEnd = html.indexOf('} else {\n        dock.hidden = false;\n        dock.dataset.promptSig =', pStart);
+    const pEnd = html.indexOf('} else {\n        dock.hidden = false;', pStart);
     assert.ok(pStart > 0 && pEnd > pStart);
     const dockEnv = createDomEnv();
     const dockEl = dockEnv.doc.createElement('div');
