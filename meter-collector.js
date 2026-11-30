@@ -1090,8 +1090,9 @@ async function collect(origin, id, options = {}) {
   if (previous?.pending) return previous.pending;
   if (options.force) filesCache.clear();
   const prevStepCount = Number(previous?.result?.latest?.stepCount ?? previous?.result?.session?.steps ?? 0);
+  const isVeryLongConversation = prevStepCount >= 1000;
   const isLongConversation = prevStepCount >= 120 || Boolean(previous?.result?.session?.skippedLargeArchive);
-  const defaultShortTtlMs = isLongConversation ? 25000 : 12000;
+  const defaultShortTtlMs = isVeryLongConversation ? 180000 : (isLongConversation ? 25000 : 12000);
   const shortCacheTtlMs = (typeof options.shortCacheTtlMs === 'number' && Number.isFinite(options.shortCacheTtlMs) && options.shortCacheTtlMs >= 0)
     ? options.shortCacheTtlMs
     : defaultShortTtlMs;
@@ -1123,13 +1124,14 @@ async function collect(origin, id, options = {}) {
 
       const prevResult = previous?.result;
       const prevGenCount = Number(prevResult?.generatorCount || 0);
+      const probeReuseWindowMs = isVeryLongConversation ? 600000 : 120000;
       const canProbeReuse = Boolean(
         !options.force &&
         prevResult &&
         !prevResult.abortedStale &&
         !prevResult.latest?.error &&
         prevGenCount > 0 &&
-        (Date.now() - Number(previous?.at || 0)) < 120000
+        (Date.now() - Number(previous?.at || 0)) < probeReuseWindowMs
       );
       if (canProbeReuse) {
         try {
@@ -1163,6 +1165,159 @@ async function collect(origin, id, options = {}) {
               const refreshed = { ...prevResult, scannedAt: Date.now() };
               setBoundedMap(conversations, key, { result: refreshed, at: Date.now() }, CONVERSATIONS_CACHE_MAX_ENTRIES);
               return refreshed;
+            }
+          }
+          // 超长会话 (>= 1000 steps) 活跃期新增模型调用：只做 O(1) 尾部步骤检查，无 checkpoint/新增媒体/错误则原地刷新 latest，避免重扫 173MB
+          const firstProbeMeta = probeRows && probeRows.length >= 1
+            ? parseGeneratorCall(probeRows[0], id, 'desktop', { cascadeModelConfigs: prevResult.cascadeModelConfigs || [] })
+            : null;
+          let probeAnchorMatches = false;
+          if (probeRows && probeRows.length >= 1) {
+            if (prevResult.latestCallId && firstProbeMeta?.callId) {
+              probeAnchorMatches = firstProbeMeta.callId === prevResult.latestCallId;
+            } else if (!prevResult.latestCallId && !firstProbeMeta?.callId && prevResult.latest) {
+              const firstSum = summarize(probeRows[0], { cascadeModelConfigs: prevResult.cascadeModelConfigs || [] });
+              probeAnchorMatches = Boolean(
+                firstSum &&
+                Number(firstSum.actual ?? firstSum.used ?? 0) === Number(prevResult.latest.actual ?? prevResult.latest.used ?? 0) &&
+                Number(firstSum.input ?? 0) === Number(prevResult.latest.input ?? 0) &&
+                Number(firstSum.output ?? 0) === Number(prevResult.latest.output ?? 0)
+              );
+            }
+          }
+          if (isVeryLongConversation && probeAnchorMatches && probeRows.length >= 1 && prevResult.latest && !prevResult.latest.compressionDetected) {
+            const tailSteps = [];
+            let tailFetchOk = true;
+            let tailPageCount = 0;
+            let stepCursor = Math.max(0, prevStepCount - 1);
+            while (tailPageCount < 3) {
+              tailPageCount += 1;
+              const pageRes = await call('GetCascadeTrajectorySteps', {
+                cascadeId: id,
+                stepOffset: stepCursor,
+                trajectoryVerbosity: 3
+              }).catch(() => null);
+              if (isSuperseded()) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
+              const pageSteps = Array.isArray(pageRes?.steps) ? pageRes.steps : null;
+              if (!pageSteps) { tailFetchOk = false; break; }
+              if (pageSteps.length === 0) break;
+              tailSteps.push(...pageSteps);
+              stepCursor += pageSteps.length;
+              if (pageSteps.length < 20) {
+                // 确认无后续页
+                const eofCheck = await call('GetCascadeTrajectorySteps', {
+                  cascadeId: id,
+                  stepOffset: stepCursor,
+                  trajectoryVerbosity: 3
+                }).catch(() => null);
+                if (isSuperseded()) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
+                const moreSteps = Array.isArray(eofCheck?.steps) ? eofCheck.steps : null;
+                if (!moreSteps) { tailFetchOk = false; break; }
+                if (!moreSteps.length) break;
+                tailSteps.push(...moreSteps);
+                stepCursor += moreSteps.length;
+              }
+            }
+            if (tailPageCount >= 3 && tailSteps.length >= 60) {
+              // 增量过大时回落全量，防止漏检中间页 checkpoint/media
+              tailFetchOk = false;
+            }
+            const addedSteps = tailSteps.length > 0 ? tailSteps.slice(1) : null;
+            const hasSpecialTail = !tailFetchOk || !tailSteps.length || tailSteps.some((s) => (
+              isCheckpointTrajectoryStep(s)
+              || Boolean(s?.errorMessage || s?.plannerResponse?.error)
+              || /ERROR/i.test(String(s?.type || ''))
+            )) || Boolean(addedSteps && addedSteps.some((s) => (
+              (Array.isArray(s?.userInput?.media) && s.userInput.media.length > 0)
+              || (Array.isArray(s?.media) && s.media.length > 0)
+            )));
+            if (!hasSpecialTail) {
+              const allProbeRows = probeRows.slice();
+              let genCursor = Math.max(0, prevGenCount - 1) + probeRows.length;
+              let genPagesOk = true;
+              let genPageCount = 0;
+              while (genPageCount < 3) {
+                genPageCount += 1;
+                const nextGenRes = await call('GetCascadeTrajectoryGeneratorMetadata', {
+                  cascadeId: id,
+                  generatorMetadataOffset: genCursor,
+                  includeMessages: false
+                }).catch(() => null);
+                if (isSuperseded()) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
+                const moreRows = Array.isArray(nextGenRes?.generatorMetadata) ? nextGenRes.generatorMetadata : null;
+                if (!moreRows) { genPagesOk = false; break; }
+                if (!moreRows.length) break;
+                allProbeRows.push(...moreRows);
+                genCursor += moreRows.length;
+              }
+              if (genPageCount >= 3 && allProbeRows.length > probeRows.length + 100) {
+                genPagesOk = false;
+              }
+              const cfgs = prevResult.cascadeModelConfigs || [];
+              const lastRowIdx = allProbeRows.length - 1;
+              const lastRawRow = lastRowIdx >= 0 ? allProbeRows[lastRowIdx] : null;
+              const lastCand = lastRawRow ? summarize(lastRawRow, { cascadeModelConfigs: cfgs }) : null;
+              // 绝不吞掉最新的溢出/报错/压缩，出现时立即放弃快路径回落全量扫描
+              const lastHasSpecialState = Boolean(lastCand && (lastCand.exceeded || lastCand.error || lastCand.compressionDetected));
+              if (genPagesOk && !lastHasSpecialState && lastCand && lastRawRow) {
+                const nextLatest = lastCand;
+                const nextMetaRow = lastRawRow;
+                const nextCallMeta = parseGeneratorCall(nextMetaRow, id, 'desktop', { cascadeModelConfigs: cfgs });
+                const resolvedFastLimits = resolveCollectorContextLimits(
+                  nextLatest.model || prevResult.latest.model || '',
+                  nextLatest.modelId || nextLatest.modelRaw || prevResult.latest.modelId || '',
+                  cfgs,
+                  prevResult.modelCapabilitiesById || null,
+                  nextLatest.budget ?? prevResult.latest.budget
+                );
+                const effBudget = resolvedFastLimits.compressionBudget || nextLatest.budget || prevResult.latest.budget || null;
+                const nextStepCount = Math.max(prevStepCount, Math.max(0, prevStepCount - 1) + tailSteps.length);
+                const nextMetaMaxStep = extractGeneratorRowMaxStepIndex(nextMetaRow);
+                const gmSigFast = extractUsageTriplet(nextMetaRow?.chatModel?.usage || nextMetaRow?.usage);
+                const gmTimeMsFast = parseTrajectoryTimestampMs(nextMetaRow?.chatModel?.chatStartMetadata?.createdAt || nextMetaRow?.createdAt);
+                const totalInFast = Number(nextLatest.input || 0);
+                const uncachedInFast = Number(nextLatest.uncachedInput ?? Math.max(0, totalInFast - Number(nextLatest.cached || 0)));
+                const hadPriorHighCacheFast = allProbeRows.slice(0, lastRowIdx).some((r) => {
+                  const s = summarize(r, { cascadeModelConfigs: cfgs });
+                  return (s?.cached || 0) >= 50000;
+                }) || ((prevResult.latest.cached || 0) >= 50000);
+                const nextCacheDropDetected = Boolean(
+                  totalInFast >= 150000 && nextLatest.cacheHitRate != null && nextLatest.cacheHitRate < 25 && (hadPriorHighCacheFast || uncachedInFast >= 240000)
+                );
+                const nextCacheCliffRisk = (nextLatest.actual || 0) >= 328000 ? 'critical' : ((nextLatest.actual || 0) >= 240000 ? 'warn' : 'none');
+                const exactIdxFast = nextMetaMaxStep >= 0
+                  ? nextMetaMaxStep
+                  : Math.max(prevResult.latest.exactUsageStepIndex ?? -1, nextStepCount - 1);
+                const keepSpeedFast = Boolean(nextLatest.speed);
+                const updatedLatest = {
+                  ...prevResult.latest,
+                  ...nextLatest,
+                  budget: effBudget,
+                  runtimeBudget: resolvedFastLimits.runtimeBudget,
+                  physicalMaxTokens: resolvedFastLimits.physicalMaxTokens,
+                  percent: (nextLatest.actual != null && effBudget > 0) ? (nextLatest.actual / effBudget) * 100 : nextLatest.percent,
+                  cacheDropDetected: nextCacheDropDetected,
+                  cacheCliffRisk: nextCacheCliffRisk,
+                  speed: keepSpeedFast ? nextLatest.speed : null,
+                  speedStepIndex: keepSpeedFast ? exactIdxFast : -1,
+                  speedCreatedAtMs: keepSpeedFast ? gmTimeMsFast : 0,
+                  speedUsageSignature: keepSpeedFast ? gmSigFast : '',
+                  metaMaxStepIndex: nextMetaMaxStep,
+                  exactUsageStepIndex: exactIdxFast,
+                  stepCount: nextStepCount,
+                  updatedAtMs: Date.now()
+                };
+                const refreshed = {
+                  ...prevResult,
+                  latest: updatedLatest,
+                  latestCallId: nextCallMeta?.callId || prevResult.latestCallId || null,
+                  generatorCount: Math.max(prevGenCount, Math.max(0, prevGenCount - 1) + allProbeRows.length),
+                  session: prevResult.session ? { ...prevResult.session, steps: nextStepCount } : prevResult.session,
+                  scannedAt: Date.now()
+                };
+                setBoundedMap(conversations, key, { result: refreshed, at: Date.now() }, CONVERSATIONS_CACHE_MAX_ENTRIES);
+                return refreshed;
+              }
             }
           }
         } catch {
@@ -1696,7 +1851,14 @@ function loadPricingLedger(overridePathOrDir, options = {}) {
 
   if (!options?.fs) {
     const cached = ledgerCacheByPath.get(cacheKey);
-    if (cached && !cached.ledger?.__corrupted && !cached.ledger?.__unreadable && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    if (
+      cached &&
+      !cached.ledger?.__corrupted &&
+      !cached.ledger?.__unreadable &&
+      cached.ino === st.ino &&
+      cached.mtimeMs === st.mtimeMs &&
+      cached.size === st.size
+    ) {
       return cached.ledger;
     }
   }
@@ -1770,8 +1932,8 @@ function loadPricingLedger(overridePathOrDir, options = {}) {
   if (readRes.ok && !hasSynthetic && !options?.fs) {
     try {
       const stAfter = fsImpl.statSync(p);
-      if (stAfter.isFile() && stAfter.mtimeMs === st.mtimeMs && stAfter.size === st.size) {
-        ledgerCacheByPath.set(cacheKey, { ledger, mtimeMs: stAfter.mtimeMs, size: stAfter.size });
+      if (stAfter.isFile() && stAfter.ino === st.ino && stAfter.mtimeMs === st.mtimeMs && stAfter.size === st.size) {
+        ledgerCacheByPath.set(cacheKey, { ledger, ino: stAfter.ino, mtimeMs: stAfter.mtimeMs, size: stAfter.size });
       } else {
         ledgerCacheByPath.delete(cacheKey);
       }
@@ -1813,7 +1975,7 @@ function savePricingLedger(ledger, overridePathOrDir, options = {}) {
         if (reconcileConfirmableDuplicateStepCalls(cachedCopy.calls)) {
           Object.defineProperty(cachedCopy, '__hadDuplicateStepKeys', { value: true, configurable: true });
         }
-        ledgerCacheByPath.set(cacheKey, { ledger: cachedCopy, mtimeMs: st.mtimeMs, size: st.size });
+        ledgerCacheByPath.set(cacheKey, { ledger: cachedCopy, ino: st.ino, mtimeMs: st.mtimeMs, size: st.size });
       }
     } catch { }
   }
@@ -2510,10 +2672,6 @@ function reconcileConfirmableDuplicateStepCalls(callsObj) {
 
 function buildRecordModelCallsExecutor(newCalls = [], options = {}, resolvedLedgerPath, targetDir, fsOpt) {
   return () => {
-    // 持锁期间强制失效内存缓存，确保跨进程场景读到前一进程刚落盘的最新账本状态
-    if (!fsOpt) {
-      ledgerCacheByPath.delete(normalizeLedgerKey(resolvedLedgerPath));
-    }
     const ledger = loadPricingLedger(targetDir, fsOpt);
 
     if (ledger.__corrupted || ledger.__unreadable) {
@@ -2641,10 +2799,11 @@ function buildRecordModelCallsExecutor(newCalls = [], options = {}, resolvedLedg
       };
       const saveRes = savePricingLedger(draftLedger, targetDir, fsOpt);
       if (!saveRes.ok) {
+        if (!fsOpt) ledgerCacheByPath.delete(normalizeLedgerKey(resolvedLedgerPath));
         return createRecordResult(false, false, saveRes.error || '保存账本落盘失败', saveRes.phase, saveRes.code);
       }
       if (!targetDir) {
-        cachedTokenHistoryAt = 0;
+        softExpireHostHistoryCache();
       }
     }
 
@@ -4005,7 +4164,7 @@ let historyWorkerScriptPath = __filename;
 let historyWorkerIdleTimer = null;
 let historyWorkerReqId = 1;
 const historyWorkerPending = new Map();
-const HISTORY_WORKER_IDLE_MS = 45000;
+const HISTORY_WORKER_IDLE_MS = 300000;
 const DEFAULT_HISTORY_WORKER_TIMEOUT_MS = 45000;
 
 function clearAllHistoryWorkerPending(targetWorker = null, errReason = null) {
@@ -4023,6 +4182,7 @@ function scheduleHistoryWorkerIdleCleanup() {
     historyWorkerIdleTimer = null;
   }
   if (!historyWorkerInstance || historyWorkerPending.size > 0) return;
+  try { historyWorkerInstance.unref?.(); } catch { }
   const idleMs = process.env.NODE_TEST_CONTEXT ? 120 : HISTORY_WORKER_IDLE_MS;
   historyWorkerIdleTimer = setTimeout(() => {
     historyWorkerIdleTimer = null;
@@ -4090,27 +4250,43 @@ function getOrStartHistoryWorker(workerEntry = __filename) {
 }
 
 let recordCallsAsyncQueue = Promise.resolve();
+let pendingDefaultRecordCalls = [];
+let pendingDefaultRecordWaiters = [];
+let defaultRecordFlushScheduled = false;
+
+function softExpireHostHistoryCache() {
+  if (process.env.NODE_TEST_CONTEXT) {
+    cachedTokenHistoryAt = 0;
+    return;
+  }
+  if (cachedTokenHistoryAt > 0) {
+    cachedTokenHistoryAt = Math.min(cachedTokenHistoryAt, Date.now() - 30000);
+  }
+}
 
 function invalidateHostLedgerAndHistoryCaches() {
   ledgerCacheByPath.clear();
-  cachedTokenHistory = null;
-  cachedTokenHistoryAt = 0;
+  softExpireHostHistoryCache();
+}
+
+function canBatchDefaultRecordCalls(optsObj) {
+  return !optsObj.fs && !optsObj.agDir && !optsObj.ledgerPath && !optsObj.lockOptions && !optsObj._historyWorkerScript && !optsObj.workerTimeoutMs && !optsObj.allowSynthetic;
 }
 
 /**
- * 异步入账模型调用记录（优先交由后台 Worker 线程执行大账本读写与合并，保持串行无竞态并零阻塞主进程事件循环）
+ * 异步入账模型调用记录（优先交由后台 Worker 线程执行大账本读写与合并，保持串行无竞态并零阻塞主进程事件循环；并发同路径入账自动合批）
  * @param {Array<object>} newCalls
  * @param {object|string} options
  */
 async function recordModelCallsAsync(newCalls = [], options = {}) {
   if (!Array.isArray(newCalls) || !newCalls.length) return { ok: true, changed: false };
   const optsObj = typeof options === 'string' ? { agDir: options } : (options && typeof options === 'object' ? options : {});
-  const task = recordCallsAsyncQueue.then(async () => {
-    if (canUseHistoryWorker(optsObj)) {
+  const runSingle = async (callsToWrite, callOpts) => {
+    if (canUseHistoryWorker(callOpts)) {
       const workerResp = await runHistoryWorkerTask({
-        newCalls,
-        options: cloneCollectorOptionsForWorker(optsObj)
-      }, 'recordModelCalls', optsObj);
+        newCalls: callsToWrite,
+        options: cloneCollectorOptionsForWorker(callOpts)
+      }, 'recordModelCalls', callOpts);
       if (workerResp && workerResp._workerHandled) {
         const res = workerResp.result;
         if (res && res.changed) {
@@ -4119,18 +4295,50 @@ async function recordModelCallsAsync(newCalls = [], options = {}) {
         return res;
       }
     }
-    const targetDir = typeof options === 'string' ? options : (optsObj.ledgerPath || optsObj.agDir);
-    const fsOpt = optsObj.fs ? { fs: optsObj.fs } : undefined;
+    const targetDir = typeof options === 'string' ? options : (callOpts.ledgerPath || callOpts.agDir);
+    const fsOpt = callOpts.fs ? { fs: callOpts.fs } : undefined;
     const resolvedLedgerPath = path.resolve(getPricingLedgerPath(targetDir));
-    const executeLocked = buildRecordModelCallsExecutor(newCalls, optsObj, resolvedLedgerPath, targetDir, fsOpt);
+    const executeLocked = buildRecordModelCallsExecutor(callsToWrite, callOpts, resolvedLedgerPath, targetDir, fsOpt);
     const res = fsOpt
       ? executeLocked()
-      : await withFileLockAsync(resolvedLedgerPath, executeLocked, optsObj.lockOptions);
+      : await withFileLockAsync(resolvedLedgerPath, executeLocked, callOpts.lockOptions);
     if (res && res.changed) {
       invalidateHostLedgerAndHistoryCaches();
     }
     return res;
-  });
+  };
+
+  if (canBatchDefaultRecordCalls(optsObj)) {
+    pendingDefaultRecordCalls.push(...newCalls);
+    return new Promise((resolve, reject) => {
+      pendingDefaultRecordWaiters.push({ resolve, reject });
+      if (!defaultRecordFlushScheduled) {
+        defaultRecordFlushScheduled = true;
+        const flushTask = recordCallsAsyncQueue.then(async () => {
+          defaultRecordFlushScheduled = false;
+          const batchCalls = pendingDefaultRecordCalls;
+          const waiters = pendingDefaultRecordWaiters;
+          pendingDefaultRecordCalls = [];
+          pendingDefaultRecordWaiters = [];
+          if (!batchCalls.length) {
+            for (const w of waiters) w.resolve({ ok: true, changed: false });
+            return { ok: true, changed: false };
+          }
+          try {
+            const res = await runSingle(batchCalls, {});
+            for (const w of waiters) w.resolve(res);
+            return res;
+          } catch (err) {
+            for (const w of waiters) w.reject(err);
+            throw err;
+          }
+        });
+        recordCallsAsyncQueue = flushTask.catch(() => {});
+      }
+    });
+  }
+
+  const task = recordCallsAsyncQueue.then(() => runSingle(newCalls, optsObj));
   recordCallsAsyncQueue = task.catch(() => { });
   return task;
 }
@@ -4160,10 +4368,12 @@ async function runHistoryWorkerTask(payload, cmd = 'collectTokenHistory', taskOp
       if (typeof entry.timer.unref === 'function') entry.timer.unref();
       historyWorkerPending.set(id, entry);
       try {
+        try { w.ref?.(); } catch { }
         w.postMessage({ id, cmd, payload, env: captureCollectorEnvSnapshot() });
       } catch {
         historyWorkerPending.delete(id);
         if (entry.timer) clearTimeout(entry.timer);
+        if (historyWorkerPending.size === 0) scheduleHistoryWorkerIdleCleanup();
         resolve(null);
       }
     });
@@ -5192,7 +5402,7 @@ async function getTokenHistoryResponse({ force = false, knownRevision, knownAcco
  */
 async function collectTokenHistoryAsync(options = {}) {
   const scopeKey = getEffectiveScanScopeKey(options);
-  if (!options.force && !options.agDir && cachedTokenHistory && cachedTokenHistoryScope === scopeKey && Date.now() - cachedTokenHistoryAt < 15000) {
+  if (!options.force && !options.agDir && cachedTokenHistory && cachedTokenHistoryScope === scopeKey && Date.now() - cachedTokenHistoryAt < 45000) {
     return cachedTokenHistory;
   }
   if (!options.force && !options.agDir && activeScanPromise && activeScanScope === scopeKey) {
@@ -5257,7 +5467,8 @@ async function collectTokenHistoryAsync(options = {}) {
 }
 
 if (!isMainThread && workerData && workerData.agCollectorHistoryWorker && parentPort) {
-  parentPort.on('message', async (msg) => {
+  let workerMsgQueue = Promise.resolve();
+  const handleWorkerMessage = async (msg) => {
     const { id, cmd, payload, env } = msg || {};
     const prevEnv = {};
     if (env && typeof env === 'object') {
@@ -5299,13 +5510,16 @@ if (!isMainThread && workerData && workerData.agCollectorHistoryWorker && parent
         else process.env[k] = oldV;
       }
     }
+  };
+  parentPort.on('message', (msg) => {
+    workerMsgQueue = workerMsgQueue.then(() => handleWorkerMessage(msg)).catch(() => {});
   });
 }
 
 function collectTokenHistory(options = {}) {
   const scopeKey = getEffectiveScanScopeKey(options);
   // 同步封装：如果缓存可用直接返回，否则启动异步刷新并返回缓存或空壳
-  if (!options.force && !options.agDir && cachedTokenHistory && cachedTokenHistoryScope === scopeKey && Date.now() - cachedTokenHistoryAt < 15000) {
+  if (!options.force && !options.agDir && cachedTokenHistory && cachedTokenHistoryScope === scopeKey && Date.now() - cachedTokenHistoryAt < 45000) {
     return cachedTokenHistory;
   }
   // 触发异步更新
@@ -6661,7 +6875,7 @@ async function launchCliSession(options = {}, ownerHwnd = 0) {
   return rawLaunchCliSession(safeOpts, ownerHwnd);
 }
 
-const TURN_STATS_CACHE_MAX = 24;
+const TURN_STATS_CACHE_MAX = 8;
 const turnStatsCache = new Map();
 const turnStatsInFlight = new Map();
 const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -6677,19 +6891,119 @@ function isValidLocalLoopbackOrigin(origin) {
   }
 }
 
+function extractTurnUserHead(userInput) {
+  if (!userInput || typeof userInput !== 'object') return '';
+  const direct = String(userInput.userResponse || userInput.text || '').trim();
+  if (direct) return direct.slice(0, 24);
+  if (Array.isArray(userInput.items)) {
+    const parts = [];
+    for (const item of userInput.items) {
+      if (typeof item === 'string') parts.push(item);
+      else if (item && typeof item === 'object') {
+        if (typeof item.text === 'string') parts.push(item.text);
+        else if (typeof item.content === 'string') parts.push(item.content);
+        else if (item.item && typeof item.item.value === 'string') parts.push(item.item.value);
+      }
+      if (parts.join('').length >= 24) break;
+    }
+    return parts.join('').trim().slice(0, 24);
+  }
+  return '';
+}
+
+function getTurnStepFingerprint(s) {
+  if (!s || typeof s !== 'object') return 'none';
+  const srcIdx = s.metadata?.sourceTrajectoryStepInfo?.stepIndex ?? '';
+  const typ = String(s.type || '');
+  const userHead = extractTurnUserHead(s.userInput);
+  const created = String(s.metadata?.createdAt || '');
+  return `${typ}:${srcIdx}:${userHead}:${created}`;
+}
+
+function getTurnGenAnchorId(row) {
+  if (!row || typeof row !== 'object') return 'none';
+  const u = row.chatModel?.usage || row.usage || {};
+  const cid = String(u.responseId || u.response_id || row.response_id || row.responseId || u.messageId || row.messageId || row.callId || row.call_id || '');
+  const firstIdx = Array.isArray(row.stepIndices) && row.stepIndices.length ? row.stepIndices[0] : (row.stepIndex ?? row.step_index ?? '');
+  if (cid) return `${cid}:${firstIdx}`;
+  const modelStr = String(row.chatModel?.modelDisplayName || row.chatModel?.model || row.model || '');
+  const created = String(row.chatModel?.chatStartMetadata?.createdAt || row.createdAt || '');
+  return `${modelStr}:${created}:${firstIdx}`;
+}
+
+function getTurnGenValueSig(row) {
+  if (!row || typeof row !== 'object') return 'none';
+  const u = row.chatModel?.usage || row.usage || {};
+  const inTok = Number(u.inputTokens ?? row.inputTokens ?? row.input_tokens ?? 0);
+  const outTok = Number(u.outputTokens ?? row.outputTokens ?? row.output_tokens ?? 0);
+  const cachedTok = Number(u.cacheReadTokens ?? u.cachedTokens ?? row.cacheReadTokens ?? 0);
+  const createTok = Number(u.cacheCreationInputTokens ?? row.cacheCreationInputTokens ?? 0);
+  const dur = String(row.chatModel?.streamingDuration ?? row.streamingDuration ?? row.duration ?? '');
+  return `${inTok}:${outTok}:${cachedTok}:${createTok}:${dur}`;
+}
+
+function getTurnGenFingerprint(row) {
+  if (!row || typeof row !== 'object') return 'none';
+  return `${getTurnGenAnchorId(row)}|${getTurnGenValueSig(row)}`;
+}
+
+function compactTurnStep(s) {
+  if (!s || typeof s !== 'object') return null;
+  const srcIdx = s.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+  const createdAt = s.metadata?.createdAt;
+  const plannerCfg = s.userInput?.userConfig?.plannerConfig || s.userInput?.lastUserConfig?.plannerConfig || null;
+  const out = { type: s.type || '' };
+  if (srcIdx !== undefined || createdAt !== undefined) {
+    out.metadata = {
+      ...(srcIdx !== undefined ? { sourceTrajectoryStepInfo: { stepIndex: srcIdx } } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {})
+    };
+  }
+  if (s.checkpoint && typeof s.checkpoint === 'object') {
+    out.checkpoint = {};
+  }
+  if (s.userInput && typeof s.userInput === 'object') {
+    const uHead = String(s.userInput.userResponse || s.userInput.text || '').slice(0, 32);
+    out.userInput = {
+      ...(uHead ? { userResponse: uHead } : {}),
+      ...(plannerCfg && typeof plannerCfg === 'object' ? {
+        userConfig: {
+          plannerConfig: {
+            ...(plannerCfg.planModel ? { planModel: plannerCfg.planModel } : {}),
+            ...(plannerCfg.planExecuteConfig?.executionModel ? {
+              planExecuteConfig: { executionModel: plannerCfg.planExecuteConfig.executionModel }
+            } : {})
+          }
+        }
+      } : {})
+    };
+  }
+  return out;
+}
+
+function compactTurnGenRow(row) {
+  if (!row || typeof row !== 'object') return row;
+  const copy = { ...row };
+  delete copy.messages;
+  delete copy.promptSections;
+  delete copy.systemPrompt;
+  delete copy.tools;
+  delete copy.responseText;
+  if (copy.chatModel && typeof copy.chatModel === 'object') {
+    const cm = { ...copy.chatModel };
+    delete cm.messages;
+    delete cm.promptSections;
+    delete cm.systemPrompt;
+    delete cm.tools;
+    delete cm.responseText;
+    copy.chatModel = cm;
+  }
+  return copy;
+}
+
 function buildStepPrefixSig(steps, count) {
   if (!Array.isArray(steps) || !Number.isInteger(count) || count <= 0 || count > steps.length) return '';
-  const tail = steps[count - 1];
-  const first = steps[0];
-  const getStepFingerprint = (s) => {
-    if (!s || typeof s !== 'object') return 'none';
-    const srcIdx = s.metadata?.sourceTrajectoryStepInfo?.stepIndex ?? '';
-    const typ = String(s.type || '');
-    const userHead = String(s.userInput?.userResponse || s.userInput?.text || '').slice(0, 24);
-    const created = String(s.metadata?.createdAt || '');
-    return `${typ}:${srcIdx}:${userHead}:${created}`;
-  };
-  return `${count}|${getStepFingerprint(first)}|${getStepFingerprint(tail)}`;
+  return `${count}|${getTurnStepFingerprint(steps[0])}|${getTurnStepFingerprint(steps[count - 1])}`;
 }
 
 async function collectTurnStats(origin, id, options = {}) {
@@ -6697,6 +7011,18 @@ async function collectTurnStats(origin, id, options = {}) {
     throw new Error('无效本机会话');
   }
   const cacheKey = `${origin}/${id}`;
+  const cacheTtlMs = (typeof options.cacheTtlMs === 'number' && Number.isFinite(options.cacheTtlMs) && options.cacheTtlMs >= 0)
+    ? options.cacheTtlMs
+    : 4000;
+  const cachedEarly = !options.force ? turnStatsCache.get(cacheKey) : null;
+  if (cachedEarly && (Date.now() - cachedEarly.updatedAt) < cacheTtlMs) {
+    setBoundedMap(turnStatsCache, cacheKey, cachedEarly, TURN_STATS_CACHE_MAX);
+    if (options.knownRevision && cachedEarly.revision === options.knownRevision) {
+      return { ok: true, id, unchanged: true, revision: cachedEarly.revision };
+    }
+    return { ok: true, id, unchanged: false, revision: cachedEarly.revision, turns: cachedEarly.turns };
+  }
+
   const inFlightKey = `${cacheKey}:${options.force ? 'f' : 'n'}`;
   const existingPromise = turnStatsInFlight.get(inFlightKey);
   if (existingPromise) {
@@ -6713,7 +7039,7 @@ async function collectTurnStats(origin, id, options = {}) {
     const MAX_STEP_PAGES = 50;
     const MAX_STEPS = 20000;
     const MAX_META_PAGES = 40;
-    const maxMetaRows = 2000;
+    const maxMetaRows = 8000;
 
     let token = !options.force ? csrfTokenByOrigin.get(origin) : null;
     if (!token) {
@@ -6735,50 +7061,207 @@ async function collectTurnStats(origin, id, options = {}) {
       }
     };
 
+    const cached = !options.force ? turnStatsCache.get(cacheKey) : null;
+    const cascadeConfigs = Array.isArray(cachedHostUserStatus?.cascadeModelConfigs)
+      ? cachedHostUserStatus.cascadeModelConfigs
+      : [];
+
+    // O(1) 尾部增量探针：长会话未全量重拉前先验证末尾 step 与末尾 gen 是否连续，0~few KB 即完成校验与增量追加
+    if (
+      cached &&
+      !cached.truncated &&
+      cached.stepCount > 0 &&
+      Array.isArray(cached.compactSteps) &&
+      Array.isArray(cached.compactGeneratorRows) &&
+      cached.totalGenCount === cached.compactGeneratorRows.length
+    ) {
+      try {
+        const [probeStepRes, probeGenRes] = await Promise.all([
+          call('GetCascadeTrajectorySteps', {
+            cascadeId: id,
+            stepOffset: cached.stepCount - 1,
+            trajectoryVerbosity: 3
+          }).catch(() => null),
+          call('GetCascadeTrajectoryGeneratorMetadata', {
+            cascadeId: id,
+            generatorMetadataOffset: cached.totalGenCount > 0 ? (cached.totalGenCount - 1) : 0,
+            includeMessages: false
+          }).catch(() => null)
+        ]);
+        const probeSteps = Array.isArray(probeStepRes?.steps) ? probeStepRes.steps : null;
+        const probeGens = Array.isArray(probeGenRes?.generatorMetadata) ? probeGenRes.generatorMetadata : null;
+        const stepAnchorMatch = Boolean(
+          probeSteps && probeSteps.length >= 1 && getTurnStepFingerprint(probeSteps[0]) === cached.tailStepFingerprint
+        );
+        const genAnchorIdMatch = cached.totalGenCount > 0
+          ? Boolean(probeGens && probeGens.length >= 1 && getTurnGenAnchorId(probeGens[0]) === cached.tailGenAnchorId)
+          : Boolean(probeGens !== null);
+
+        if (stepAnchorMatch && genAnchorIdMatch) {
+          const addedRawSteps = probeSteps.slice(1);
+          const addedRawGens = cached.totalGenCount > 0 ? probeGens.slice(1) : (probeGens || []);
+          const tailGenUpdated = cached.totalGenCount > 0 && probeGens.length >= 1
+            && getTurnGenValueSig(probeGens[0]) !== cached.tailGenValueSig;
+          if (!addedRawSteps.length && !addedRawGens.length && !tailGenUpdated) {
+            cached.updatedAt = Date.now();
+            setBoundedMap(turnStatsCache, cacheKey, cached, TURN_STATS_CACHE_MAX);
+            return { ok: true, id, unchanged: false, revision: cached.revision, turns: cached.turns };
+          }
+          const nextCompactSteps = [...cached.compactSteps];
+          for (const st of addedRawSteps) {
+            if (nextCompactSteps.length >= MAX_STEPS) break;
+            const cs = compactTurnStep(st);
+            if (cs) nextCompactSteps.push(cs);
+          }
+          let stepCursor = cached.stepCount + addedRawSteps.length;
+          let stepsTruncated = nextCompactSteps.length >= MAX_STEPS;
+          if (addedRawSteps.length > 0 && !stepsTruncated) {
+            let stepPages = 0;
+            while (nextCompactSteps.length < MAX_STEPS && stepPages < MAX_STEP_PAGES && (Date.now() - startedAt) < TOTAL_BUDGET_MS) {
+              stepPages++;
+              const prevCursor = stepCursor;
+              const page = await call('GetCascadeTrajectorySteps', {
+                cascadeId: id,
+                stepOffset: stepCursor,
+                trajectoryVerbosity: 3
+              });
+              if (!Array.isArray(page?.steps) || !page.steps.length) break;
+              for (const st of page.steps) {
+                if (nextCompactSteps.length >= MAX_STEPS) { stepsTruncated = true; break; }
+                const cs = compactTurnStep(st);
+                if (cs) nextCompactSteps.push(cs);
+              }
+              stepCursor += page.steps.length;
+              if (stepCursor <= prevCursor) break;
+            }
+            if (stepPages >= MAX_STEP_PAGES || (Date.now() - startedAt) >= TOTAL_BUDGET_MS) {
+              stepsTruncated = true;
+            }
+          }
+
+          let nextTotalGen = cached.totalGenCount + addedRawGens.length;
+          const nextGeneratorRows = [...cached.compactGeneratorRows];
+          if (tailGenUpdated && nextGeneratorRows.length > 0 && probeGens?.[0]) {
+            nextGeneratorRows[nextGeneratorRows.length - 1] = compactTurnGenRow(probeGens[0]);
+          }
+          let lastGenRow = addedRawGens.length
+            ? addedRawGens[addedRawGens.length - 1]
+            : (tailGenUpdated && probeGens?.[0] ? probeGens[0] : null);
+          for (const gr of addedRawGens) {
+            nextGeneratorRows.push(compactTurnGenRow(gr));
+          }
+          let genTruncated = false;
+          if (addedRawGens.length > 0) {
+            let metaPages = 0;
+            while (nextGeneratorRows.length < maxMetaRows && metaPages < MAX_META_PAGES && (Date.now() - startedAt) < TOTAL_BUDGET_MS) {
+              metaPages++;
+              const prevOffset = nextTotalGen;
+              const metaPage = await call('GetCascadeTrajectoryGeneratorMetadata', {
+                cascadeId: id,
+                generatorMetadataOffset: nextTotalGen,
+                includeMessages: false
+              });
+              const rows = Array.isArray(metaPage?.generatorMetadata) ? metaPage.generatorMetadata : [];
+              if (!rows.length) break;
+              nextTotalGen += rows.length;
+              lastGenRow = rows[rows.length - 1];
+              for (const gr of rows) {
+                nextGeneratorRows.push(compactTurnGenRow(gr));
+              }
+              if (nextTotalGen <= prevOffset) break;
+            }
+            if (metaPages >= MAX_META_PAGES || (Date.now() - startedAt) >= TOTAL_BUDGET_MS) {
+              genTruncated = true;
+            }
+          }
+          if (nextGeneratorRows.length > maxMetaRows) {
+            nextGeneratorRows.splice(0, nextGeneratorRows.length - maxMetaRows);
+            genTruncated = true;
+          }
+
+          const tailGenRow = lastGenRow || nextGeneratorRows[nextGeneratorRows.length - 1] || null;
+          const nextTailGenAnchorId = tailGenRow ? getTurnGenAnchorId(tailGenRow) : cached.tailGenAnchorId;
+          const nextTailGenValueSig = tailGenRow ? getTurnGenValueSig(tailGenRow) : cached.tailGenValueSig;
+          const nextTailGenFp = tailGenRow ? getTurnGenFingerprint(tailGenRow) : cached.tailGenFingerprint;
+          const stepPrefixTailSig = buildStepPrefixSig(nextCompactSteps, nextCompactSteps.length);
+          const nextRevision = `${id}:${nextCompactSteps.length}:${nextTotalGen}:${stepPrefixTailSig}:${nextTailGenValueSig}`;
+          const nextTurns = buildTurnStats(nextCompactSteps, nextGeneratorRows, {
+            cascadeId: id,
+            cascadeModelConfigs: cascadeConfigs
+          });
+          setBoundedMap(turnStatsCache, cacheKey, {
+            revision: nextRevision,
+            stepCount: nextCompactSteps.length,
+            totalGenCount: nextTotalGen,
+            truncated: Boolean(stepsTruncated || genTruncated),
+            tailStepFingerprint: nextCompactSteps.length ? getTurnStepFingerprint(nextCompactSteps[nextCompactSteps.length - 1]) : '',
+            tailGenAnchorId: nextTailGenAnchorId,
+            tailGenValueSig: nextTailGenValueSig,
+            tailGenFingerprint: nextTailGenFp,
+            compactSteps: nextCompactSteps,
+            compactGeneratorRows: nextGeneratorRows,
+            turns: nextTurns,
+            updatedAt: Date.now()
+          }, TURN_STATS_CACHE_MAX);
+          return { ok: true, id, unchanged: false, revision: nextRevision, turns: nextTurns };
+        }
+      } catch {
+        // 尾探针异常时安全回退全量路径
+      }
+    }
+
     const full = await call('GetCascadeTrajectory', { cascadeId: id, trajectoryVerbosity: 3 });
     const trajectory = full?.trajectory;
     if (!trajectory) {
       return { ok: true, id, unchanged: false, revision: `${id}:0:0`, turns: [] };
     }
-    const steps = Array.isArray(trajectory.steps) ? [...trajectory.steps] : [];
-    const expectedSteps = Math.min(MAX_STEPS, Number(full.numTotalSteps ?? steps.length) || 0);
+    const compactSteps = [];
+    for (const s of (Array.isArray(trajectory.steps) ? trajectory.steps : [])) {
+      const cs = compactTurnStep(s);
+      if (cs) compactSteps.push(cs);
+    }
+    const expectedSteps = Math.min(MAX_STEPS, Number(full.numTotalSteps ?? compactSteps.length) || 0);
     let stepPages = 0;
-    while (steps.length < expectedSteps && stepPages < MAX_STEP_PAGES && (Date.now() - startedAt) < TOTAL_BUDGET_MS) {
+    let fullStepCursor = Array.isArray(trajectory.steps) ? trajectory.steps.length : compactSteps.length;
+    while (compactSteps.length < expectedSteps && stepPages < MAX_STEP_PAGES && (Date.now() - startedAt) < TOTAL_BUDGET_MS) {
       stepPages++;
-      const prevLen = steps.length;
-      const page = await call('GetCascadeTrajectorySteps', { cascadeId: id, stepOffset: prevLen, trajectoryVerbosity: 3 });
+      const prevCursor = fullStepCursor;
+      const page = await call('GetCascadeTrajectorySteps', { cascadeId: id, stepOffset: fullStepCursor, trajectoryVerbosity: 3 });
       if (!Array.isArray(page?.steps) || !page.steps.length) break;
-      steps.push(...page.steps);
-      if (steps.length <= prevLen) break;
+      for (const s of page.steps) {
+        if (compactSteps.length >= expectedSteps) break;
+        const cs = compactTurnStep(s);
+        if (cs) compactSteps.push(cs);
+      }
+      fullStepCursor += page.steps.length;
+      if (fullStepCursor <= prevCursor) break;
     }
 
     const totalGen = Number(full.numTotalGeneratorMetadata ?? trajectory.generatorMetadata?.length ?? 0);
-    const stepPrefixTailSig = buildStepPrefixSig(steps, steps.length);
-    const revision = `${id}:${steps.length}:${totalGen}:${stepPrefixTailSig}`;
-    const cached = !options.force ? turnStatsCache.get(cacheKey) : null;
-
-    if (cached && cached.revision === revision) {
-      return { ok: true, id, unchanged: false, revision, turns: cached.turns };
-    }
-
-    let generatorRows = Array.isArray(trajectory.generatorMetadata) ? [...trajectory.generatorMetadata] : [];
+    let generatorRows = (Array.isArray(trajectory.generatorMetadata) ? trajectory.generatorMetadata : []).map(compactTurnGenRow);
+    let tailGenRow = generatorRows.length ? generatorRows[generatorRows.length - 1] : null;
+    let collectedTotalGen = generatorRows.length;
+    let coldTruncated = compactSteps.length >= MAX_STEPS;
     if (totalGen > generatorRows.length) {
       const canReusePrefix = Boolean(
         cached &&
-        steps.length >= cached.stepCount &&
-        cached.lastStepSig &&
-        cached.lastStepSig === buildStepPrefixSig(steps, cached.stepCount) &&
-        cached.generatorCount > 0 &&
-        cached.generatorCount <= totalGen &&
-        Array.isArray(cached.generatorRows)
+        !cached.truncated &&
+        compactSteps.length >= cached.stepCount &&
+        cached.compactSteps &&
+        buildStepPrefixSig(compactSteps, cached.stepCount) === buildStepPrefixSig(cached.compactSteps, cached.stepCount) &&
+        Array.isArray(cached.compactGeneratorRows) &&
+        cached.compactGeneratorRows.length > 0 &&
+        cached.totalGenCount === cached.compactGeneratorRows.length &&
+        cached.compactGeneratorRows.length <= totalGen
       );
-      const startOffset = canReusePrefix ? cached.generatorCount : 0;
-      const collected = canReusePrefix ? [...cached.generatorRows] : generatorRows;
+      const startOffset = canReusePrefix ? cached.compactGeneratorRows.length : 0;
+      const collected = canReusePrefix ? [...cached.compactGeneratorRows] : generatorRows;
       let offset = canReusePrefix ? startOffset : generatorRows.length;
       if (!canReusePrefix && generatorRows.length === 0) offset = 0;
       let metaPages = 0;
-      while (offset < totalGen && collected.length < maxMetaRows && metaPages < MAX_META_PAGES && (Date.now() - startedAt) < TOTAL_BUDGET_MS) {
+      while (offset < totalGen && metaPages < MAX_META_PAGES && (Date.now() - startedAt) < TOTAL_BUDGET_MS) {
         metaPages++;
+        const prevOffset = offset;
         const metaPage = await call('GetCascadeTrajectoryGeneratorMetadata', {
           cascadeId: id,
           generatorMetadataOffset: offset,
@@ -6786,26 +7269,57 @@ async function collectTurnStats(origin, id, options = {}) {
         });
         const rows = Array.isArray(metaPage?.generatorMetadata) ? metaPage.generatorMetadata : [];
         if (!rows.length) break;
-        collected.push(...rows);
+        tailGenRow = rows[rows.length - 1];
+        for (const r of rows) {
+          collected.push(compactTurnGenRow(r));
+        }
         offset += rows.length;
+        if (collected.length > maxMetaRows * 2) {
+          collected.splice(0, collected.length - maxMetaRows);
+          coldTruncated = true;
+        }
+        if (offset <= prevOffset) break;
+      }
+      if (offset < totalGen) coldTruncated = true;
+      if (collected.length > maxMetaRows) {
+        collected.splice(0, collected.length - maxMetaRows);
+        coldTruncated = true;
       }
       generatorRows = collected;
+      collectedTotalGen = offset;
+    } else if (generatorRows.length > maxMetaRows) {
+      generatorRows = generatorRows.slice(-maxMetaRows);
+      coldTruncated = true;
     }
 
-    const cascadeConfigs = Array.isArray(cachedHostUserStatus?.cascadeModelConfigs)
-      ? cachedHostUserStatus.cascadeModelConfigs
-      : [];
-    const turns = buildTurnStats(steps, generatorRows, {
+    const tailGenAnchorId = tailGenRow ? getTurnGenAnchorId(tailGenRow) : '';
+    const tailGenValueSig = tailGenRow ? getTurnGenValueSig(tailGenRow) : '';
+    const tailGenFp = tailGenRow ? getTurnGenFingerprint(tailGenRow) : '';
+    const stepPrefixTailSig = buildStepPrefixSig(compactSteps, compactSteps.length);
+    const revision = `${id}:${compactSteps.length}:${totalGen}:${stepPrefixTailSig}:${tailGenValueSig}`;
+
+    if (cached && cached.revision === revision) {
+      cached.updatedAt = Date.now();
+      setBoundedMap(turnStatsCache, cacheKey, cached, TURN_STATS_CACHE_MAX);
+      return { ok: true, id, unchanged: false, revision, turns: cached.turns };
+    }
+
+    const turns = buildTurnStats(compactSteps, generatorRows, {
       cascadeId: id,
       cascadeModelConfigs: cascadeConfigs
     });
 
     setBoundedMap(turnStatsCache, cacheKey, {
       revision,
-      stepCount: steps.length,
-      lastStepSig: stepPrefixTailSig,
-      generatorCount: generatorRows.length,
-      generatorRows: generatorRows.length <= maxMetaRows ? generatorRows : null,
+      stepCount: compactSteps.length,
+      totalGenCount: Math.max(collectedTotalGen, generatorRows.length),
+      truncated: coldTruncated,
+      tailStepFingerprint: compactSteps.length ? getTurnStepFingerprint(compactSteps[compactSteps.length - 1]) : '',
+      tailGenAnchorId,
+      tailGenValueSig,
+      tailGenFingerprint: tailGenFp,
+      compactSteps,
+      compactGeneratorRows: generatorRows,
       turns,
       updatedAt: Date.now()
     }, TURN_STATS_CACHE_MAX);

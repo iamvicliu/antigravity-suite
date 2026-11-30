@@ -18013,8 +18013,8 @@ test('需求 35: 手机局域网长对话首屏超时防误判与后端软预算
   const html = buildMobileAppHtml();
   assert.equal(html.includes('latestSnap ? 4500 : 2200'), false,
     '前端 fetchSnapshot 不得再用 2200ms 过短首屏超时提前打断尚未回包的 /api/snapshot');
-  assert.ok(/latestSnap\s*\?\s*5000\s*:\s*6500/.test(html),
-    '前端 fetchSnapshot 应给足首次加载 >= 5000ms（6500ms）与 5000ms 轮询超时');
+  assert.ok(/latestSnap\s*\?\s*10000\s*:\s*12000/.test(html),
+    '前端 fetchSnapshot 应给足首次加载 12000ms 与 10000ms 轮询超时，避免 5G 弱网误判假断联');
 
   const histMgr = createConversationHistoryManager();
   let rpcCount = 0;
@@ -27288,7 +27288,7 @@ test('扫码选路优先级、顶栏独立通道胶囊、SW Error 1033 容灾壳
     }
     if (priorityCases[i].expectedKey === 'tunnel' && priorityCases[i].tunnelMode === 'quick') {
       const qHint = pop.querySelector('#ag-rp-quick-tunnel-hint');
-      assert.ok(qHint && qHint.textContent.includes('一次性') && qHint.textContent.includes('热更新'), '桌面浮窗选中免登录临时隧道时应提示一次性域名会因热更新/重启/休眠失效');
+      assert.ok(qHint && qHint.textContent.includes('一次性') && qHint.textContent.includes('重启'), '桌面浮窗选中免登录临时隧道时应提示一次性域名会因重启/更新/休眠失效');
     } else {
       assert.equal(pop.querySelector('#ag-rp-quick-tunnel-hint'), null, '非免登录临时隧道激活时桌面浮窗不应误显示临时域名警告');
     }
@@ -33366,7 +33366,7 @@ test('长消息、长 Markdown 与长代码块折叠：设置同步、桌面端�
     mrSrc.includes('id="msg-rail-tip"') &&
     mrSrc.includes('position:absolute;right:2px;left:auto;') &&
     mrSrc.includes('position:absolute;right:26px;left:auto;') &&
-    mrSrc.includes('body.has-msg-rail .messages{padding-right:24px}') &&
+    mrSrc.includes('body.has-msg-rail .messages{padding-right:32px}') &&
     !mrSrc.includes('body.has-msg-rail .messages{padding-left:24px}') &&
     mrSrc.includes('renderMessageRail()') &&
     mrSrc.includes('updateMessageRailActive(') &&
@@ -45392,4 +45392,2334 @@ test('切模型防回弹：select-model 作废旧轮询、防旧快照覆盖及�
   const regPass = await runOverlaySelectModel(regPayload, [regOkSnap, regRevSnap, regOkSnap, regOkSnap]);
   assert.equal(regPass.result.ok, true, '常规模型中断重置后连续两次匹配应返回成功');
   assert.equal(regPass.snapCalls, 4);
+});
+
+test('手机发消息提速与附件发送后清理：后端暂存、长会话增量锚点、单飞去重、不劫持 input.files 及前端会话隔离', async () => {
+  const http = require('node:http');
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote.js');
+  const {
+    createRemoteHttpHandler,
+    createConversationHistoryManager,
+    performActionInTarget,
+    buildRemoteInfo,
+    buildMobileAppHtml
+  } = remoteMod;
+
+  // 1. 已有会话后端暂存附件闭环 + 隔离草稿切会话清理
+  const prevStateDir = process.env.AG_METER_STATE_DIR;
+  const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-staged-att-'));
+  process.env.AG_METER_STATE_DIR = tmpState;
+  let remoteSrv = null;
+  try {
+    const perfCalls = [];
+    let sendOutcomeMode = 'ok';
+    let onSendBeforeResolve = null;
+    const cfg = buildRemoteInfo({ tunnelStatus: { enabled: false, state: 'stopped' } });
+    const handler = createRemoteHttpHandler(cfg, {
+      getSnapshot: async (_tid, opts = {}) => ({
+        ok: true,
+        sessionId: opts.conversationId || 'conv-staged-a',
+        activeConversationId: opts.conversationId || 'conv-staged-a',
+        busy: false,
+        messages: [],
+        conversations: [
+          { id: 'conv-staged-a', title: 'Staged Demo A', status: 'idle', stepCount: 10 },
+          { id: 'conv-staged-b', title: 'Staged Demo B', status: 'idle', stepCount: 10 }
+        ],
+        projects: [{ id: 'proj-demo', name: 'DemoProj', conversationCount: 2 }]
+      }),
+      performAction: async (payload) => {
+        perfCalls.push(payload);
+        if (typeof onSendBeforeResolve === 'function') {
+          await onSendBeforeResolve(payload);
+        }
+        if (sendOutcomeMode === 'unknown_timeout') {
+          return { ok: false, error: '操作超时（状态未知）' };
+        }
+        return {
+          ok: true,
+          actionResult: {
+            ok: true,
+            ...(payload.draftNewIsolated ? { createdConversationId: 'conv-created-demo' } : {})
+          },
+          snapshot: {
+            ok: true,
+            sessionId: payload.draftNewIsolated ? 'conv-created-demo' : (payload.conversationId || 'conv-staged-a'),
+            activeConversationId: payload.draftNewIsolated ? 'conv-created-demo' : (payload.conversationId || 'conv-staged-a'),
+            busy: true,
+            messages: []
+          }
+        };
+      }
+    });
+    remoteSrv = http.createServer(handler);
+    await new Promise((resolve, reject) => {
+      remoteSrv.once('error', reject);
+      remoteSrv.listen(0, '127.0.0.1', resolve);
+    });
+    const port = remoteSrv.address().port;
+    const postAction = (body) => new Promise((resolve, reject) => {
+      const raw = JSON.stringify(body);
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: '/api/action',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(raw),
+          'X-AG-Remote-Token': cfg.token
+        }
+      }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try { resolve({ statusCode: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); }
+          catch (err) { reject(err); }
+        });
+      });
+      req.on('error', reject);
+      req.write(raw);
+      req.end();
+    });
+
+    const up1 = await postAction({
+      action: 'upload-image',
+      clientId: 'cli-staged-1',
+      conversationId: 'conv-staged-a',
+      name: 'sample-1.png',
+      mimeType: 'image/png',
+      base64: 'data:image/png;base64,AAAA'
+    });
+    const up2 = await postAction({
+      action: 'upload-image',
+      clientId: 'cli-staged-1',
+      conversationId: 'conv-staged-a',
+      name: 'sample-2.png',
+      mimeType: 'image/png',
+      base64: 'data:image/png;base64,BBBB'
+    });
+    assert.equal(up1.statusCode, 200);
+    assert.equal(up1.json?.ok, true);
+    assert.equal(up1.json?.stagedUpload, true);
+    assert.equal(up2.json?.stagedUpload, true);
+    assert.equal(perfCalls.length, 0, '已有会话上传附件必须先在后端暂存，不能触发桌面 performAction');
+
+    const rm1 = await postAction({
+      action: 'remove-uploaded-attachment',
+      clientId: 'cli-staged-1',
+      conversationId: 'conv-staged-a',
+      index: 0,
+      name: 'sample-1.png'
+    });
+    assert.equal(rm1.statusCode, 200);
+    assert.equal(rm1.json?.ok, true);
+    assert.equal(perfCalls.length, 0, '移除暂存附件应直接在后端暂存池扣减，不触碰桌面');
+
+    // /compact 快捷指令带 skipStagedUploads: true 时不得消费或带走暂存图
+    const compactRes = await postAction({
+      action: 'send',
+      clientId: 'cli-staged-1',
+      conversationId: 'conv-staged-a',
+      text: '/compact',
+      skipStagedUploads: true
+    });
+    assert.equal(compactRes.json?.ok, true);
+    assert.equal(perfCalls.length, 1);
+    assert.equal(perfCalls[0].pendingUploads, undefined, 'skipStagedUploads: true 时不得携带暂存附件');
+
+    // 正常发送应携带剩余 sample-2.png，并在发送后清空暂存池
+    const sendOk = await postAction({
+      action: 'send',
+      clientId: 'cli-staged-1',
+      conversationId: 'conv-staged-a',
+      text: '请看第二张图'
+    });
+    assert.equal(sendOk.json?.ok, true);
+    assert.equal(perfCalls.length, 2);
+    assert.equal(perfCalls[1].pendingUploads?.length, 1, '正常 send 应带出未移除的 sample-2.png');
+    assert.equal(perfCalls[1].pendingUploads?.[0]?.name, 'sample-2.png');
+
+    const sendNext = await postAction({
+      action: 'send',
+      clientId: 'cli-staged-1',
+      conversationId: 'conv-staged-a',
+      text: '下一条纯文本'
+    });
+    assert.equal(sendNext.json?.ok, true);
+    assert.equal(perfCalls[2].pendingUploads, undefined, '发送成功后暂存附件必须已被消费清空');
+
+    // 超时/未知结果（未明确 confirmedNotExecuted）同样应消费普通暂存防重发
+    await postAction({
+      action: 'upload-image',
+      clientId: 'cli-staged-1',
+      conversationId: 'conv-staged-a',
+      name: 'sample-3.png',
+      mimeType: 'image/png',
+      base64: 'data:image/png;base64,CCCC'
+    });
+    sendOutcomeMode = 'unknown_timeout';
+    const sendTimeout = await postAction({
+      action: 'send',
+      clientId: 'cli-staged-1',
+      conversationId: 'conv-staged-a',
+      text: '超时发送测试'
+    });
+    assert.equal(sendTimeout.json?.ok, false);
+    assert.equal(perfCalls[3].pendingUploads?.[0]?.name, 'sample-3.png');
+    sendOutcomeMode = 'ok';
+    const sendAfterTimeout = await postAction({
+      action: 'send',
+      clientId: 'cli-staged-1',
+      conversationId: 'conv-staged-a',
+      text: '确认上一条未残留附件'
+    });
+    assert.equal(sendAfterTimeout.json?.pendingUploads, undefined);
+    assert.equal(perfCalls[4].pendingUploads, undefined, '超时未知态发送后必须清理普通暂存附件防重发');
+
+    // 隔离草稿发送期间若切走会话（!isStillSameNav()），应清理 draftPendingUploads 不泄露到下次新建
+    const draftNewRes = await postAction({
+      action: 'new-conversation',
+      clientId: 'cli-draft-nav',
+      isolated: true,
+      projectId: 'proj-demo',
+      projectName: 'DemoProj'
+    });
+    assert.equal(draftNewRes.json?.ok, true);
+    const draftUp = await postAction({
+      action: 'upload-image',
+      clientId: 'cli-draft-nav',
+      conversationId: '__new__',
+      name: 'draft-sample.png',
+      mimeType: 'image/png',
+      base64: 'data:image/png;base64,DDDD'
+    });
+    assert.equal(draftUp.json?.deferredDraftUpload, true);
+    onSendBeforeResolve = async () => {
+      await postAction({
+        action: 'switch-conversation',
+        clientId: 'cli-draft-nav',
+        id: 'conv-staged-b'
+      });
+    };
+    const draftSendInterrupted = await postAction({
+      action: 'send',
+      clientId: 'cli-draft-nav',
+      conversationId: '__new__',
+      text: '新建草稿首条消息'
+    });
+    onSendBeforeResolve = null;
+    assert.equal(draftSendInterrupted.json?.staleNavigation, true, '发送期间切走应标记 staleNavigation');
+    await postAction({
+      action: 'new-conversation',
+      clientId: 'cli-draft-nav',
+      isolated: true,
+      projectId: 'proj-demo',
+      projectName: 'DemoProj'
+    });
+    const draftNextRes = await postAction({
+      action: 'send',
+      clientId: 'cli-draft-nav',
+      conversationId: '__new__',
+      text: '再新建一次'
+    });
+    assert.equal(draftNextRes.json?.ok, true);
+    assert.equal(perfCalls[perfCalls.length - 1].draftPendingUploads, undefined, '切走后 draftPendingUploads 必须被清空不串入下一次新建');
+
+    // 2. performActionInTarget 快速路径与跳过快照校验
+    const targetUpRes = await performActionInTarget(
+      { action: 'upload-image', name: 'fast.png', base64: 'AAAA' },
+      {
+        pickTarget: async () => ({ id: 'target-mock-1', webSocketDebuggerUrl: 'ws://127.0.0.1:0/mock' }),
+        evalInTarget: async () => ({ ok: true, name: 'fast.png' })
+      }
+    );
+    assert.equal(targetUpRes.ok, true);
+    assert.equal(targetUpRes.snapshot, null, 'performActionInTarget 对 upload-image 应直接跳过快照并返回 snapshot: null');
+
+    const performSrc = performActionInTarget.toString();
+    assert.match(performSrc, /markSessionStale/, 'send 动作必须使用 markSessionStale 而非彻底删缓存');
+    assert.match(performSrc, /bypassHistoryCache:\s*act === 'send' \|\| isPromptOrApprovalAct/, 'send 必须仅旁路历史缓存');
+    assert.match(performSrc, /softWaitMs:\s*280,\s*sendFastPath:\s*true/, 'send 必须启用 280ms 软等待与 sendFastPath');
+    assert.match(performSrc, /\(act === 'respond-prompt' \|\| act === 'send'\)\s*\?\s*10000\s*:\s*6000/, 'send 默认超时必须为 10000ms');
+
+    // 3. createConversationHistoryManager: 长会话增量锚点拉取 + 重型长会话跨签名单飞去重
+    const hm = createConversationHistoryManager();
+    const longSteps = [];
+    for (let turn = 0; turn < 14; turn++) {
+      longSteps.push({
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        userInput: { items: [{ text: `长会话轮次问题-${turn}` }] }
+      });
+      for (let k = 0; k < 48; k++) {
+        longSteps.push({ type: 'CORTEX_STEP_TYPE_RUN_COMMAND', runCommand: { commandLine: `echo step-${turn}-${k}` } });
+      }
+      longSteps.push({
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        plannerResponse: { response: `长会话回复-${turn}` }
+      });
+    }
+    assert.equal(longSteps.length, 700);
+    let fullRpcCount = 0;
+    const stepOffsets = [];
+    const incConnect = async () => ({
+      call: async (method, params) => {
+        if (method === 'GetCascadeTrajectory') {
+          fullRpcCount += 1;
+          return { trajectory: { steps: longSteps.slice() }, numTotalSteps: longSteps.length };
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          const off = Number(params?.stepOffset || 0);
+          stepOffsets.push(off);
+          return { steps: longSteps.slice(off) };
+        }
+        return {};
+      }
+    });
+    const coldRes = await hm.enrichMessages(
+      { ok: true, sessionId: 'sess-long-inc', busy: false, messages: [], _activeTrajSig: 'CASCADE_RUN_STATUS_IDLE|700|t0' },
+      { msgLimit: 0, enableIncrementalTail: true, localApiConnect: incConnect }
+    );
+    assert.equal(fullRpcCount, 1, '首次长会话冷启动应走 1 次全量 GetCascadeTrajectory');
+    assert.equal(coldRes.messages.length, 28, '14 轮完整会话应解析出 28 条消息');
+
+    hm.markSessionStale('sess-long-inc');
+    longSteps.push(
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '新增增量提问-14' }] } },
+      { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: '新增增量回复-14' } }
+    );
+    const incRes = await hm.enrichMessages(
+      { ok: true, sessionId: 'sess-long-inc', busy: false, messages: [], _activeTrajSig: 'CASCADE_RUN_STATUS_IDLE|702|t1' },
+      { msgLimit: 0, bypassHistoryCache: true, enableIncrementalTail: true, localApiConnect: incConnect }
+    );
+    assert.equal(fullRpcCount, 1, '建立锚点后增量刷新不得重拉全量 GetCascadeTrajectory');
+    assert.ok(stepOffsets.some((off) => off >= 200), '必须以 stepOffset >= 200 调用 GetCascadeTrajectorySteps 增量拉尾步');
+    assert.equal(incRes.messages.length, 30, '增量合并后应完整产出 30 条消息');
+    assert.equal(incRes.messages[incRes.messages.length - 1].text, '新增增量回复-14');
+
+    // 重型长会话跨签名 per-session 单飞去重
+    let heavyFullRpc = 0;
+    let releaseHeavyGate;
+    const heavyGate = new Promise((r) => { releaseHeavyGate = r; });
+    const heavyConnect = async () => ({
+      call: async (method) => {
+        if (method === 'GetCascadeTrajectory') {
+          heavyFullRpc += 1;
+          await heavyGate;
+          return {
+            trajectory: {
+              steps: [
+                { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '重型单飞' }] } },
+                { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: '重型回复' } }
+              ]
+            },
+            numTotalSteps: 2
+          };
+        }
+        return {};
+      }
+    });
+    const heavyP1 = hm.enrichMessages(
+      { ok: true, sessionId: 'sess-heavy-sf', busy: true, messages: [], _activeTrajSig: 'CASCADE_RUN_STATUS_RUNNING|650|t1' },
+      { msgLimit: 0, localApiConnect: heavyConnect }
+    );
+    const heavyP2 = hm.enrichMessages(
+      { ok: true, sessionId: 'sess-heavy-sf', busy: true, messages: [], _activeTrajSig: 'CASCADE_RUN_STATUS_RUNNING|651|t2' },
+      { msgLimit: 0, localApiConnect: heavyConnect }
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(heavyFullRpc, 1, '无锚点重型长会话在途期间签名推进必须走 per-session 单飞去重');
+    releaseHeavyGate();
+    const [hr1, hr2] = await Promise.all([heavyP1, heavyP2]);
+    assert.equal(hr1.messages.length, 2);
+    assert.equal(hr2.messages.length, 2);
+
+    // 4. ag-enhancer-overlay.js injectUploadedFileToDesktopComposer 不永久劫持 inp.files
+    const fnStart = ENHANCER_SRC.indexOf('async function injectUploadedFileToDesktopComposer(fileName, mimeType, rawB64)');
+    const fnEnd = ENHANCER_SRC.indexOf("if (action === 'upload-image')", fnStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart, '应能定位桌面端 injectUploadedFileToDesktopComposer');
+    const fnSrc = ENHANCER_SRC.slice(fnStart, fnEnd);
+
+    const runInjectTest = async (throwOnProtoSet) => {
+      let protoSetterCalls = 0;
+      let changeCount = 0;
+      let innerFiles = null;
+      class MockHTMLInputElement {}
+      Object.defineProperty(MockHTMLInputElement.prototype, 'files', {
+        configurable: true,
+        get() { return innerFiles; },
+        set(val) {
+          protoSetterCalls += 1;
+          if (throwOnProtoSet) throw new Error('readonly in test');
+          innerFiles = val;
+        }
+      });
+      const mockInp = new MockHTMLInputElement();
+      mockInp.value = 'picked';
+      const sandbox = {
+        HTMLInputElement: MockHTMLInputElement,
+        DataTransfer: class {
+          constructor() {
+            const arr = [];
+            this.items = { add: (f) => arr.push(f) };
+            this.files = arr;
+          }
+        },
+        File: class {
+          constructor(parts, name, opts) {
+            this.name = name;
+            this.type = opts?.type || '';
+            this.size = parts?.[0]?.length || 0;
+          }
+        },
+        Event: class { constructor(type, opts) { this.type = type; this.opts = opts; } },
+        document: { querySelector: () => mockInp },
+        atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+        setTimeout,
+        Uint8Array
+      };
+      mockInp.dispatchEvent = () => { changeCount += 1; };
+      vm.runInNewContext(fnSrc + '\nglobalThis.__inject = injectUploadedFileToDesktopComposer;', sandbox);
+      const res = await sandbox.__inject('demo.png', 'image/png', 'AQID');
+      return { res, mockInp, protoSetterCalls, changeCount };
+    };
+
+    const nativeInject = await runInjectTest(false);
+    assert.equal(nativeInject.res.ok, true);
+    assert.equal(nativeInject.protoSetterCalls >= 1, true, '应优先使用原型 files setter 赋值');
+    assert.equal(nativeInject.changeCount, 1);
+    assert.equal(Object.prototype.hasOwnProperty.call(nativeInject.mockInp, 'files'), false, '原生赋值不得在 input 上残留 own files 属性');
+
+    const fallbackInject = await runInjectTest(true);
+    assert.equal(fallbackInject.res.ok, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(fallbackInject.mockInp, 'files'), false, 'defineProperty 降级后必须在 60ms 后 delete inp.files 消除劫持');
+
+    // 5. 手机前端 <script> 语法 + 会话隔离与发送清空沙箱
+    const appHtml = buildMobileAppHtml();
+    const scriptMatches = Array.from(appHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi));
+    assert.ok(scriptMatches.length >= 2);
+    for (let i = 0; i < scriptMatches.length; i++) {
+      assert.doesNotThrow(() => new vm.Script(scriptMatches[i][1], { filename: `mobile-send-att-${i}.js` }));
+    }
+    assert.ok(appHtml.includes("skipStagedUploads: true"), '/compact 快捷按钮必须携带 skipStagedUploads: true');
+    assert.ok(appHtml.includes("normQueueCmp(q?.text) === normTargetTxt"), '必须保留 normQueueCmp 归一对比');
+
+    const attStart = appHtml.indexOf('let uploadedAttachments = [];');
+    const attEnd = appHtml.indexOf("$('btn-img').onclick");
+    const applyStart = appHtml.indexOf('function applySelectedConversation(nextId)');
+    const applyEnd = appHtml.indexOf('function getEffectiveDisplayConfig(snap)');
+    const sendStart = appHtml.indexOf('async function sendInput()');
+    const sendEnd = appHtml.indexOf("bindButtonClick($('btn-send'), sendInput);");
+    assert.ok(attStart > 0 && attEnd > attStart && applyStart > 0 && applyEnd > applyStart && sendStart > 0 && sendEnd > sendStart);
+
+    const uiHintEl = {
+      hidden: true,
+      innerHTML: '',
+      querySelectorAll: () => [],
+      querySelector: () => null
+    };
+    const apiActionCalls = [];
+    let releaseSlowUpload = null;
+    const slowUploadGate = new Promise((r) => { releaseSlowUpload = r; });
+    const renderedSnaps = [];
+    const savedDrafts = [];
+    const mobileSandbox = {
+      selectedConversationId: 'conv-a',
+      uploadedNames: [],
+      sending: false,
+      stickBottom: false,
+      latestSnap: { busy: false, messages: [], queuedMessages: [] },
+      latestDisplayConfig: {},
+      DRAFT_SESSION_PREFIX: 'draft:',
+      CONV_ID_SESSION_KEY: 'conv:',
+      sessionStorage: { setItem() {}, removeItem() {}, getItem: () => '' },
+      ta: { value: '', style: { height: '' }, scrollHeight: 28 },
+      msgEl: { addEventListener() {} },
+      $: (id) => (id === 'attach-hint' ? uiHintEl : null),
+      esc: (s) => String(s ?? ''),
+      showToast: () => {},
+      syncSendButtonUI: () => {},
+      isDesktopLayout: () => false,
+      renderSnapshot: (s) => renderedSnaps.push(s),
+      fetchSnapshot: async () => {},
+      compressAndReadImage: async (f) => ({ name: f.name, mimeType: f.type, base64: 'data:image/png;base64,AAA=' }),
+      FileReader: class {
+        readAsDataURL() {
+          this.result = 'data:application/pdf;base64,AAA=';
+          setTimeout(() => this.onload?.(), 0);
+        }
+      },
+      apiAction: async (payload) => {
+        apiActionCalls.push(payload);
+        if (payload.action === 'upload-image' && payload.name === 'slow-race.png') {
+          await slowUploadGate;
+        }
+        return {
+          ok: true,
+          snapshot: { ok: true, sessionId: mobileSandbox.selectedConversationId, busy: true, messages: [] }
+        };
+      },
+      setTimeout,
+      clearTimeout
+    };
+    // 覆盖 saveDraftForConv 记录草稿清理（放在主片段之后）
+    const combinedUiCode = [
+      appHtml.slice(attStart, attEnd),
+      appHtml.slice(applyStart, applyEnd),
+      'saveDraftForConv = (cid, txt) => { __savedDrafts.push([cid, txt]); };',
+      'loadDraftForConv = () => "";',
+      appHtml.slice(sendStart, sendEnd),
+      'globalThis.__upload = uploadImageFiles;',
+      'globalThis.__applyConv = applySelectedConversation;',
+      'globalThis.__sendInput = sendInput;',
+      'globalThis.__getEpoch = getConvAttachEpoch;'
+    ].join('\n');
+    mobileSandbox.__savedDrafts = savedDrafts;
+    vm.runInNewContext(combinedUiCode, mobileSandbox);
+
+    // 上传 1 张图到 conv-a，然后切到 conv-b：preview 应随会话隔离消失，切回 conv-a 应恢复
+    await mobileSandbox.__upload([{ name: 'a1.png', type: 'image/png', size: 1200 }]);
+    assert.equal(mobileSandbox.uploadedNames.length, 1);
+    assert.equal(uiHintEl.hidden, false);
+
+    mobileSandbox.__applyConv('conv-b');
+    assert.equal(mobileSandbox.uploadedNames.length, 0, '切到无附件的 conv-b 时预览条必须清空');
+    assert.equal(uiHintEl.hidden, true);
+
+    mobileSandbox.__applyConv('conv-a');
+    assert.deepEqual(Array.from(mobileSandbox.uploadedNames), ['a1.png'], '切回 conv-a 应恢复该会话待发附件');
+    assert.equal(uiHintEl.hidden, false);
+
+    // 发起一个慢上传 slow-race.png，立刻调用 sendInput：sendInput 必须等待在途上传完成后再 send 并彻底清空
+    const pendingRaceUpload = mobileSandbox.__upload([{ name: 'slow-race.png', type: 'image/png', size: 1200 }]);
+    mobileSandbox.ta.value = '连图一起发';
+    const sendPromise = mobileSandbox.__sendInput();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(apiActionCalls.some((c) => c.action === 'send'), false, '在途上传未完成前 sendInput 不得抢发');
+
+    releaseSlowUpload();
+    await Promise.all([pendingRaceUpload, sendPromise]);
+    const sendIdx = apiActionCalls.findIndex((c) => c.action === 'send');
+    assert.ok(sendIdx > 0, '上传完成后应发出 send');
+    assert.equal(mobileSandbox.uploadedNames.length, 0, 'send 成功后必须清空 uploadedNames');
+    assert.equal(uiHintEl.hidden, true, 'send 成功后必须隐藏 #attach-hint');
+    assert.equal(uiHintEl.innerHTML, '', 'send 成功后必须清空 #attach-hint 内容');
+    assert.equal(mobileSandbox.ta.value, '');
+    assert.ok(renderedSnaps.some((s) => Array.isArray(s?.messages) && s.messages.some((m) => m.role === 'user' && m.text === '连图一起发')), '非忙态快照尚无新消息时应渲染乐观用户气泡');
+
+    // 再测试：上传途中被 send 清空（epoch 推进）后滞后返回的上传不得回写已清空的预览条
+    let releaseLateUpload = null;
+    const lateGate = new Promise((r) => { releaseLateUpload = r; });
+    const origApiAction = mobileSandbox.apiAction;
+    mobileSandbox.apiAction = async (payload) => {
+      if (payload.action === 'upload-image' && payload.name === 'late-stale.png') {
+        await lateGate;
+        return { ok: true };
+      }
+      return origApiAction(payload);
+    };
+    const epochBefore = mobileSandbox.__getEpoch('conv-a');
+    const lateUploadP = mobileSandbox.__upload([{ name: 'late-stale.png', type: 'image/png', size: 1000 }]);
+    // 不经过 activeUploadChain 等待，直接在另一种竞态（或通过 clearConvAttachmentsUi / epoch 推进）后验证拦截：
+    // 这里直接在 in-flight 时对 conv-b 发送不影响 conv-a，对 conv-a 调用 __applyConv 后清空再验证 epoch
+    await new Promise((r) => setTimeout(r, 10));
+    mobileSandbox.ta.value = '手动清空后发';
+    // 用 bump 测试：模拟用户在异步读文件阶段清空了当前会话附件
+    vm.runInNewContext("bumpConvAttachEpoch('conv-a'); uploadedNames = []; uploadedAttachments = []; renderAttachHintStrip();", mobileSandbox);
+    assert.ok(mobileSandbox.__getEpoch('conv-a') > epochBefore);
+    releaseLateUpload();
+    await lateUploadP;
+    assert.equal(mobileSandbox.uploadedNames.length, 0, 'epoch 推进后滞后完成的 upload-image 绝不得回写 uploadedNames');
+    assert.equal(uiHintEl.hidden, true, 'epoch 推进后滞后完成的 upload-image 绝不得重新显示 #attach-hint');
+  } finally {
+    if (remoteSrv) {
+      remoteSrv.closeAllConnections?.();
+      await new Promise((resolve) => remoteSrv.close(() => resolve()));
+    }
+    if (prevStateDir === undefined) delete process.env.AG_METER_STATE_DIR;
+    else process.env.AG_METER_STATE_DIR = prevStateDir;
+    fs.rmSync(tmpState, { recursive: true, force: true });
+  }
+});
+
+test('手机端选择框全链路兜底（含 .surface-composer 卡片/前台 Trajectory/warmSession）与消息代码块复制按钮', async () => {
+  const {
+    buildMobileAppHtml,
+    extractPendingPromptsFromTrajectorySteps,
+    normalizeTrajectoryStatus,
+    createConversationHistoryManager
+  } = require('../mobile-remote');
+
+  // 1. 桌面端：位于 .surface-composer 内部的 interaction-takeover-card 不得被误排除
+  {
+    const env = createDomEnv();
+    env.win.__AGContextMeterLive = { port: 61231, token: 'tok-composer-prompt' };
+    const mainEl = env.doc.createElement('main');
+    const composer = env.doc.createElement('div');
+    composer.setAttribute('class', 'surface-composer');
+
+    // 普通输入栏按钮（非交互卡片内）：仍应被排除
+    const plainToolbarBtn = env.doc.createElement('button');
+    plainToolbarBtn.textContent = 'Run';
+    composer.appendChild(plainToolbarBtn);
+
+    // 接管式选择卡片（位于 .surface-composer 内部）
+    const card = env.doc.createElement('div');
+    card.setAttribute('data-testid', 'interaction-takeover-card');
+    card.offsetWidth = 380;
+    card.offsetHeight = 200;
+
+    const head = env.doc.createElement('div');
+    head.setAttribute('data-testid', 'ask-question-header-text');
+    const headStyle = env.doc.createElement('style');
+    headStyle.textContent = '/* remark alert css */ @media (prefers-color-scheme: dark) { .markdown-alert { color: red; } }';
+    const headP = env.doc.createElement('p');
+    headP.textContent = '请选择部署环境';
+    head.appendChild(headStyle);
+    head.appendChild(headP);
+    card.appendChild(head);
+
+    const optWrap = env.doc.createElement('div');
+    optWrap.setAttribute('role', 'radiogroup');
+    const radioList = [];
+    let submitClickedWith = '';
+    ['测试环境', '生产环境'].forEach((labelTxt, idx) => {
+      const lbl = env.doc.createElement('label');
+      lbl.setAttribute('data-testid', 'ask-question-option');
+      const radio = env.doc.createElement('input');
+      radio.setAttribute('type', 'radio');
+      radio.type = 'radio';
+      radio.setAttribute('value', String(idx + 1));
+      radio.value = String(idx + 1);
+      radio.offsetWidth = 0;
+      radio.offsetHeight = 0;
+      const txtEl = env.doc.createElement('span');
+      txtEl.setAttribute('data-testid', 'ask-question-option-text');
+      const optStyle = env.doc.createElement('style');
+      optStyle.textContent = '/* remark alert css */ @media (prefers-color-scheme: dark) { .markdown-alert { color: red; } }';
+      const optP = env.doc.createElement('p');
+      optP.textContent = labelTxt;
+      txtEl.appendChild(optStyle);
+      txtEl.appendChild(optP);
+      lbl.appendChild(radio);
+      lbl.appendChild(txtEl);
+      optWrap.appendChild(lbl);
+      radioList.push({ radio, labelTxt });
+    });
+    card.appendChild(optWrap);
+
+    const skipBtn = env.doc.createElement('button');
+    skipBtn.setAttribute('data-testid', 'interaction-skip-button');
+    skipBtn.textContent = 'Skip';
+    const submitBtn = env.doc.createElement('button');
+    submitBtn.setAttribute('data-testid', 'interaction-continue-button');
+    submitBtn.textContent = 'Submit ↵';
+    submitBtn.disabled = true;
+    radioList.forEach((item) => {
+      item.radio.addEventListener('click', () => {
+        radioList.forEach((x) => { x.radio.checked = (x.radio === item.radio); });
+        submitBtn.disabled = false;
+      });
+    });
+    submitBtn.addEventListener('click', () => {
+      const chosen = radioList.find((x) => x.radio.checked);
+      submitClickedWith = chosen ? chosen.labelTxt : '';
+    });
+    card.appendChild(skipBtn);
+    card.appendChild(submitBtn);
+
+    composer.appendChild(card);
+    mainEl.appendChild(composer);
+    env.doc.body.appendChild(mainEl);
+
+    vm.runInContext(RENDERER_SRC, env.sandbox);
+    vm.runInContext(ENHANCER_SRC, env.sandbox);
+    const enhancer = env.sandbox.__AGEnhancer;
+    try {
+      const snap = enhancer.getMobileSnapshot();
+      assert.equal(snap.pendingPrompts.length, 1, '位于 .surface-composer 内的 interaction-takeover-card 必须被采集');
+      assert.equal(snap.pendingPrompts[0].title, '请选择部署环境', '标题必须剥离内嵌 <style> CSS 文本');
+      assert.deepEqual(Array.from(snap.pendingPrompts[0].options.map((o) => o.label)), ['测试环境', '生产环境'], '选项必须剥离 <style> 且不得去重丢失');
+      assert.equal(snap.pendingApprovals.length, 0, '.surface-composer 普通栏内按钮仍应被排除');
+
+      const submitRes = await enhancer.performMobileAction({
+        action: 'respond-prompt',
+        promptKey: 'traj|ask|99|0|请选择部署环境|测试环境\u001f生产环境',
+        promptSource: 'trajectory',
+        promptMatch: {
+          title: '请选择部署环境',
+          optionLabels: ['测试环境', '生产环境'],
+          multiSelect: false
+        },
+        selectedIndices: [1],
+        selectedLabels: ['生产环境'],
+        actionLabel: 'Submit'
+      });
+      assert.equal(submitRes.ok, true, 'trajectory 干净语义匹配带 <style> 的桌面卡片必须提交成功');
+      assert.equal(submitClickedWith, '生产环境');
+    } finally {
+      enhancer?.dispose?.();
+      env.sandbox.__AGContextMeter?.dispose?.();
+    }
+  }
+
+  // 2. 后端：扩展 ask_question 轨迹结构 + 状态归一 + 前/后台 Trajectory 兜底 + warmSession 保留 pendingPrompts
+  {
+    assert.equal(normalizeTrajectoryStatus('CASCADE_RUN_STATUS_WAITING', '', {}), 'waiting', '通用 WAITING 状态应归一为 waiting');
+
+    const plannerToolSteps = [
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        plannerResponse: {
+          toolCalls: [
+            {
+              name: 'ask_question',
+              argumentsJson: JSON.stringify({
+                question: '单题格式提问',
+                options: ['选项甲', '选项乙']
+              })
+            }
+          ]
+        }
+      }
+    ];
+    const extracted = extractPendingPromptsFromTrajectorySteps(plannerToolSteps);
+    assert.equal(extracted.length, 1, '应支持从 plannerResponse.toolCalls 与单题对象提取选择框');
+    assert.equal(extracted[0].title, '单题格式提问');
+    assert.deepEqual(extracted[0].options.map((o) => o.label), ['选项甲', '选项乙']);
+
+    const hm = createConversationHistoryManager();
+    const makeConnect = (steps) => async () => ({
+      call: async (method) => {
+        if (method === 'GetCascadeTrajectory') {
+          return { trajectory: { steps }, numTotalSteps: steps.length };
+        }
+        return {};
+      }
+    });
+
+    // 前台（isolated: false）且 DOM 采空时，仍能从 Trajectory 自动兜底还原 pendingPrompts
+    const fgEnriched = await hm.enrichMessages({
+      ok: true,
+      sessionId: 'conv-fg-prompt',
+      isolated: false,
+      busy: true,
+      messages: [],
+      pendingPrompts: []
+    }, {
+      bypassCache: true,
+      localApiConnect: makeConnect(plannerToolSteps)
+    });
+    assert.equal(fgEnriched.pendingPrompts.length, 1, '前台会话 DOM 漏采时必须回退使用 trajPendingPrompts');
+    assert.equal(fgEnriched.pendingPrompts[0].title, '单题格式提问');
+
+    // 后台（isolated: true）即使目录状态滞后仍报 running，也应展示 trajPendingPrompts
+    const bgLagEnriched = await hm.enrichMessages({
+      ok: true,
+      sessionId: 'conv-bg-lag-prompt',
+      isolated: true,
+      status: 'running',
+      busy: true,
+      messages: [],
+      pendingPrompts: [],
+      conversations: [{ id: 'conv-bg-lag-prompt', status: 'running' }]
+    }, {
+      bypassCache: true,
+      localApiConnect: makeConnect(plannerToolSteps)
+    });
+    assert.equal(bgLagEnriched.pendingPrompts.length, 1, '后台目录状态滞后时只要轨迹有 WAITING 选择框仍必须下发');
+
+    // warmSession 预热后再调 enrichMessages 命中缓存，绝不得丢弃 pendingPrompts
+    await hm.warmSession('conv-warm-prompt', { localApiConnect: makeConnect(plannerToolSteps) });
+    const afterWarmEnriched = await hm.enrichMessages({
+      ok: true,
+      sessionId: 'conv-warm-prompt',
+      isolated: true,
+      busy: true,
+      messages: [],
+      pendingPrompts: []
+    }, {
+      localApiConnect: makeConnect(plannerToolSteps)
+    });
+    assert.equal(afterWarmEnriched.pendingPrompts.length, 1, 'warmSession 写入缓存后紧接读取不得丢失 pendingPrompts');
+  }
+
+  // 3. 手机端复制按钮挂载、折叠防污染、以及非 HTTPS 局域网同步 execCommand 复制沙箱验证
+  {
+    const html = buildMobileAppHtml();
+    const scriptMatches = Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi));
+    assert.ok(scriptMatches.length >= 2);
+    for (let i = 0; i < scriptMatches.length; i++) {
+      assert.doesNotThrow(() => new vm.Script(scriptMatches[i][1], { filename: `mobile-copy-script-${i}.js` }));
+    }
+    assert.ok(html.includes('.messages>.fold-bar.is-user{margin:-10px 0 2px;align-self:flex-end}'), '必须保留既有 .messages>.fold-bar.is-user CSS');
+    assert.ok(html.includes('.prompt-body{') && html.includes('.prompt-card>.approval-btns{flex-shrink:0') && html.includes('<div class="prompt-body">'), '选择框必须使用固定头尾+中部滚动结构防止底部按钮裁切');
+
+    const fnParseStart = html.indexOf('function parseNonNegativeInt(v)');
+    const fnThoughtEnd = html.indexOf('function hydrateThoughtDetails(detailsEl)');
+    const fnCopyStart = html.indexOf('function insertMobileFoldBar(');
+    const fnFoldEnd = html.indexOf('function hideMessageRail()');
+    const clickStart = html.indexOf("msgEl.addEventListener('click', (e) => {", fnFoldEnd);
+    const clickEnd = html.indexOf('const FV_WIDTH_STORAGE_KEY =', clickStart);
+    assert.ok(fnParseStart > 0 && fnThoughtEnd > fnParseStart && fnCopyStart > 0 && fnFoldEnd > fnCopyStart && clickStart > 0 && clickEnd > clickStart);
+
+    const copyEnv = createDomEnv();
+    copyEnv.win.isSecureContext = false;
+    copyEnv.win.getSelection = () => ({ rangeCount: 0, toString: () => '', removeAllRanges() {}, addRange() {} });
+    const execCalls = [];
+    const createdTextareas = [];
+    const origCreateEl = copyEnv.doc.createElement.bind(copyEnv.doc);
+    copyEnv.doc.createElement = (tag) => {
+      const el = origCreateEl(tag);
+      if (String(tag).toLowerCase() === 'textarea') {
+        el.setSelectionRange = () => {};
+        el.select = () => {};
+        el.focus = () => {};
+        createdTextareas.push(el);
+      }
+      return el;
+    };
+    copyEnv.doc.execCommand = (cmd) => {
+      const latestTa = createdTextareas[createdTextareas.length - 1];
+      execCalls.push({ cmd, text: latestTa ? String(latestTa.value || '') : '' });
+      return true;
+    };
+
+    const msgEl = copyEnv.doc.createElement('div');
+    msgEl.setAttribute('id', 'messages');
+    msgEl.setAttribute('class', 'messages');
+    copyEnv.doc.body.appendChild(msgEl);
+
+    const longLines = Array.from({ length: 24 }, (_, i) => `console.log("line-${i}");`).join('\n');
+    const fullAssistantMd = '## 原文标题\n\n**加粗说明**\n\n```js\n' + longLines + '\n```';
+
+    const userMsgEl = copyEnv.doc.createElement('div');
+    userMsgEl.setAttribute('class', 'msg user');
+    userMsgEl.setAttribute('data-msg-idx', '0');
+    const userTxtEl = copyEnv.doc.createElement('div');
+    userTxtEl.textContent = '用户超长提问：' + '测试文本 '.repeat(80);
+    userMsgEl.appendChild(userTxtEl);
+
+    const aiMsgEl = copyEnv.doc.createElement('div');
+    aiMsgEl.setAttribute('class', 'msg assistant');
+    aiMsgEl.setAttribute('data-msg-idx', '1');
+    const mdBody = copyEnv.doc.createElement('div');
+    mdBody.setAttribute('class', 'md-body');
+    const pEl = copyEnv.doc.createElement('p');
+    pEl.textContent = '加粗说明';
+    const preEl = copyEnv.doc.createElement('pre');
+    const codeEl = copyEnv.doc.createElement('code');
+    codeEl.textContent = longLines;
+    preEl.appendChild(codeEl);
+    mdBody.appendChild(pEl);
+    mdBody.appendChild(preEl);
+    aiMsgEl.appendChild(mdBody);
+
+    msgEl.appendChild(userMsgEl);
+    msgEl.appendChild(aiMsgEl);
+
+    const sessionMsgs = new Map([
+      [0, { msgIndex: 0, role: 'user', text: '用户超长提问：' + '测试文本 '.repeat(80) }],
+      [1, { msgIndex: 1, role: 'assistant', text: fullAssistantMd }]
+    ]);
+    const toastMsgs = [];
+    copyEnv.sandbox.msgEl = msgEl;
+    copyEnv.sandbox.sessionMsgsByIndex = sessionMsgs;
+    copyEnv.sandbox.remoteLongFoldEnabled = true;
+    copyEnv.sandbox.foldStateMap = new Map();
+    copyEnv.sandbox.formatMobileFoldLabel = (kind, collapsed) => `${kind}:${collapsed ? 'collapsed' : 'expanded'}`;
+    copyEnv.sandbox.showToast = (t) => toastMsgs.push(t);
+    copyEnv.sandbox.scheduleMessageRailSync = () => {};
+    copyEnv.sandbox.renderMessageRail = () => {};
+    copyEnv.sandbox.openMediaLightbox = () => {};
+    copyEnv.sandbox.openFilePreviewModal = async () => {};
+    copyEnv.sandbox.$ = () => null;
+    copyEnv.sandbox.esc = (s) => String(s ?? '');
+
+    const sliceCode = [
+      html.slice(fnParseStart, fnThoughtEnd),
+      html.slice(fnCopyStart, fnFoldEnd),
+      html.slice(clickStart, clickEnd),
+      'globalThis.__applyFolds = applyMobileLongFolds;',
+      'globalThis.__attachCopy = attachMobileCopyActions;'
+    ].join('\n');
+    vm.runInContext(sliceCode, copyEnv.sandbox);
+
+    copyEnv.sandbox.__applyFolds({ busy: false });
+    copyEnv.sandbox.__attachCopy();
+
+    assert.equal(msgEl.querySelectorAll('.msg').length, 2, '挂载复制按钮不得增加 .msg 节点数量');
+    const userFoldBar = Array.from(msgEl.querySelectorAll('.fold-bar.is-user'))[0];
+    assert.ok(userFoldBar, '长用户消息应生成折叠条');
+    assert.equal(userFoldBar.previousElementSibling, userMsgEl, '折叠条 previousElementSibling 必须仍准确指向 .msg.user');
+
+    const codeCopyBtn = preEl.querySelector('.code-copy-btn');
+    assert.ok(codeCopyBtn, '代码块 <pre> 顶部应挂载复制代码按钮');
+    const msgCopyBtns = msgEl.querySelectorAll('.msg-copy-btn');
+    assert.equal(msgCopyBtns.length, 2, '用户与 AI 消息各应挂载 1 个复制按钮');
+
+    // 在非安全上下文 (isSecureContext = false) 点击复制按钮应同步执行 execCommand('copy')
+    await msgEl.dispatchEvent({ type: 'click', target: codeCopyBtn, preventDefault() {}, stopPropagation() {} });
+    assert.equal(execCalls.length, 1, 'HTTP 环境下必须同步触发 document.execCommand("copy")');
+    assert.equal(execCalls[0].cmd, 'copy');
+    assert.equal(execCalls[0].text, longLines, '复制代码必须只含纯净 <code> 内容，不得混入按钮文字或截断');
+    assert.equal(codeCopyBtn.classList.contains('is-copied'), true, '复制成功后应切换为 is-copied 状态');
+
+    const aiCopyBtn = aiMsgEl.querySelector('.msg-copy-btn');
+    await msgEl.dispatchEvent({ type: 'click', target: aiCopyBtn, preventDefault() {}, stopPropagation() {} });
+    assert.equal(execCalls.length, 2);
+    assert.equal(execCalls[1].text, fullAssistantMd, '复制 AI 消息必须读取完整 Markdown 原文而非折叠后 DOM');
+    assert.ok(toastMsgs.includes('已复制到剪贴板'));
+  }
+});
+
+test('三审全量修复回归验证 (S1-S4/S6/M2/M3/M5)', async () => {
+  const remoteMod = require('../mobile-remote');
+  const { buildMobileAppHtml, createConversationHistoryManager, createRemoteHttpHandler } = remoteMod;
+  const html = buildMobileAppHtml();
+
+  // S1: sendInput 乐观用户气泡使用 inlineUrl，renderMessagesView 支持 data:image base64 缩略图渲染
+  {
+    const fnSendStart = html.indexOf('async function sendInput()');
+    const fnSendEnd = html.indexOf("bindButtonClick($('btn-send'), sendInput);", fnSendStart);
+    assert.ok(fnSendStart > 0 && fnSendEnd > fnSendStart);
+    const renderedSnaps = [];
+    const taMock = { value: '发图检查', style: { height: '28px' }, scrollHeight: 36 };
+    const s1Sandbox = {
+      ta: taMock,
+      sending: false,
+      uploadedNames: ['audit-demo.png'],
+      uploadedAttachments: [{ name: 'audit-demo.png', size: 128, isImage: true, previewUrl: 'data:image/png;base64,AAA=' }],
+      attachmentUploadInflight: 0,
+      activeUploadChain: Promise.resolve(),
+      latestSnap: { busy: false, messages: [] },
+      selectedConversationId: 'conv-s1-demo',
+      getConvAttachKey: (cid) => cid || 'conv-s1-demo',
+      bumpConvAttachEpoch: () => 1,
+      attachmentsByConv: new Map(),
+      saveDraftForConv: () => {},
+      renderAttachHintStrip: () => {},
+      syncSendButtonUI: () => {},
+      clearConvAttachmentsUi: () => {},
+      isDesktopLayout: () => false,
+      stickBottom: false,
+      showToast: () => {},
+      humanizeRemoteError: (r, fb) => r || fb,
+      renderSnapshot: (snap) => renderedSnaps.push(snap),
+      fetchSnapshot: async () => {},
+      apiAction: async () => ({ ok: true }),
+      setTimeout: () => 0,
+      URL,
+      location: { origin: 'http://127.0.0.1:18765' },
+      Array,
+      String,
+      Number,
+      Boolean,
+      Math,
+      Date,
+      Promise
+    };
+    vm.runInNewContext(html.slice(fnSendStart, fnSendEnd) + '\nglobalThis.__sendInput = sendInput;', s1Sandbox);
+    await s1Sandbox.__sendInput();
+    assert.equal(renderedSnaps.length, 1);
+    const optMsg = renderedSnaps[0].messages[0];
+    assert.equal(optMsg.attachments?.[0]?.inlineUrl, 'data:image/png;base64,AAA=', '乐观消息图片必须带 inlineUrl 供直接展示');
+    assert.ok(!('previewUrl' in optMsg.attachments[0]), '乐观消息不得再写未被 renderMessagesView 消费的 previewUrl 字段');
+    assert.ok(html.includes('typeof att.inlineUrl === \'string\' && /^data:image\\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(att.inlineUrl)'));
+  }
+
+  // S2: 长会话增量拉取遇分页失败或未到末尾时不写残缺缓存并自动回退全量，且临时失败不误删已有锚点
+  {
+    const hm = createConversationHistoryManager();
+    const steps = [];
+    for (let i = 0; i < 630; i++) {
+      if (i % 100 === 0 || i === 210) {
+        steps.push({
+          type: 'CORTEX_STEP_TYPE_USER_INPUT',
+          metadata: { createdAt: `2026-01-01T00:00:${String(i % 60).padStart(2, '0')}Z` },
+          userInput: { userResponse: `question-${i}` }
+        });
+      } else {
+        steps.push({
+          type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+          plannerResponse: { modifiedResponse: `answer-${i}` }
+        });
+      }
+    }
+    let fullCalls = 0;
+    let pageMode = 'normal';
+    const makeLsConnect = () => async () => ({
+      call: async (method, args) => {
+        if (method === 'GetCascadeTrajectory') {
+          fullCalls += 1;
+          const total = pageMode === 'fail_mid' ? 635 : 630;
+          const extra = pageMode === 'fail_mid'
+            ? steps.concat([
+                { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: 'q-630' } },
+                { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { modifiedResponse: 'full-fallback-reply' } }
+              ])
+            : steps;
+          return { trajectory: { steps: extra }, numTotalSteps: total };
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          const off = Number(args?.stepOffset || 0);
+          if (pageMode === 'fail_mid') {
+            if (off === 400) return { steps: steps.slice(off, off + 20) };
+            return null;
+          }
+          if (pageMode === 'ok_tail') {
+            const tailAll = steps.concat([
+              { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: 'q-tail' } },
+              { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { modifiedResponse: 'tail-increment-ok' } }
+            ]);
+            if (off >= tailAll.length) return { steps: [] };
+            return { steps: tailAll.slice(off, off + 200) };
+          }
+          return { steps: [] };
+        }
+        return {};
+      }
+    });
+
+    const s2First = await hm.enrichMessages({
+      sessionId: 'conv-s2-tail',
+      isolated: true,
+      _activeTrajSig: 'running|630|1',
+      messages: []
+    }, {
+      enableIncrementalTail: true,
+      localApiConnect: makeLsConnect()
+    });
+    assert.equal(fullCalls, 1);
+    assert.ok(s2First.messages.length > 0);
+
+    // 第 2 次分页中途返回 null：不得截断，自动回退全量且保留已有锚点元数据
+    pageMode = 'fail_mid';
+    const s2Fallback = await hm.enrichMessages({
+      sessionId: 'conv-s2-tail',
+      isolated: true,
+      _activeTrajSig: 'running|635|2',
+      messages: []
+    }, {
+      enableIncrementalTail: true,
+      localApiConnect: makeLsConnect()
+    });
+    assert.equal(fullCalls, 2, '增量分页失败必须回退到 GetCascadeTrajectory 全量拉取');
+    assert.ok(s2Fallback.messages.some((m) => m.text === 'full-fallback-reply'));
+
+    // 第 3 次恢复正常：因为第 2 次属于 pageFailed，锚点缓存未被误删，可直接增量命中
+    pageMode = 'ok_tail';
+    const s2Tail = await hm.enrichMessages({
+      sessionId: 'conv-s2-tail',
+      isolated: true,
+      _activeTrajSig: 'idle|632|3',
+      messages: []
+    }, {
+      enableIncrementalTail: true,
+      localApiConnect: makeLsConnect()
+    });
+    assert.equal(fullCalls, 2, '临时网络失败不得误删有效锚点，恢复后应继续命中增量路径');
+    assert.ok(s2Tail.messages.some((m) => m.text === 'tail-increment-ok'));
+  }
+
+  // S3 + M5: 隔离草稿按 _navEpoch 清理、stagedUploadsConsumed 标记、64MB 全局 LRU 淘汰与双池合并计数
+  {
+    let releaseSlowSend = null;
+    const dispatched = [];
+    const handler = createRemoteHttpHandler({
+      port: 18799,
+      token: 'tok-audit-s3m5',
+      enabledChannels: { lan: true, tailscale: true, bonjour: true, tunnel: false }
+    }, {
+      historyManager: createConversationHistoryManager(),
+      fetchPendingAgentMessages: async () => [
+        {
+          id: 'pm-m5-dual',
+          deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE',
+          ui: {
+            items: [{ text: 'queued-m5' }],
+            media: [
+              { mimeType: 'image/png', inlineData: 'QQ==', displayName: 'q1.png' },
+              { mimeType: 'image/png', inlineData: 'Qg==', displayName: 'q2.png' }
+            ]
+          },
+          hasMedia: true
+        }
+      ],
+      callLanguageServer: async () => ({ ok: true }),
+      performAction: async (p) => {
+        dispatched.push({
+          action: p.action,
+          conversationId: p.conversationId,
+          text: p.text,
+          draftPendingUploads: p.draftPendingUploads,
+          pendingUploads: p.pendingUploads
+        });
+        if (p.text === 'draft-a-slow') {
+          await new Promise((r) => { releaseSlowSend = r; });
+          return { ok: true, actionResult: { createdConversationId: 'conv-created-a' } };
+        }
+        if (p.text === 'norm-timeout-send') {
+          return { ok: false, error: 'upstream timeout' };
+        }
+        return { ok: true, actionResult: { ok: true } };
+      },
+      fetchSnapshot: async (_t, opts) => ({
+        ok: true,
+        sessionId: opts?.conversationId || 'conv-s3-mock',
+        title: 'Audit',
+        queuedMessages: []
+      })
+    });
+    const postApi = async (body) => {
+      const { Readable } = require('stream');
+      const req = Readable.from([Buffer.from(JSON.stringify(body), 'utf8')]);
+      req.method = 'POST';
+      req.url = '/api/action';
+      req.headers = { host: '127.0.0.1:18799', 'content-type': 'application/json', 'x-ag-remote-token': 'tok-audit-s3m5' };
+      req.socket = { remoteAddress: '127.0.0.1' };
+      let out = '';
+      await handler(req, { setHeader() {}, writeHead() {}, end(c) { if (c) out += String(c); } });
+      return JSON.parse(out);
+    };
+
+    // S3a: 草稿 A 上传并发送（挂起）→ 切新建草稿 B 上传 → A 完成不得误删 B 的待发附件
+    await postApi({ action: 'switch-conversation', id: 'new', isolated: true, projectId: 'proj-a', clientId: 'cli-s3' });
+    await postApi({ action: 'upload-image', conversationId: '__new__', clientId: 'cli-s3', name: 'draft-a.png', mimeType: 'image/png', base64: 'QQ==' });
+    const sendAPromise = postApi({ action: 'send', conversationId: '__new__', draftNewIsolated: true, draftProjectId: 'proj-a', clientId: 'cli-s3', text: 'draft-a-slow' });
+    await new Promise((r) => setTimeout(r, 10));
+    await postApi({ action: 'switch-conversation', id: 'new', isolated: true, projectId: 'proj-b', clientId: 'cli-s3' });
+    await postApi({ action: 'upload-image', conversationId: '__new__', clientId: 'cli-s3', name: 'draft-b.png', mimeType: 'image/png', base64: 'Qg==' });
+    releaseSlowSend();
+    const resA = await sendAPromise;
+    assert.equal(resA.staleNavigation, true);
+    const resB = await postApi({ action: 'send', conversationId: '__new__', draftNewIsolated: true, draftProjectId: 'proj-b', clientId: 'cli-s3', text: 'draft-b-fast' });
+    assert.equal(resB.ok, true);
+    const bCall = dispatched.find((d) => d.text === 'draft-b-fast');
+    assert.deepEqual(bCall?.draftPendingUploads?.map((x) => x.name), ['draft-b.png'], '旧草稿完成清理绝不得波及新代次草稿附件');
+
+    // S3b: 非 confirmedNotExecuted 发送失败清理暂存池并回传 stagedUploadsConsumed: true
+    await postApi({ action: 'upload-image', conversationId: 'conv-s3-norm', clientId: 'cli-s3', name: 'once.png', mimeType: 'image/png', base64: 'QQ==' });
+    const resFailNorm = await postApi({ action: 'send', conversationId: 'conv-s3-norm', clientId: 'cli-s3', text: 'norm-timeout-send' });
+    assert.equal(resFailNorm.ok, false);
+    assert.equal(resFailNorm.stagedUploadsConsumed, true, '非确认未执行失败已清理后端暂存时必须回传 stagedUploadsConsumed');
+
+    // M5a: 双池合并计数拦截（composer 已有 9 张 + 撤回 2 张队列图超过 10 上限）
+    for (let i = 0; i < 9; i++) {
+      const rUp = await postApi({ action: 'upload-image', conversationId: 'conv-m5-dual', clientId: 'cli-m5', name: `c-${i}.png`, mimeType: 'image/png', base64: 'QQ==' });
+      assert.equal(rUp.ok, true);
+    }
+    const rEditOver = await postApi({ action: 'edit-queued-message', conversationId: 'conv-m5-dual', clientId: 'cli-m5', messageId: 'pm-m5-dual', hasMedia: true });
+    assert.equal(rEditOver.ok, false);
+    assert.equal(rEditOver.mediaRecoveryUnavailable, true, 'composer 与 edit 两池总数超 10 个时必须阻止撤回恢复');
+
+    // M5b: 全局 64MB LRU 预算淘汰最旧 key
+    const chunk105Mb = 'A'.repeat(10.5 * 1024 * 1024);
+    for (let i = 0; i < 7; i++) {
+      const rBig = await postApi({ action: 'upload-image', conversationId: `conv-lru-${i}`, clientId: 'cli-lru', name: `big-${i}.png`, mimeType: 'image/png', base64: chunk105Mb });
+      assert.equal(rBig.ok, true);
+    }
+    await postApi({ action: 'send', conversationId: 'conv-lru-0', clientId: 'cli-lru', text: 'check-lru-0' });
+    await postApi({ action: 'send', conversationId: 'conv-lru-6', clientId: 'cli-lru', text: 'check-lru-6' });
+    const lru0Send = dispatched.find((d) => d.text === 'check-lru-0');
+    const lru6Send = dispatched.find((d) => d.text === 'check-lru-6');
+    assert.equal(lru0Send?.pendingUploads, undefined, '超过 64MB 全局暂存上限后最旧会话暂存必须被 LRU 淘汰');
+    assert.deepEqual(lru6Send?.pendingUploads?.map((x) => x.name), ['big-6.png'], '最新写入的会话暂存必须完好保留');
+  }
+
+  // S3c: 前端 uploadImageFiles 透传 conversationId 且 epoch 失效后静默补删幽灵附件
+  {
+    const blockStart = html.indexOf('let uploadedAttachments = [];');
+    const blockEnd = html.indexOf("$('btn-img').onclick");
+    const sentActions = [];
+    const s3FeSandbox = {
+      selectedConversationId: 'conv-s3-fe',
+      uploadedNames: [],
+      $: () => null,
+      msgEl: { addEventListener() {} },
+      esc: (s) => String(s ?? ''),
+      showToast: () => {},
+      syncSendButtonUI: () => {},
+      humanizeRemoteError: (r, fb) => r || fb,
+      compressAndReadImage: async (f) => ({ name: f.name, mimeType: 'image/png', base64: 'data:image/png;base64,AA==' }),
+      apiAction: async (p) => {
+        sentActions.push(p);
+        if (p.action === 'upload-image') {
+          s3FeSandbox.bumpConvAttachEpoch('conv-s3-fe');
+        }
+        return { ok: true };
+      },
+      FileReader: class {},
+      Map, Set, Array, String, Number, Date, Math, Promise
+    };
+    vm.runInNewContext(
+      html.slice(blockStart, blockEnd) + '\nglobalThis.__upload = uploadImageFiles; globalThis.bumpConvAttachEpoch = bumpConvAttachEpoch; globalThis.__getAtts = () => uploadedAttachments;',
+      s3FeSandbox
+    );
+    await s3FeSandbox.__upload([{ name: 'late-s3.png', type: 'image/png', size: 100 }]);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(s3FeSandbox.__getAtts().length, 0, 'epoch 已过期的上传完成后不得写入前端附件栏');
+    assert.equal(sentActions.length, 2);
+    assert.equal(sentActions[0].conversationId, 'conv-s3-fe', 'upload-image 必须显式透传起始 conversationId');
+    assert.deepEqual(JSON.parse(JSON.stringify(sentActions[1])), {
+      conversationId: 'conv-s3-fe',
+      action: 'remove-uploaded-attachment',
+      name: 'late-s3.png'
+    }, 'epoch 已过期但上传成功时必须向原会话补发静默 remove-uploaded-attachment 清理幽灵附件');
+  }
+
+  // S4: waitForComposerReadyAfterSwitch 不被 location.pathname 并列短路
+  {
+    const fnStart = ENHANCER_SRC.indexOf('async function waitForComposerReadyAfterSwitch(');
+    const fnEnd = ENHANCER_SRC.indexOf('\n  async function switchToConversationInternal(', fnStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart);
+    let mockNavState = {
+      hasInputProps: true,
+      inputCascadeId: 'conv-old',
+      isConvoLoading: false,
+      hasComposer: true,
+      matchedCascadeId: 'conv-new'
+    };
+    const s4Sandbox = {
+      readDesktopAppNavigationState: () => mockNavState,
+      getComposerEditor: () => ({}),
+      location: { pathname: '/c/conv-new' },
+      Date, String, Boolean, Promise, setTimeout
+    };
+    vm.runInNewContext(ENHANCER_SRC.slice(fnStart, fnEnd) + '\nglobalThis.__waitReady = waitForComposerReadyAfterSwitch;', s4Sandbox);
+    const staleOk = await s4Sandbox.__waitReady('conv-new', 45);
+    assert.equal(staleOk, false, 'inputCascadeId 仍为旧会话时绝不得因 location.pathname 已变而短路放行');
+    mockNavState = { ...mockNavState, inputCascadeId: 'conv-new' };
+    const freshOk = await s4Sandbox.__waitReady('conv-new', 45);
+    assert.equal(freshOk, true, 'inputCascadeId 切换到目标会话后应立即放行');
+  }
+
+  // M2: readCleanPromptText 跳过 HTML Comment 节点且允许深于 24 层的合法内容
+  {
+    const envM2 = createDomEnv();
+    envM2.win.location = { pathname: '/c/conv-m2', search: '', origin: 'https://127.0.0.1', href: 'https://127.0.0.1/c/conv-m2' };
+    envM2.sandbox.location = envM2.win.location;
+    envM2.sandbox.fetch = async () => ({ ok: true, json: async () => ({ ok: true, uiPreferences: {} }) });
+    const card = envM2.doc.createElement('div');
+    card.setAttribute('data-testid', 'interaction-takeover-card');
+    card.offsetWidth = 360;
+    card.offsetHeight = 180;
+    const head = envM2.doc.createElement('div');
+    head.setAttribute('data-testid', 'ask-question-header-text');
+    head.appendChild({ nodeType: 8, nodeValue: '$comment-noise', textContent: '$comment-noise', children: [], childNodes: [], remove() {} });
+    const pTitle = envM2.doc.createElement('p');
+    pTitle.textContent = '干净标题M2';
+    head.appendChild(pTitle);
+    card.appendChild(head);
+    const optWrapM2 = envM2.doc.createElement('div');
+    optWrapM2.setAttribute('role', 'radiogroup');
+    const optLbl = envM2.doc.createElement('label');
+    optLbl.setAttribute('data-testid', 'ask-question-option');
+    const optRadio = envM2.doc.createElement('input');
+    optRadio.setAttribute('type', 'radio');
+    optRadio.type = 'radio';
+    optRadio.setAttribute('value', '1');
+    optLbl.appendChild(optRadio);
+    let curWrap = envM2.doc.createElement('div');
+    curWrap.setAttribute('data-testid', 'ask-question-option-text');
+    optLbl.appendChild(curWrap);
+    for (let d = 0; d < 30; d++) {
+      const inner = envM2.doc.createElement('div');
+      curWrap.appendChild(inner);
+      curWrap = inner;
+    }
+    const leaf = envM2.doc.createElement('span');
+    leaf.textContent = '30层深选项';
+    curWrap.appendChild(leaf);
+    optWrapM2.appendChild(optLbl);
+    card.appendChild(optWrapM2);
+    const submitM2Btn = envM2.doc.createElement('button');
+    submitM2Btn.setAttribute('data-testid', 'interaction-continue-button');
+    submitM2Btn.textContent = 'Submit';
+    card.appendChild(submitM2Btn);
+    envM2.doc.body.appendChild(card);
+
+    vm.runInContext(RENDERER_SRC, envM2.sandbox);
+    vm.runInContext(ENHANCER_SRC, envM2.sandbox);
+    const enhM2 = envM2.sandbox.__AGEnhancer;
+    try {
+      const snapM2 = enhM2.getMobileSnapshot();
+      assert.equal(snapM2.pendingPrompts.length, 1);
+      assert.equal(snapM2.pendingPrompts[0].title, '干净标题M2', 'must skip nodeType === 8 HTML Comment nodes');
+      assert.equal(snapM2.pendingPrompts[0].options?.[0]?.label, '30层深选项', 'must read valid prompt options nested deeper than 24');
+    } finally {
+      enhM2?.dispose?.();
+      envM2.sandbox.__AGContextMeter?.dispose?.();
+      envM2.cleanup?.();
+    }
+  }
+
+  // M3: 用户气泡复制兜底跳过 .fold-bar，buildRailPreviewText 不含 复制代码
+  {
+    const envM3 = createDomEnv();
+    const fnParseStart = html.indexOf('function parseNonNegativeInt(v)');
+    const fnThoughtEnd = html.indexOf('function hydrateThoughtDetails(detailsEl)');
+    const fnCopyStart = html.indexOf('function insertMobileFoldBar(');
+    const fnFoldEnd = html.indexOf('function hideMessageRail()');
+    const railStart = html.indexOf('function buildRailPreviewText(');
+    const railEnd = html.indexOf('function showRailTip(', railStart);
+    const clickStart = html.indexOf("msgEl.addEventListener('click', (e) => {", fnFoldEnd);
+    const clickEnd = html.indexOf('const FV_WIDTH_STORAGE_KEY =', clickStart);
+    const msgElM3 = envM3.doc.createElement('div');
+    msgElM3.setAttribute('id', 'messages');
+    const uMsg = envM3.doc.createElement('div');
+    uMsg.setAttribute('class', 'msg user');
+    uMsg.textContent = '用户真正提问内容';
+    const foldBar = envM3.doc.createElement('div');
+    foldBar.setAttribute('class', 'fold-bar is-user');
+    foldBar.textContent = '展开全文';
+    const uActions = envM3.doc.createElement('div');
+    uActions.setAttribute('class', 'msg-actions is-user');
+    const uCopyBtn = envM3.doc.createElement('button');
+    uCopyBtn.setAttribute('class', 'msg-copy-btn');
+    uActions.appendChild(uCopyBtn);
+    msgElM3.appendChild(uMsg);
+    msgElM3.appendChild(foldBar);
+    msgElM3.appendChild(uActions);
+
+    const aMsg = envM3.doc.createElement('div');
+    aMsg.setAttribute('class', 'msg assistant');
+    const mdBodyM3 = envM3.doc.createElement('div');
+    mdBodyM3.setAttribute('class', 'md-body');
+    const cBar = envM3.doc.createElement('div');
+    cBar.setAttribute('class', 'code-copy-bar');
+    cBar.textContent = '复制代码';
+    const preM3 = envM3.doc.createElement('pre');
+    const codeM3 = envM3.doc.createElement('code');
+    codeM3.textContent = 'const ok = true;';
+    preM3.appendChild(cBar);
+    preM3.appendChild(codeM3);
+    mdBodyM3.appendChild(preM3);
+    aMsg.appendChild(mdBodyM3);
+    const makeCloneable = (src) => {
+      src.cloneNode = (deep) => {
+        const copy = envM3.doc.createElement(src.tagName || 'div');
+        const cls = src.getAttribute?.('class');
+        if (cls) copy.setAttribute('class', cls);
+        if (!src.children.length && src.textContent) copy.textContent = src.textContent;
+        if (deep) {
+          for (const ch of src.children) copy.appendChild(makeCloneable(ch).cloneNode(true));
+        }
+        return makeCloneable(copy);
+      };
+      return src;
+    };
+    makeCloneable(mdBodyM3);
+
+    const copiedTexts = [];
+    envM3.win.isSecureContext = false;
+    const origCe = envM3.doc.createElement.bind(envM3.doc);
+    const tas = [];
+    envM3.doc.createElement = (tag) => {
+      const el = origCe(tag);
+      if (String(tag).toLowerCase() === 'textarea') {
+        el.focus = () => {};
+        el.select = () => {};
+        el.setSelectionRange = () => {};
+        tas.push(el);
+      }
+      return el;
+    };
+    envM3.doc.execCommand = () => {
+      copiedTexts.push(tas[tas.length - 1]?.value || '');
+      return true;
+    };
+    envM3.doc.body.appendChild(msgElM3);
+    envM3.sandbox.msgEl = msgElM3;
+    envM3.sandbox.sessionMsgsByIndex = new Map();
+    envM3.sandbox.remoteLongFoldEnabled = false;
+    envM3.sandbox.foldStateMap = new Map();
+    envM3.sandbox.showToast = () => {};
+    envM3.sandbox.scheduleMessageRailSync = () => {};
+    envM3.sandbox.openMediaLightbox = () => {};
+    envM3.sandbox.openFilePreviewModal = async () => {};
+    envM3.sandbox.$ = () => null;
+    envM3.sandbox.esc = (s) => String(s ?? '');
+
+    vm.runInContext([
+      html.slice(fnParseStart, fnThoughtEnd),
+      html.slice(fnCopyStart, fnFoldEnd),
+      html.slice(railStart, railEnd),
+      html.slice(clickStart, clickEnd),
+      'globalThis.__buildRail = buildRailPreviewText;'
+    ].join('\n'), envM3.sandbox);
+
+    await msgElM3.dispatchEvent({ type: 'click', target: uCopyBtn, preventDefault() {}, stopPropagation() {} });
+    assert.deepEqual(copiedTexts, ['用户真正提问内容'], '无缓存兜底复制必须跳过 .fold-bar 取到 .msg.user 正文');
+    const preview = envM3.sandbox.__buildRail(aMsg, 'assistant', 1);
+    assert.ok(preview.includes('const ok = true;') && !preview.includes('复制代码'), '导览条预览绝不得混入「复制代码」按钮文字');
+    envM3.cleanup?.();
+  }
+
+  // S6: 选择框纯中文操作按钮 + 自定义中文占位 + aria-pressed + Skip 提示文案
+  {
+    const pStart = html.indexOf('// Pending Prompts (交互式单选/多选确认框)');
+    const pEnd = html.indexOf('} else {\n        dock.hidden = false;\n        dock.dataset.promptSig =', pStart);
+    assert.ok(pStart > 0 && pEnd > pStart);
+    const dockEnv = createDomEnv();
+    const dockEl = dockEnv.doc.createElement('div');
+    dockEl.setAttribute('id', 'approval-dock');
+    const rawHtmlDesc = Object.getOwnPropertyDescriptor(dockEl, 'innerHTML');
+    const syncDatasets = (root) => {
+      const stack = [root];
+      while (stack.length) {
+        const cur = stack.pop();
+        if (cur?.getAttribute && cur?.dataset) {
+          for (const k of ['opt-idx', 'act-idx', 'act-label', 'orig-label', 'act-kind', 'act-skip', 'init-disabled', 'persistent-risk']) {
+            const val = cur.getAttribute('data-' + k);
+            if (val !== null) {
+              const camel = k.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+              cur.dataset[camel] = val;
+            }
+          }
+        }
+        if (Array.isArray(cur?.children)) stack.push(...cur.children);
+      }
+    };
+    Object.defineProperty(dockEl, 'innerHTML', {
+      configurable: true,
+      get() { return rawHtmlDesc.get.call(dockEl); },
+      set(v) { rawHtmlDesc.set.call(dockEl, v); syncDatasets(dockEl); }
+    });
+    dockEnv.doc.body.appendChild(dockEl);
+    const s6Toasts = [];
+    const s6Actions = [];
+    dockEnv.sandbox.$ = (id) => (id === 'approval-dock' ? dockEl : null);
+    dockEnv.sandbox.displayCfg = { showApprovals: true };
+    dockEnv.sandbox.promptDraftState = new Map();
+    dockEnv.sandbox.promptSubmittingSig = '';
+    dockEnv.sandbox.esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    dockEnv.sandbox.showToast = (t) => s6Toasts.push(t);
+    dockEnv.sandbox.humanizeRemoteError = (r, fb) => r || fb;
+    dockEnv.sandbox.apiAction = async (p) => { s6Actions.push(p); return { ok: true }; };
+    const wrappedSrc = `
+      let promptSubmittingSig = '';
+      async function __renderPromptDock(snap, snapSid) {
+        ${html.slice(pStart, pEnd)}
+        }
+      }
+      globalThis.__renderPromptDock = __renderPromptDock;
+    `;
+    vm.runInContext(wrappedSrc, dockEnv.sandbox);
+    await dockEnv.sandbox.__renderPromptDock({
+      pendingPrompts: [
+        {
+          promptKey: 'pk-s6',
+          title: '确认部署',
+          options: [{ index: 0, label: 'Alpha', selected: false }],
+          hasOtherInput: true,
+          otherPlaceholder: 'Type your custom answer',
+          actions: [
+            { index: 0, label: 'Skip', isSkip: true, kind: 'secondary' },
+            { index: 1, label: 'Submit', kind: 'primary', disabled: true }
+          ]
+        }
+      ],
+      pendingApprovals: []
+    }, 'conv-s6');
+
+    const skipBtn = dockEl.querySelectorAll('.prompt-act-btn').find((b) => b.dataset.actSkip === '1');
+    const submitBtn = dockEl.querySelectorAll('.prompt-act-btn').find((b) => b.dataset.actKind === 'primary');
+    const optBtn = dockEl.querySelector('.prompt-opt');
+    const otherInp = dockEl.querySelector('.prompt-other-input');
+    assert.equal(skipBtn.textContent, '跳过');
+    assert.equal(skipBtn.dataset.actLabel, 'Skip', '向桌面匹配用的 data-act-label 必须保持原始值');
+    assert.equal(submitBtn.textContent, '提交');
+    assert.equal(optBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(otherInp.getAttribute('placeholder'), '其他（输入自定义回答）');
+
+    await optBtn.onclick();
+    assert.equal(optBtn.getAttribute('aria-pressed'), 'true');
+    await skipBtn.onclick();
+    assert.equal(s6Toasts[s6Toasts.length - 1], '已跳过当前问题');
+    assert.equal(s6Actions[0].actionLabel, 'Skip');
+    dockEnv.cleanup?.();
+  }
+});
+
+test('修复手机端异常系统队列弹框与 5G 频繁假断联回归验证', async () => {
+  const remoteMod = require('../mobile-remote');
+  const {
+    buildMobileAppHtml,
+    createConversationHistoryManager,
+    createRemoteHttpHandler,
+    extractPendingAgentMessagesFromUpdate,
+    extractQueuedMessagesFromTrajectorySteps
+  } = remoteMod;
+  const html = buildMobileAppHtml();
+
+  // 1. extractPendingAgentMessagesFromUpdate 彻底拦截 AgentMessage.content 系统通知并保留合法用户排队消息
+  {
+    const pbVarint = (n) => {
+      const bytes = [];
+      let v = n >>> 0;
+      while (v >= 0x80) {
+        bytes.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      bytes.push(v);
+      return Buffer.from(bytes);
+    };
+    const pbFieldBytes = (no, buf) => Buffer.concat([pbVarint((no << 3) | 2), pbVarint(buf.length), buf]);
+    const pbText = (no, s) => pbFieldBytes(no, Buffer.from(s, 'utf8'));
+    const validStepB64 = pbFieldBytes(19, pbFieldBytes(3, pbText(1, '合法二进制用户排队'))).toString('base64');
+    const nonUserStepB64 = pbFieldBytes(5, pbText(1, 'internal')).toString('base64');
+
+    const extracted = extractPendingAgentMessagesFromUpdate({
+      update: {
+        pendingAgentMessagesUpdate: {
+          pendingAgentMessages: [
+            // (1) Connect+JSON 顶层 content: 后台任务完成通知
+            {
+              id: 'sys-task-1',
+              sender: '00000000-0000-0000-0000-000000000001/task-101',
+              priority: 'MESSAGE_PRIORITY_HIGH',
+              content: 'Task id "conv-demo/task-101" finished with result:\nCommand exited with code 0.'
+            },
+            // (2) 子代理 / timer 内部消息 (仅有 content 或 text)
+            { id: 'sys-sub-2', sender: 'subagent-02', content: 'Timer has expired for background check.' },
+            { id: 'sys-text-3', text: '[Notice] Background task stopped.' },
+            // (3) sourceMetadata 标记为 NOTICE / tool / sidecar / hideFromConversationList
+            {
+              id: 'sys-meta-4',
+              sourceMetadata: { contentKind: 'CONTENT_KIND_NOTICE', tool: { name: 'schedule' } },
+              step: { items: [{ text: '带 NOTICE 元数据的系统触发' }] }
+            },
+            // (4) step.systemMessage 对象
+            {
+              id: 'sys-step-5',
+              step: { systemMessage: { message: 'Internal system notice' }, text: '不应泄漏' }
+            },
+            // (5) userInput 含 <SYSTEM_MESSAGE> 标签被清空后不得由 msg.content 复活
+            {
+              id: 'sys-tag-6',
+              userInput: { items: [{ text: '<SYSTEM_MESSAGE>\ninternal</SYSTEM_MESSAGE>' }] },
+              content: '绝不允许复活的系统内容'
+            },
+            // (6) 非法或非 userInput 二进制 stepPayload 绝不回退到 msg.content
+            { id: 'sys-bin-bad', stepPayload: 'not-valid-protobuf-!!!', content: '坏载荷兜底系统文本' },
+            { id: 'sys-bin-nonuser', stepPayload: nonUserStepB64, content: '非userInput兜底系统文本' },
+            // (7) 合法用户排队消息（对象精简形式 & 二进制 stepPayload）
+            { id: 'user-ok-1', step: { items: [{ text: '正常排队消息' }] } },
+            { id: 'user-ok-2', deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE', stepPayload: validStepB64 }
+          ]
+        }
+      }
+    });
+    assert.deepEqual(
+      extracted.map((x) => ({ id: x.messageId, text: x.text })),
+      [
+        { id: 'user-ok-1', text: '正常排队消息' },
+        { id: 'user-ok-2', text: '合法二进制用户排队' }
+      ],
+      'extractPendingAgentMessagesFromUpdate 必须拦截全部内部通知并保留合法用户排队项'
+    );
+  }
+
+  // 2. extractQueuedMessagesFromTrajectorySteps 过滤 queuedSteps 中的非 USER_INPUT / systemMessage / hideFromUser
+  {
+    const res = extractQueuedMessagesFromTrajectorySteps([], {
+      queuedSteps: [
+        { type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', systemMessage: { message: '内部提示' } },
+        { hideFromUser: true, userInput: { items: [{ text: '隐藏用户输入' }] } },
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '正常轨迹排队项' }] } }
+      ]
+    });
+    assert.equal(res.length, 1);
+    assert.equal(res[0].text, '正常轨迹排队项');
+  }
+
+  // 3. ag-enhancer-overlay.js extractQueueFiberEntries 过滤 hideFromUser 与非 USER_INPUT step
+  {
+    const enhSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+    const fnStart = enhSrc.indexOf('  function extractQueueFiberEntries(');
+    const fnEnd = enhSrc.indexOf('\n  function findQueuedMessagesDomEntries', fnStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart);
+    const cardEl = {
+      __reactFiber$test: {
+        memoizedProps: {
+          queuedUserInputs: [
+            { id: 'f-hide', hideFromUser: true, step: { items: [{ text: '隐藏项' }] } },
+            { id: 'f-sys', step: { type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', systemMessage: { message: '系统项' }, text: '系统项' } },
+            { id: 'f-ok', step: { items: [{ text: 'Fiber 合法排队项' }] } }
+          ]
+        }
+      },
+      querySelector: () => null
+    };
+    const sandbox = { Array, Object, String, Number, Boolean };
+    vm.runInNewContext(
+      'const formatQueueStepItem = (it) => String(it?.text || "");\n' + enhSrc.slice(fnStart, fnEnd) + '\nglobalThis.__extractQueueFiber = extractQueueFiberEntries;',
+      sandbox
+    );
+    const out = sandbox.__extractQueueFiber(cardEl);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].msgId, 'f-ok');
+    assert.equal(out[0].text, 'Fiber 合法排队项');
+  }
+
+  // 4 & 5. getCachedUsageSummary 单飞冷却 & hydrateConversationsForNotifications 软预算封顶不阻塞快照
+  {
+    let usageCallCount = 0;
+    let notifyRpcCount = 0;
+    let resolveSlowNotify = null;
+    const handler = createRemoteHttpHandler({
+      port: 18991,
+      token: 'tok-stability-test',
+      enabledChannels: { lan: true, tailscale: false, bonjour: false, tunnel: false }
+    }, {
+      historyManager: createConversationHistoryManager(),
+      fetchSnapshot: async () => ({
+        ok: true,
+        sessionId: 'conv-active-1',
+        activeConversationId: 'conv-active-1',
+        busy: false,
+        messages: [],
+        conversations: [
+          { id: 'conv-active-1', title: '主会话', status: 'idle', stepCount: 4, updatedAt: 1000 },
+          { id: 'conv-bg-slow', title: '后台完成会话', status: 'idle', completedUnread: true, stepCount: 12, updatedAt: 2000 }
+        ]
+      }),
+      getUsageData: async () => {
+        usageCallCount += 1;
+        await new Promise((r) => setTimeout(r, 750));
+        return { requests: [], summary: { totalTokens: 1234 }, updatedAt: Date.now() };
+      },
+      callLanguageServer: async (method) => {
+        if (method === 'GetCascadeTrajectorySteps' || method === 'GetCascadeTrajectory') {
+          notifyRpcCount += 1;
+          await new Promise((r) => { resolveSlowNotify = r; });
+        }
+        return {};
+      }
+    });
+
+    const callSnapTimed = () => new Promise((resolve) => {
+      const start = Date.now();
+      const chunks = [];
+      handler(
+        { method: 'GET', url: '/api/snapshot?token=tok-stability-test', headers: { host: '127.0.0.1:18991' }, socket: { remoteAddress: '127.0.0.1' }, on(ev, cb) { if (ev === 'end') cb(); }, destroy() {} },
+        { setHeader() {}, getHeader: () => undefined, writeHead() {}, end(b) { if (b) chunks.push(Buffer.from(b)); resolve({ elapsed: Date.now() - start, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); } }
+      );
+    });
+
+    const r1 = await callSnapTimed();
+    const r2 = await callSnapTimed();
+    const r3 = await callSnapTimed();
+    assert.equal(r1.body.ok, true);
+    assert.equal(r2.body.ok, true);
+    assert.equal(r3.body.ok, true);
+    assert.equal(usageCallCount, 1, 'getUsageData 超过 500ms 时并发/连续快照必须单飞去重并进入 15s 冷却');
+    assert.ok(r1.elapsed < 1500, `首次快照应受软预算封顶不被慢通知卡死（耗时 ${r1.elapsed}ms）`);
+    assert.ok(r2.elapsed < 200, `第 2 次快照在冷却期内必须秒返不等待 usage/通知（耗时 ${r2.elapsed}ms）`);
+    assert.ok(r3.elapsed < 200, `第 3 次快照在冷却期内必须秒返（耗时 ${r3.elapsed}ms）`);
+    assert.equal(notifyRpcCount, 1, '同轮次未完成通知预热必须单飞去重');
+    if (resolveSlowNotify) resolveSlowNotify();
+    await new Promise((r) => setTimeout(r, 50));
+  }
+
+  // 6. 前端 fetchSnapshot 抗抖动、/api/ping 存活跳过 failover、切后台中止旧请求
+  {
+    const env = createDomEnv();
+    const startIdx = html.indexOf('let snapshotFailStreak = 0;');
+    const endIdx = html.indexOf("window.addEventListener('online'", startIdx);
+    const tailLineEnd = html.indexOf('});', endIdx);
+    assert.ok(startIdx > 0 && tailLineEnd > startIdx);
+    const codeBlock = html.slice(startIdx, tailLineEnd + 3);
+
+    const banners = [];
+    const pillStates = [];
+    const subMetas = [];
+    let failoverCalls = 0;
+    let invalidateCalls = 0;
+    let probeOk = false;
+    let fetchAttempt = 0;
+    let fetchMode = 'fail';
+
+    const domMap = {
+      'sub-meta': { textContent: '' },
+      'status-dot': { className: 'dot ok' },
+      'conn-retry-btn': { disabled: false, textContent: '立即重试', onclick: null },
+      'conn-switch-btn': { onclick: null }
+    };
+    const listeners = {};
+    env.sandbox.$ = (id) => domMap[id] || null;
+    env.sandbox.document = {
+      hidden: false,
+      addEventListener: (ev, fn) => { listeners['doc:' + ev] = fn; }
+    };
+    env.sandbox.window = {
+      addEventListener: (ev, fn) => { listeners['win:' + ev] = fn; }
+    };
+    env.sandbox.location = { origin: 'http://127.0.0.1:18765', reload() {} };
+    env.sandbox.apiBase = '';
+    env.sandbox.snapshotInflight = false;
+    env.sandbox.snapshotSeq = 0;
+    env.sandbox.clientSyncEpoch = 0;
+    env.sandbox.activeSnapAbort = null;
+    env.sandbox.pollTimer = 0;
+    env.sandbox.navigatingAway = false;
+    env.sandbox.currentTargetId = '';
+    env.sandbox.selectedConversationId = '';
+    env.sandbox.latestSnap = { ok: true, busy: false, messages: [] };
+    env.sandbox.authHeaders = () => ({});
+    env.sandbox.closeTopDrawers = () => {};
+    env.sandbox.openModeSwitcherSheet = () => {};
+    env.sandbox.pickDirectFallbackHintEndpoint = () => null;
+    env.sandbox.formatKindLabel = (k) => k;
+    env.sandbox.detectKindFromOrigin = () => 'tailscale';
+    env.sandbox.getActiveChannelLabel = () => 'Tailscale';
+    env.sandbox.renderModeEntryGate = () => {};
+    env.sandbox.renderSnapshot = (d) => { env.sandbox.latestSnap = d; };
+    env.sandbox.syncChannelPillUi = (st) => pillStates.push(st);
+    env.sandbox.setConnBannerVisible = (vis, msg) => banners.push({ vis, msg });
+    env.sandbox.invalidateInflightSnapshotPolls = (opts) => {
+      invalidateCalls += 1;
+      env.sandbox.snapshotSeq += 1;
+      env.sandbox.snapshotInflight = false;
+      if (env.sandbox.activeSnapAbort) { try { env.sandbox.activeSnapAbort.abort(); } catch {} env.sandbox.activeSnapAbort = null; }
+      assert.equal(opts?.skipReschedule, true);
+    };
+    env.sandbox.probeEndpointLatency = async () => (probeOk ? { ok: true, ms: 42 } : { ok: false, ms: null });
+    env.sandbox.tryFailoverEndpoint = async () => { failoverCalls += 1; return false; };
+    env.sandbox.fetchWithTimeout = async (_url, _opts, timeoutMs, ctrl) => {
+      fetchAttempt += 1;
+      assert.equal(timeoutMs, 10000);
+      if (fetchMode === 'ok') {
+        return { status: 200, ok: true, json: async () => ({ ok: true, busy: false, messages: [] }) };
+      }
+      if (fetchMode === 'hang-abort') {
+        return await new Promise((_, reject) => {
+          ctrl.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      }
+      throw new Error('timeout');
+    };
+
+    vm.runInContext(codeBlock + '\nglobalThis.__fetchSnapshot = fetchSnapshot;', env.sandbox);
+
+    // 6a. 首次瞬断：静默快速重试，不弹黄条不触发 failover
+    await env.sandbox.__fetchSnapshot();
+    assert.equal(banners.length, 0, '第 1 次失败不得立即弹出黄色断联条');
+    assert.equal(failoverCalls, 0, '第 1 次失败不得触发 tryFailoverEndpoint');
+
+    // 6b. 第 2 次失败但当前通道 /api/ping 可达：判定电脑端繁忙，不触发全通道 failover，且第 2 次仍不弹黄条
+    probeOk = true;
+    await env.sandbox.__fetchSnapshot();
+    assert.equal(failoverCalls, 0, '当前通道 ping 可达时不得触发全通道 failover');
+    assert.equal(banners.length, 0, '通道存活时第 2 次慢响应不急于弹黄条');
+
+    // 6c. 第 3 次仍慢但通道存活：提示响应较慢，依旧不触发全通道 failover
+    await env.sandbox.__fetchSnapshot();
+    assert.equal(failoverCalls, 0);
+    assert.equal(banners[banners.length - 1]?.msg, '电脑端响应较慢（任务仍在运行），正在自动重试…');
+
+    // 6d. 通道真不通后触发 failover 并重置后再测切后台中止在途请求
+    probeOk = false;
+    await env.sandbox.__fetchSnapshot();
+    assert.equal(failoverCalls, 1, '通道确实不可达时应触发 tryFailoverEndpoint');
+
+    // 成功恢复后 streak 清零，且切后台立即中止在途请求不误弹黄条
+    fetchMode = 'ok';
+    await env.sandbox.__fetchSnapshot();
+    banners.length = 0;
+    failoverCalls = 0;
+    fetchMode = 'hang-abort';
+    const inflightP = env.sandbox.__fetchSnapshot();
+    env.sandbox.document.hidden = true;
+    listeners['doc:visibilitychange']();
+    await inflightP;
+    assert.equal(invalidateCalls, 1, '切后台必须主动中止在途请求');
+    assert.equal(banners.length, 0, '切后台中止的在途请求绝不得触发断联黄条');
+    assert.equal(failoverCalls, 0);
+    env.cleanup?.();
+  }
+});
+
+test('live-host 性能优化回归：collectTurnStats 增量探针与骨架瘦身、QR 缓存/lite 模式与异步入账', async () => {
+  const https = require('node:https');
+  const { execFileSync } = require('node:child_process');
+  const { collectTurnStats } = require('../meter-collector');
+  const { buildRemoteInfo, renderQrSvg } = require('../mobile-remote');
+
+  // 1. collectTurnStats: L1 热缓存 -> L2 O(1) 尾部探针无新增 -> L2 增量追加 -> 锚点失配回退全量
+  const tmpCertDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-turn-opt-'));
+  const keyPath = path.join(tmpCertDir, 'key.pem');
+  const certPath = path.join(tmpCertDir, 'cert.pem');
+  let srv = null;
+  try {
+    execFileSync('openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', keyPath, '-out', certPath,
+      '-days', '1', '-subj', '/CN=127.0.0.1'
+    ], { stdio: 'pipe' });
+
+    const rpcLog = [];
+    let phase = 'base';
+    let stepList = [
+      {
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 }, createdAt: '2026-11-30T01:00:00Z' },
+        userInput: { userResponse: '第一问测试文本', hugeUnusedBlob: 'X'.repeat(5000) }
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 1 }, createdAt: '2026-11-30T01:00:05Z' },
+        plannerResponse: { response: '第一答', hugeText: 'Y'.repeat(5000) }
+      }
+    ];
+    let genList = [
+      {
+        stepIndices: [1],
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          usage: { inputTokens: '1200', outputTokens: '300', cacheReadTokens: '0', responseId: 'call-turn-1' },
+          promptSections: [{ content: '巨型系统提示不应常驻缓存'.repeat(200) }],
+          messages: [{ text: '巨型历史消息' }]
+        }
+      }
+    ];
+
+    srv = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }, (req, res) => {
+      if (req.method === 'GET' && req.url === '/') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<html><script>window.__APP_CONFIG__ = {"csrfToken":"mock-turn-csrf"};</script></html>');
+        return;
+      }
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(raw || '{}'); } catch {}
+        const method = String(req.url || '').split('/').pop();
+        rpcLog.push({ method, body });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        if (method === 'GetCascadeTrajectory') {
+          res.end(JSON.stringify({
+            numTotalSteps: stepList.length,
+            numTotalGeneratorMetadata: genList.length,
+            trajectory: { steps: stepList, generatorMetadata: genList }
+          }));
+          return;
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          const off = Math.max(0, Number(body.stepOffset) || 0);
+          res.end(JSON.stringify({ steps: stepList.slice(off) }));
+          return;
+        }
+        if (method === 'GetCascadeTrajectoryGeneratorMetadata') {
+          const off = Math.max(0, Number(body.generatorMetadataOffset) || 0);
+          res.end(JSON.stringify({ generatorMetadata: genList.slice(off) }));
+          return;
+        }
+        res.end('{}');
+      });
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const origin = `https://127.0.0.1:${srv.address().port}`;
+    const cid = '11111111-2222-3333-4444-555555555555';
+
+    // 1a. 首次冷拉走全量 GetCascadeTrajectory
+    const r1 = await collectTurnStats(origin, cid, {});
+    assert.equal(r1.ok, true);
+    assert.equal(r1.turns.length, 1);
+    assert.equal(r1.turns[0].inputTokens, 1200);
+    assert.equal(rpcLog.filter((x) => x.method === 'GetCascadeTrajectory').length, 1);
+
+    // 1b. 4s L1 热缓存命中 0 RPC 并识别 knownRevision -> unchanged: true
+    const beforeL1Count = rpcLog.length;
+    const r1Hot = await collectTurnStats(origin, cid, { knownRevision: r1.revision });
+    assert.equal(r1Hot.unchanged, true);
+    assert.equal(rpcLog.length, beforeL1Count, 'L1 热缓存期不得发任何 RPC');
+
+    // 1c. 模拟过热缓存 (cacheTtlMs=0)：走 O(1) 尾部探针，不调 GetCascadeTrajectory 且返回 unchanged: true
+    rpcLog.length = 0;
+    const r1Probe = await collectTurnStats(origin, cid, { cacheTtlMs: 0, knownRevision: r1.revision });
+    assert.equal(r1Probe.unchanged, true);
+    assert.equal(rpcLog.filter((x) => x.method === 'GetCascadeTrajectory').length, 0, '尾部探针命中时绝不得重拉全量 GetCascadeTrajectory');
+    assert.ok(rpcLog.some((x) => x.method === 'GetCascadeTrajectorySteps' && x.body.stepOffset === 1));
+    assert.ok(rpcLog.some((x) => x.method === 'GetCascadeTrajectoryGeneratorMetadata' && x.body.generatorMetadataOffset === 0));
+
+    // 1d. 新增第 2 轮步骤与调用：只拉尾部增量，算对第 2 轮，不调 GetCascadeTrajectory
+    stepList = stepList.concat([
+      {
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 2 }, createdAt: '2026-11-30T01:01:00Z' },
+        userInput: { userResponse: '第二问测试文本' }
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 3 }, createdAt: '2026-11-30T01:01:04Z' },
+        plannerResponse: { response: '第二答' }
+      }
+    ]);
+    genList = genList.concat([
+      {
+        stepIndices: [3],
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          usage: { inputTokens: '2500', outputTokens: '600', cacheReadTokens: '0', responseId: 'call-turn-2' }
+        }
+      }
+    ]);
+    rpcLog.length = 0;
+    const r2Inc = await collectTurnStats(origin, cid, { cacheTtlMs: 0, knownRevision: r1.revision });
+    assert.equal(r2Inc.unchanged, false);
+    assert.equal(r2Inc.turns.length, 2, '增量追加后必须正确算出第 2 轮');
+    assert.equal(r2Inc.turns[1].inputTokens, 2500);
+    assert.equal(rpcLog.filter((x) => x.method === 'GetCascadeTrajectory').length, 0, '增量追加阶段不得退化为全量 GetCascadeTrajectory');
+
+    // 1e. 模拟 /compact 重置导致锚点失配：安全回退全量 GetCascadeTrajectory
+    phase = 'compacted';
+    stepList = [
+      {
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 }, createdAt: '2026-11-30T02:00:00Z' },
+        userInput: { userResponse: '压缩后新问题' }
+      }
+    ];
+    genList = [
+      {
+        stepIndices: [0],
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          usage: { inputTokens: '800', outputTokens: '120', cacheReadTokens: '0', responseId: 'call-compact-1' }
+        }
+      }
+    ];
+    rpcLog.length = 0;
+    const r3Compacted = await collectTurnStats(origin, cid, { cacheTtlMs: 0, knownRevision: r2Inc.revision });
+    assert.equal(rpcLog.filter((x) => x.method === 'GetCascadeTrajectory').length, 1, '锚点失配必须安全回退全量 GetCascadeTrajectory');
+    assert.equal(r3Compacted.turns.length, 1);
+    assert.equal(r3Compacted.turns[0].inputTokens, 800);
+  } finally {
+    if (srv) { try { srv.close(); } catch {} }
+    try { fs.rmSync(tmpCertDir, { recursive: true, force: true }); } catch {}
+  }
+
+  // 2. QR SVG 缓存与 buildRemoteInfo({ lite: true }) 跳过 SVG 生成
+  {
+    const svgA = renderQrSvg('http://127.0.0.1:18765/?token=demo-qr-cache-1');
+    const svgB = renderQrSvg('http://127.0.0.1:18765/?token=demo-qr-cache-1');
+    assert.ok(svgA.startsWith('<svg') && svgA === svgB);
+
+    const liteInfo = buildRemoteInfo({
+      lite: true,
+      addresses: { tailscale: [], lan: [{ address: '127.0.0.1', iface: 'lo0' }], physicalLan: [{ address: '127.0.0.1', iface: 'lo0' }] },
+      hostMeta: { deviceName: 'test-mac', bonjourHost: 'test-mac.local', tailscaleDnsName: '', tailscaleRunning: false }
+    });
+    assert.equal(liteInfo.qrSvg, '', 'lite 模式必须跳过 qrSvg 生成');
+    assert.ok(liteInfo.channels.every((c) => c.qrSvg === ''), 'lite 模式全部通道不得生成 qrSvg');
+    assert.ok(liteInfo.localUrl.includes('127.0.0.1'), 'lite 模式仍应保留 URL 字段');
+  }
+
+  // 3. 源码静态验证：/token-history 传 knownRevision、/record-calls 异步化、ag-enhancer 后台暂停与退避、Worker unref
+  {
+    const rendererSrc = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8');
+    const liveHostSrc = fs.readFileSync(path.join(ROOT, 'live-host.js'), 'utf8');
+    const enhSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+    const collectorSrc = fs.readFileSync(path.join(ROOT, 'meter-collector.js'), 'utf8');
+    assert.ok(rendererSrc.includes('knownRevision') && rendererSrc.includes('knownAccountKey'), 'meter-renderer 请求 /token-history 必须携带 knownRevision/knownAccountKey');
+    assert.ok(liveHostSrc.includes('await recordModelCallsAsync(calls)'), 'live-host /record-calls 必须使用异步 recordModelCallsAsync 避免阻塞主线程');
+    assert.ok(enhSrc.includes('turnStatsPollIntervalMs') && enhSrc.includes('document.hidden'), 'ag-enhancer-overlay /turn-stats 轮询必须支持后台暂停与动态退避');
+    assert.ok(collectorSrc.includes('historyWorkerInstance.unref?.()'), 'Worker 空闲清理必须调用 unref 防止阻塞短命 CLI 退出');
+  }
+
+  // 4. collect() 对 >= 1000 步超长会话活跃期新增模型调用时，经尾探针原地更新 latest 跳过 173MB 全量重扫
+  {
+    const { collect } = require('../meter-collector');
+    const tmpCertDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-collect-vlong-'));
+    const keyPath = path.join(tmpCertDir, 'key.pem');
+    const certPath = path.join(tmpCertDir, 'cert.pem');
+    let srv = null;
+    try {
+      execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', keyPath, '-out', certPath,
+        '-days', '1', '-subj', '/CN=127.0.0.1'
+      ], { stdio: 'pipe' });
+
+      const longSteps = [];
+      for (let i = 0; i < 1002; i++) {
+        longSteps.push(
+          i % 2 === 0
+            ? { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: `q-${i}` }] } }
+            : { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: `a-${i}` } }
+        );
+      }
+      const metaRows = [
+        {
+          chatModel: {
+            modelDisplayName: 'Gemini 4 Neon (High)',
+            usage: { inputTokens: '10000', cacheReadTokens: '120000', outputTokens: '400', responseId: 'vl-call-1' },
+            chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+          }
+        }
+      ];
+      let fullTrajCalls = 0;
+      srv = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }, (req, res) => {
+        if (req.method === 'GET' && req.url === '/') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end('<html><script>window.__APP_CONFIG__ = {"csrfToken":"mock-vlong-csrf"};</script></html>');
+          return;
+        }
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          if (req.url.endsWith('/GetCascadeTrajectory')) {
+            fullTrajCalls += 1;
+            res.end(JSON.stringify({
+              numTotalSteps: longSteps.length,
+              numTotalGeneratorMetadata: metaRows.length,
+              trajectory: { steps: longSteps, generatorMetadata: metaRows }
+            }));
+            return;
+          }
+          if (req.url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+            const off = Number(body.generatorMetadataOffset || 0);
+            res.end(JSON.stringify({ generatorMetadata: metaRows.slice(off) }));
+            return;
+          }
+          if (req.url.endsWith('/GetCascadeTrajectorySteps')) {
+            const off = Number(body.stepOffset || 0);
+            res.end(JSON.stringify({ steps: longSteps.slice(off) }));
+            return;
+          }
+          res.end('{}');
+        });
+      });
+      await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+      const origin = `https://127.0.0.1:${srv.address().port}`;
+      const cid = '22222222-3333-4444-8555-666666666666';
+
+      const c1 = await collect(origin, cid, { force: true });
+      assert.equal(fullTrajCalls, 1);
+      assert.equal(c1.generatorCount, 1);
+      assert.equal(c1.latest.actual, 130400);
+
+      // 新增 2 步普通文本回复 + 1 条新模型调用：超长会话应原地通过尾探针更新 latest 与 generatorCount，不重拉全量 GetCascadeTrajectory
+      longSteps.push(
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'follow-up' }] } },
+        { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: 'done' } }
+      );
+      metaRows.push({
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          usage: { inputTokens: '12000', cacheReadTokens: '150000', outputTokens: '500', responseId: 'vl-call-2' },
+          chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+        }
+      });
+      const c2 = await collect(origin, cid, { shortCacheTtlMs: 0 });
+      assert.equal(fullTrajCalls, 1, '超长会话活跃期无 checkpoint/media 时不得重拉全量 GetCascadeTrajectory');
+      assert.equal(c2.generatorCount, 2, 'generatorCount 应原地递增至 2');
+      assert.equal(c2.latest.actual, 162500, 'latest.actual 应原地更新为最新一轮真实用量');
+      assert.equal(c2.latest.stepCount, 1004);
+    } finally {
+      if (srv) { try { srv.close(); } catch {} }
+      try { fs.rmSync(tmpCertDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+});
+
+test('三审修复回归：S1~S6与M1~M3关键链路门禁校验', async () => {
+  const https = require('node:https');
+  const { execFileSync } = require('node:child_process');
+  const { collect, collectTurnStats } = require('../meter-collector');
+  const { renderQrSvg, buildRemoteInfo } = require('../mobile-remote');
+
+  // 1. S3 CSP 包含 worker-src 'self'；S1/M6/M1/L1/L4/L7 关键保护已落地
+  const mrSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+  assert.match(mrSrc, /worker-src 'self'/, 'HTML_CSP 必须声明 worker-src self 以允许 /sw.js 注册');
+
+  const enhSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  assert.ok(enhSrc.includes('mergeLiteRemotePairData') && enhSrc.includes('pendingFullRefresh'), 'ag-enhancer-overlay 必须保护 lite 轮询不洗空 qrSvg 并支持升级完整刷新');
+  assert.ok(!enhSrc.includes('live 重载'), '桌面弹窗提示应避免暴露 live 重载开发术语');
+
+  const rendererSrc = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8');
+  assert.ok(rendererSrc.includes('ANTIGRAVITY_TOKEN_DATA.revision = String(payload.revision)'), 'applyTokenHistoryPayload 必须回写 revision');
+  assert.ok(rendererSrc.includes('schedulePostRecordHistorySync'), 'recordModelCallsRemote 后必须走节流刷新避免 293 目录穿透');
+
+  const installSrc = fs.readFileSync(path.join(ROOT, 'install.js'), 'utf8');
+  assert.ok(installSrc.includes('absPath}|${st.mtimeMs}:${st.size}'), 'readCachedAssetText sig 必须包含完整文件路径');
+
+  const liveHostSrc = fs.readFileSync(path.join(ROOT, 'live-host.js'), 'utf8');
+  assert.match(liveHostSrc, /\/record-calls[\s\S]*catch\s*\(recErr\)[\s\S]*writeHead\(500/, '/record-calls 异常分支必须统一返回 HTTP 500');
+
+  // 2. S2 沙盒验证：snapshotInflight 在途时点手动重试可中止旧请求并复位按钮
+  {
+    const { buildMobileAppHtml } = require('../mobile-remote');
+    const html = buildMobileAppHtml();
+    const env = createDomEnv();
+    const startIdx = html.indexOf('function resetConnRetryButton()');
+    const endIdx = html.indexOf("window.addEventListener('online'", startIdx);
+    const tailLineEnd = html.indexOf('});', endIdx);
+    assert.ok(startIdx > 0 && tailLineEnd > startIdx);
+    const codeBlock = html.slice(startIdx, tailLineEnd + 3);
+
+    let reqCount = 0;
+    let abortedCount = 0;
+    const retryBtn = { disabled: false, textContent: '立即重试', onclick: null };
+    const domMap = {
+      'conn-retry-btn': retryBtn,
+      'conn-switch-btn': { onclick: null },
+      'conn-banner': { hidden: true },
+      'conn-banner-msg': { textContent: '' },
+      'status-dot': { className: 'dot' },
+      'sub-meta': { textContent: '', hidden: false },
+      'conv-title': { textContent: '' }
+    };
+    env.sandbox.$ = (id) => domMap[id] || null;
+    env.sandbox.document = { hidden: false, addEventListener: () => {} };
+    env.sandbox.window = { addEventListener: () => {} };
+    env.sandbox.location = { origin: 'http://127.0.0.1:18765', reload() {} };
+    env.sandbox.apiBase = '';
+    env.sandbox.activeSnapAbort = null;
+    env.sandbox.pollTimer = 0;
+    env.sandbox.navigatingAway = false;
+    env.sandbox.currentTargetId = '';
+    env.sandbox.selectedConversationId = '';
+    env.sandbox.latestSnap = { ok: true, busy: false, messages: [] };
+    env.sandbox.clientSyncEpoch = 0;
+    env.sandbox.authHeaders = () => ({});
+    env.sandbox.schedulePoll = () => {};
+    env.sandbox.closeTopDrawers = () => {};
+    env.sandbox.openModeSwitcherSheet = () => {};
+    env.sandbox.pickDirectFallbackHintEndpoint = () => null;
+    env.sandbox.formatKindLabel = (k) => k;
+    env.sandbox.detectKindFromOrigin = () => 'lan';
+    env.sandbox.getActiveChannelLabel = () => '局域网';
+    env.sandbox.renderModeEntryGate = () => {};
+    env.sandbox.getEffectiveDisplayConfig = () => ({ showChannelMeta: true });
+    env.sandbox.latestDisplayConfig = { showChannelMeta: true };
+    env.sandbox.renderSnapshot = (d) => { env.sandbox.latestSnap = d; };
+    env.sandbox.syncChannelPillUi = () => {};
+    env.sandbox.setConnBannerVisible = () => {};
+    env.sandbox.probeEndpointLatency = async () => ({ ok: false, ms: null });
+    env.sandbox.tryFailoverEndpoint = async () => false;
+    env.sandbox.fetchWithTimeout = (_url, _opts, _timeoutMs, ctrl) => {
+      reqCount += 1;
+      if (reqCount === 1) {
+        return new Promise((_resolve, reject) => {
+          ctrl?.signal?.addEventListener?.('abort', () => {
+            abortedCount += 1;
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, sessionId: 'sess-retry-ok', messages: [] })
+      });
+    };
+
+    vm.runInContext(codeBlock + '\nglobalThis.__fetchSnapshot = fetchSnapshot;', env.sandbox);
+    const p1 = env.sandbox.__fetchSnapshot();
+    retryBtn.onclick();
+    await new Promise((r) => setTimeout(r, 30));
+    await p1;
+    assert.equal(abortedCount, 1, '在途轮询期间手动重试必须中止卡死的旧请求');
+    assert.ok(reqCount >= 2, '手动重试必须真正发起新 /api/snapshot 请求');
+    assert.equal(retryBtn.disabled, false, '手动重试完成后按钮必须恢复可用');
+    assert.equal(retryBtn.textContent, '立即重试');
+    env.cleanup?.();
+  }
+
+  // 2.5 M3 沙盒验证：后台会话刚完成但 RPC >450ms 时先暂缓提前消费，待后台拉完再发带完整摘要的推送
+  {
+    const crypto = require('node:crypto');
+    const { createRemoteHttpHandler } = require('../mobile-remote');
+    const pushMod = require('../remote-web-push');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-m3-push-'));
+    try {
+      const uaEcdh = crypto.createECDH('prime256v1');
+      uaEcdh.generateKeys();
+      const uaAuth = crypto.randomBytes(16);
+      const sub = {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/demo-m3',
+        keys: { p256dh: pushMod.b64urlEncode(uaEcdh.getPublicKey()), auth: pushMod.b64urlEncode(uaAuth) }
+      };
+      const delivered = [];
+      const mgr = pushMod.createWebPushManager({
+        getStateFilePath: () => path.join(tmpDir, 'remote-push-state.json'),
+        debounceMs: 0,
+        dnsLookup: async () => [{ address: '142.250.190.10', family: 4 }],
+        fetchImpl: async (_url, init) => {
+          const plain = pushMod.decryptWebPushPayloadForTest(init.body, uaEcdh.getPrivateKey(), uaAuth);
+          delivered.push(JSON.parse(plain));
+          return { ok: true, status: 201 };
+        }
+      });
+      mgr.updatePrefs({ enabled: true, showPreview: true });
+      mgr.addSubscription(sub, { label: 'iPhone' });
+      let phase = 'run';
+      const handler = createRemoteHttpHandler(
+        { enabled: true, port: 18992, token: 'tok-m3', enabledChannels: { lan: true, tailscale: false, bonjour: false, tunnel: false } },
+        {
+          webPushManager: mgr,
+          fetchSnapshot: async () => ({
+            ok: true,
+            sessionId: 'active-1',
+            messages: [],
+            conversations: phase === 'run'
+              ? [{ id: 'bg-slow-1', title: '长稳编译', projectName: 'suite', status: 'running', completedUnread: false, stepCount: 10, updatedAt: 1000 }]
+              : [{ id: 'bg-slow-1', title: '长稳编译', projectName: 'suite', status: 'idle', completedUnread: true, stepCount: 12, updatedAt: 2000 }]
+          }),
+          callLanguageServer: async () => {
+            await new Promise((r) => setTimeout(r, 520));
+            return {
+              steps: [
+                { userInput: { items: [{ text: '打包' }] } },
+                { plannerResponse: { response: '后台延迟摘要：全部通过' } }
+              ]
+            };
+          }
+        }
+      );
+      const callSnap = () => new Promise((resolve) => {
+        const chunks = [];
+        handler(
+          { method: 'GET', url: '/api/snapshot?token=tok-m3', headers: { host: '127.0.0.1:18992' }, socket: { remoteAddress: '127.0.0.1' }, on(ev, cb) { if (ev === 'end') cb(); }, destroy() {} },
+          { setHeader() {}, getHeader: () => undefined, writeHead() {}, end(b) { if (b) chunks.push(Buffer.from(b)); resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } }
+        );
+      });
+      await callSnap();
+      phase = 'done';
+      const snapDone = await callSnap();
+      assert.equal(snapDone.conversations[0]._notifyHydrating, undefined, '返回给前端的快照绝不能泄漏内部 _notifyHydrating 标记');
+      assert.equal(delivered.length, 0, '450ms 超时时还在后台拉取摘要，不应先发无摘要退化推送');
+      await new Promise((r) => setTimeout(r, 700));
+      assert.equal(delivered.length, 1, '后台拉取完成后应自动补发完整推送');
+      assert.ok(delivered[0].body.includes('后台延迟摘要：全部通过'), '补发推送必须携带完整回复摘要');
+    } finally {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+
+  // 3. M2：resetToken 后清空 qrSvg 缓存（哈希键）
+  {
+    const svgBefore = renderQrSvg('http://127.0.0.1:18765/?token=demo-reset-token-1');
+    assert.ok(svgBefore.startsWith('<svg'));
+    buildRemoteInfo({
+      resetToken: true,
+      lite: true,
+      addresses: { tailscale: [], lan: [{ address: '127.0.0.1', iface: 'lo0' }], physicalLan: [{ address: '127.0.0.1', iface: 'lo0' }] },
+      hostMeta: { deviceName: 'test-mac', bonjourHost: 'test-mac.local', tailscaleDnsName: '', tailscaleRunning: false }
+    });
+    assert.match(mrSrc, /createHash\('sha256'\)\.update\(raw\)\.digest\('hex'\)/, 'renderQrSvg 应使用 SHA-256 哈希键');
+  }
+
+  // 4. S6（流式 outputTokens 更新不击穿全量）& S5（超长会话遇最新 error 回落全量不吞错）
+  {
+    const tmpCertDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-audit-s5s6-'));
+    const keyPath = path.join(tmpCertDir, 'key.pem');
+    const certPath = path.join(tmpCertDir, 'cert.pem');
+    let srv = null;
+    try {
+      execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', keyPath, '-out', certPath,
+        '-days', '1', '-subj', '/CN=127.0.0.1'
+      ], { stdio: 'pipe' });
+
+      const steps = [];
+      for (let i = 0; i < 1002; i++) {
+        steps.push(
+          i % 2 === 0
+            ? { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: `turn-${i}` }] } }
+            : { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: `ans-${i}` } }
+        );
+      }
+      const metaRows = [
+        {
+          stepIndices: [0, 1],
+          chatModel: {
+            modelDisplayName: 'Gemini 4 Neon (High)',
+            usage: { inputTokens: '5000', cacheReadTokens: '10000', outputTokens: '100', responseId: 'stream-call-1' },
+            chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+          }
+        }
+      ];
+      let fullTrajCalls = 0;
+      srv = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }, (req, res) => {
+        if (req.method === 'GET' && req.url === '/') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end('<html><script>window.__APP_CONFIG__ = {"csrfToken":"mock-s5s6-csrf"};</script></html>');
+          return;
+        }
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          if (req.url.endsWith('/GetCascadeTrajectory')) {
+            fullTrajCalls += 1;
+            res.end(JSON.stringify({
+              numTotalSteps: steps.length,
+              numTotalGeneratorMetadata: metaRows.length,
+              trajectory: { steps, generatorMetadata: metaRows }
+            }));
+            return;
+          }
+          if (req.url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+            const off = Number(body.generatorMetadataOffset || 0);
+            res.end(JSON.stringify({ generatorMetadata: metaRows.slice(off) }));
+            return;
+          }
+          if (req.url.endsWith('/GetCascadeTrajectorySteps')) {
+            const off = Number(body.stepOffset || 0);
+            res.end(JSON.stringify({ steps: steps.slice(off) }));
+            return;
+          }
+          res.end('{}');
+        });
+      });
+      await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+      const origin = `https://127.0.0.1:${srv.address().port}`;
+      const cid = '33333333-4444-4555-8666-777777777777';
+
+      const ts1 = await collectTurnStats(origin, cid, { force: true, cacheTtlMs: 0 });
+      assert.equal(fullTrajCalls, 1);
+      assert.equal(ts1.turns[0].outputTokens, 100);
+
+      // 流式输出原地更新 outputTokens，不应击穿 L2 回落全量 GetCascadeTrajectory
+      metaRows[0].chatModel.usage.outputTokens = '480';
+      const ts2 = await collectTurnStats(origin, cid, { cacheTtlMs: 0 });
+      assert.equal(fullTrajCalls, 1, '流式更新尾行 outputTokens 时不得击穿 L2 回退全量扫描');
+      assert.equal(ts2.turns[0].outputTokens, 480, '原地更新的 outputTokens 必须即时反映在统计中');
+      assert.notEqual(ts2.revision, ts1.revision, '流式更新后 revision 必须变化');
+
+      // S5：collect() 首轮建立基准后，若最新追加调用出现上下文溢出/报错，必须回落全量而不是倒回去捡旧成功行
+      const c1 = await collect(origin, cid, { force: true });
+      assert.equal(fullTrajCalls, 2);
+      assert.equal(c1.latest.error, '');
+      steps.push({ type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'overflow-next' }] } });
+      metaRows.push({
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          retryInfos: [{ error: 'context window exceeded: prompt is too long' }],
+          chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+        }
+      });
+      const c2 = await collect(origin, cid, { shortCacheTtlMs: 0 });
+      assert.equal(fullTrajCalls, 3, '新增调用末尾出现报错/溢出时必须回落全量扫描，不得粉饰成功');
+      assert.ok(c2.latest.error || c2.latest.exceeded, '回落全量后必须保留最新报错/溢出状态');
+    } finally {
+      if (srv) { try { srv.close(); } catch {} }
+      try { fs.rmSync(tmpCertDir, { recursive: true, force: true }); } catch {}
+    }
+  }
 });

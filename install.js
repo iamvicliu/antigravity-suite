@@ -52,21 +52,25 @@ async function tryHotDispose() {
 const hotAssetFileCache = new Map();
 let hotBundleCache = { sig: '', bundle: '' };
 let hotExactCache = { sig: '', latestExact: {}, latestExactJson: '{}' };
+let hotHansMetaCache = { sig: '', expectedHansFp: '' };
+let hotEnhancerMetaCache = { sig: '', expectedEnhancerVer: '' };
+let hotPulseMetaCache = { sig: '', expectedPulseVer: '' };
 
 function readCachedAssetText(filePath) {
+  const absPath = path.resolve(filePath);
   try {
-    const st = fs.statSync(filePath);
-    const sig = `${st.mtimeMs}:${st.size}`;
-    const cached = hotAssetFileCache.get(filePath);
+    const st = fs.statSync(absPath);
+    const sig = `${absPath}|${st.mtimeMs}:${st.size}`;
+    const cached = hotAssetFileCache.get(absPath);
     if (cached && cached.sig === sig) {
       return { sig, content: cached.content, exists: true };
     }
-    const content = fs.readFileSync(filePath, 'utf8');
-    hotAssetFileCache.set(filePath, { sig, content });
+    const content = fs.readFileSync(absPath, 'utf8');
+    hotAssetFileCache.set(absPath, { sig, content });
     return { sig, content, exists: true };
   } catch {
-    hotAssetFileCache.delete(filePath);
-    return { sig: 'missing', content: '', exists: false };
+    hotAssetFileCache.delete(absPath);
+    return { sig: `${absPath}|missing`, content: '', exists: false };
   }
 }
 
@@ -83,18 +87,27 @@ function loadHotInjectAssets(baseDir) {
 
   const hansEntry = readCachedAssetText(path.join(baseDir, 'antigravity-hans-overlay.js'));
   const hansOverlay = hansEntry.content;
-  const hansFpMatch = hansOverlay.match(/const\s+PATCH_FINGERPRINT\s*=\s*['"]([^'"]+)['"]/);
-  const expectedHansFp = hansFpMatch ? hansFpMatch[1] : '';
+  if (hotHansMetaCache.sig !== hansEntry.sig) {
+    const hansFpMatch = hansOverlay.match(/const\s+PATCH_FINGERPRINT\s*=\s*['"]([^'"]+)['"]/);
+    hotHansMetaCache = { sig: hansEntry.sig, expectedHansFp: hansFpMatch ? hansFpMatch[1] : '' };
+  }
+  const expectedHansFp = hotHansMetaCache.expectedHansFp;
 
   const enhancerEntry = readCachedAssetText(path.join(baseDir, 'ag-enhancer-overlay.js'));
   const enhancerOverlay = enhancerEntry.content;
-  const enhancerVerMatch = enhancerOverlay.match(/globalThis\.__AGEnhancer\s*=\s*\{[\s\S]*?version\s*:\s*['"]([^'"]+)['"]/);
-  const expectedEnhancerVer = enhancerVerMatch ? enhancerVerMatch[1] : '';
+  if (hotEnhancerMetaCache.sig !== enhancerEntry.sig) {
+    const enhancerVerMatch = enhancerOverlay.match(/globalThis\.__AGEnhancer\s*=\s*\{[\s\S]*?version\s*:\s*['"]([^'"]+)['"]/);
+    hotEnhancerMetaCache = { sig: enhancerEntry.sig, expectedEnhancerVer: enhancerVerMatch ? enhancerVerMatch[1] : '' };
+  }
+  const expectedEnhancerVer = hotEnhancerMetaCache.expectedEnhancerVer;
 
   const pulseEntry = readCachedAssetText(path.join(baseDir, 'pulse-capsule-overlay.js'));
   const pulseOverlay = pulseEntry.content;
-  const pulseVerMatch = pulseOverlay.match(/const\s+CAPSULE_VERSION\s*=\s*['"]([^'"]+)['"]/);
-  const expectedPulseVer = pulseVerMatch ? pulseVerMatch[1] : '';
+  if (hotPulseMetaCache.sig !== pulseEntry.sig) {
+    const pulseVerMatch = pulseOverlay.match(/const\s+CAPSULE_VERSION\s*=\s*['"]([^'"]+)['"]/);
+    hotPulseMetaCache = { sig: pulseEntry.sig, expectedPulseVer: pulseVerMatch ? pulseVerMatch[1] : '' };
+  }
+  const expectedPulseVer = hotPulseMetaCache.expectedPulseVer;
 
   const i18nExactPath = path.join(baseDir, 'i18n', 'zh-CN.json');
   const exactEntry = readCachedAssetText(i18nExactPath);
