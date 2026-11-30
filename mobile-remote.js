@@ -1210,7 +1210,7 @@ function detectHostIdentityMeta(options = {}) {
   const hasCustomRunningCheck = typeof options?.isTailscaleRunning === 'function';
   const force = Boolean(options?.force || options?.forceRefresh || hasCustomExec || hasCustomRunningCheck);
   const now = Date.now();
-  if (!force && cachedHostMeta && cachedHostMetaKey === cacheKey && now - cachedHostMetaAt < 45000) {
+  if (!force && cachedHostMeta && cachedHostMetaKey === cacheKey && now - cachedHostMetaAt < 180000) {
     return cachedHostMeta;
   }
   let localHostLabel = '';
@@ -1886,8 +1886,18 @@ function renderTerminalQr(url) {
   return lines.join('\n');
 }
 
+const qrSvgLruCache = new Map();
+const MAX_QR_SVG_CACHE = 32;
+
 function renderQrSvg(url) {
-  const grid = encodeQrCodeMatrix(url);
+  const key = String(url ?? '');
+  if (qrSvgLruCache.has(key)) {
+    const cachedSvg = qrSvgLruCache.get(key);
+    qrSvgLruCache.delete(key);
+    qrSvgLruCache.set(key, cachedSvg);
+    return cachedSvg;
+  }
+  const grid = encodeQrCodeMatrix(key);
   const size = grid.length;
   const pad = 3;
   const total = size + pad * 2;
@@ -1899,7 +1909,13 @@ function renderQrSvg(url) {
       }
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="200" height="200" shape-rendering="crispEdges"><rect width="${total}" height="${total}" rx="2.5" fill="#ffffff"/><path d="${pathData}" fill="#09090b"/></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="200" height="200" shape-rendering="crispEdges"><rect width="${total}" height="${total}" rx="2.5" fill="#ffffff"/><path d="${pathData}" fill="#09090b"/></svg>`;
+  if (qrSvgLruCache.size >= MAX_QR_SVG_CACHE) {
+    const oldest = qrSvgLruCache.keys().next().value;
+    if (oldest !== undefined) qrSvgLruCache.delete(oldest);
+  }
+  qrSvgLruCache.set(key, svg);
+  return svg;
 }
 
 // ==================== CDP 目标枚举与脚本求值 ====================
@@ -6234,6 +6250,9 @@ function extractQueuedMessagesFromTrajectorySteps(steps, extraContainer = null, 
   for (let j = 0; j < extraList.length; j++) {
     const qStep = extraList[j];
     if (!qStep || typeof qStep !== 'object') continue;
+    if (qStep.hideFromUser === true || qStep.hide_from_user === true || qStep.systemMessage != null || qStep.system_message != null) continue;
+    const qType = String(qStep.type || qStep.stepType || qStep.step_type || '').trim();
+    if (qType && qType !== 'CORTEX_STEP_TYPE_USER_INPUT') continue;
     const ui = qStep.userInput || qStep.user_input || qStep;
     const idx = Number.isInteger(qStep.stepIndex) ? qStep.stepIndex : (Number.isInteger(qStep.step_index) ? qStep.step_index : (Array.isArray(steps) ? baseOffset + steps.length + j : baseOffset + j));
     pushQueued(idx, ui);
@@ -6583,6 +6602,14 @@ function extractPendingAgentMessagesFromUpdate(stateUpdate, options = {}) {
     if (ds === 1 || ds === '1' || ds === 'NEXT_INVOCATION' || ds === 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION') {
       continue;
     }
+    // 拦截系统通知、工具或 sidecar 元数据标记的内部消息
+    const sm = msg.sourceMetadata || msg.source_metadata || null;
+    if (sm && typeof sm === 'object') {
+      if (sm.hideFromConversationList === true || sm.hide_from_conversation_list === true) continue;
+      const ck = String(sm.contentKind ?? sm.content_kind ?? '').trim().toUpperCase();
+      if (ck === 'CONTENT_KIND_NOTICE' || ck === '2') continue;
+      if (sm.tool != null || sm.sidecar != null) continue;
+    }
     const messageId = String(msg.id || msg.messageId || msg.message_id || '').trim();
     const topType = String(msg.type || '').trim();
     if (topType.startsWith('CORTEX_STEP_TYPE_') && topType !== 'CORTEX_STEP_TYPE_USER_INPUT') {
@@ -6592,11 +6619,18 @@ function extractPendingAgentMessagesFromUpdate(stateUpdate, options = {}) {
       continue;
     }
     const rawStepPayload = msg.stepPayload ?? msg.step_payload ?? (msg.payload?.case === 'stepPayload' ? msg.payload.value : null);
+    const hasStepObj = Boolean(msg.step && typeof msg.step === 'object' && !Array.isArray(msg.step));
+    const hasDirectUi = Boolean((msg.userInput && typeof msg.userInput === 'object') || (msg.user_input && typeof msg.user_input === 'object'));
+    const hasRawPayload = rawStepPayload != null && rawStepPayload !== '';
+    // 纯 AgentMessage.content 内部文本通知（无 stepPayload/step/userInput）绝不当作用户排队消息
+    if (!hasRawPayload && !hasStepObj && !hasDirectUi) {
+      continue;
+    }
     let ui = null;
     if (typeof rawStepPayload === 'string' || Buffer.isBuffer(rawStepPayload) || rawStepPayload instanceof Uint8Array) {
       const decoded = decodePendingAgentStepPayload(rawStepPayload);
-      if (decoded && decoded.isUserInput === false) continue;
-      ui = decoded?.ui || null;
+      if (!decoded || decoded.isUserInput !== true || !decoded.ui) continue;
+      ui = decoded.ui;
     }
     if (!ui) {
       const stepObj = (rawStepPayload && typeof rawStepPayload === 'object' && !Buffer.isBuffer(rawStepPayload) && !(rawStepPayload instanceof Uint8Array))
@@ -6616,7 +6650,7 @@ function extractPendingAgentMessagesFromUpdate(stateUpdate, options = {}) {
           'plannerResponse', 'planner_response', 'runCommand', 'run_command', 'commandStatus', 'command_status',
           'codeAction', 'code_action', 'checkpoint', 'viewFile', 'view_file', 'grepSearch', 'grep_search',
           'findByName', 'find_by_name', 'listDirectory', 'list_directory', 'notifyUser', 'notify_user',
-          'taskBoundary', 'task_boundary', 'errorMessage', 'error_message'
+          'taskBoundary', 'task_boundary', 'errorMessage', 'error_message', 'systemMessage', 'system_message'
         ];
         if (!hasExplicitUserInput && nonUserStepKeys.some((k) => stepObj[k] != null)) {
           continue;
@@ -6628,13 +6662,15 @@ function extractPendingAgentMessagesFromUpdate(stateUpdate, options = {}) {
         (rawStepPayload && typeof rawStepPayload === 'object' ? (rawStepPayload.userInput || rawStepPayload.user_input) : null) ||
         msg.userInput ||
         msg.user_input ||
-        msg.step ||
-        (rawStepPayload && typeof rawStepPayload === 'object' ? rawStepPayload : null) ||
-        msg;
+        (stepObj && (Array.isArray(stepObj.items) || typeof stepObj.userResponse === 'string' || Array.isArray(stepObj.media)) ? stepObj : null);
+      if (!ui || typeof ui !== 'object') continue;
     }
     let text = formatTrajectoryUserInput(ui);
-    if (!text) {
-      text = String(msg.text || msg.content || ui?.text || '').replace(/\r\n?/g, '\n').trim();
+    if (!text && !(Array.isArray(ui.items) && ui.items.length) && !ui.userResponse && typeof ui.text === 'string') {
+      const uiTxt = ui.text.replace(/\r\n?/g, '\n').trim();
+      if (uiTxt && !/^(?:<SYSTEM_MESSAGE>|<CONTEXT_SUMMARY>)/i.test(uiTxt)) {
+        text = uiTxt;
+      }
     }
     const atts = extractTrajectoryUserAttachments(ui);
     const images = atts
@@ -16556,11 +16592,17 @@ function buildMobileAppHtml() {
       }
     }
 
-    async function fetchSnapshot() {
+    let snapshotFailStreak = 0;
+    let lastFailoverAt = 0;
+    let lastResumeAt = 0;
+    let pendingFastRetryMs = 0;
+
+    async function fetchSnapshot(opts) {
       if (snapshotInflight) return;
       snapshotInflight = true;
       const mySeq = ++snapshotSeq;
       const fetchStartEpoch = ++clientSyncEpoch;
+      const isManualRetry = Boolean(opts && opts.manualRetry);
       const qs = [];
       if (currentTargetId) qs.push('targetId=' + encodeURIComponent(currentTargetId));
       if (selectedConversationId) qs.push('conversationId=' + encodeURIComponent(selectedConversationId));
@@ -16568,7 +16610,7 @@ function buildMobileAppHtml() {
       const doFetch = () => {
         if (activeSnapAbort) { try { activeSnapAbort.abort(); } catch {} }
         activeSnapAbort = typeof AbortController === 'function' ? new AbortController() : null;
-        return fetchWithTimeout((apiBase || '') + '/api/snapshot' + q, { headers: authHeaders(), cache: 'no-store' }, latestSnap ? 5000 : 6500, activeSnapAbort);
+        return fetchWithTimeout((apiBase || '') + '/api/snapshot' + q, { headers: authHeaders(), cache: 'no-store' }, latestSnap ? 10000 : 12000, activeSnapAbort);
       };
       try {
         let res = await doFetch();
@@ -16577,29 +16619,62 @@ function buildMobileAppHtml() {
         if (res.status === 403) throw new Error('channel_disabled');
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        if (mySeq === snapshotSeq) renderSnapshot(data, { reqStartEpoch: fetchStartEpoch });
-      } catch {
-        if (mySeq !== snapshotSeq) return;
-        syncChannelPillUi('connecting');
-        $('sub-meta').textContent = '连接中断 · 正在切换可用通道…';
-        if (latestSnap) {
-          setConnBannerVisible(true, '与电脑端的连接已断开，正在尝试切换可用通道…');
-        } else {
-          renderModeEntryGate('正在自动尝试备用通道，也可直接点击已开启的方式立即进入：');
+        if (mySeq === snapshotSeq) {
+          snapshotFailStreak = 0;
+          pendingFastRetryMs = 0;
+          renderSnapshot(data, { reqStartEpoch: fetchStartEpoch });
         }
-        const switched = await tryFailoverEndpoint();
+      } catch (err) {
         if (mySeq !== snapshotSeq) return;
-        if (switched && !navigatingAway) {
-          try {
-            const retryRes = await doFetch();
-            if (mySeq !== snapshotSeq) return;
-            if (retryRes.status === 401) { location.reload(); return; }
-            if (retryRes.status === 403) throw new Error('channel_disabled');
-            if (!retryRes.ok) throw new Error('HTTP ' + retryRes.status);
-            const retryData = await retryRes.json();
-            if (mySeq === snapshotSeq) renderSnapshot(retryData, { reqStartEpoch: fetchStartEpoch });
+        const isChannelDisabled = String(err?.message || '') === 'channel_disabled';
+        snapshotFailStreak += 1;
+        // 首次瞬断或唤醒 4 秒宽限期内：静默快速重试，不弹断联黄条也不盲目全通道切换
+        if (latestSnap && !isChannelDisabled && !isManualRetry && (snapshotFailStreak === 1 || (snapshotFailStreak === 2 && (Date.now() - lastResumeAt) < 4000))) {
+          pendingFastRetryMs = 800;
+          return;
+        }
+        // 连续失败 >= 2 次：先对当前通道做一次轻量 /api/ping 探活，避免在 5G 下因后端慢响应而盲测失效局域网
+        if (latestSnap && !isChannelDisabled && !isManualRetry) {
+          const curActiveUrl = String(apiBase || location.origin || '').replace(/\\/+$/, '');
+          const curKind = detectKindFromOrigin(curActiveUrl);
+          const curProbe = curActiveUrl ? await probeEndpointLatency({ url: curActiveUrl, kind: curKind }, 1500) : null;
+          if (mySeq !== snapshotSeq) return;
+          if (curProbe && curProbe.ok) {
+            if (snapshotFailStreak >= 3) {
+              setConnBannerVisible(true, '电脑端响应较慢，正在自动重试…');
+            }
+            pendingFastRetryMs = 1500;
             return;
-          } catch {}
+          }
+        }
+        const canRunFailover = isManualRetry || isChannelDisabled || !latestSnap || (Date.now() - lastFailoverAt) >= 30000;
+        if (canRunFailover) {
+          syncChannelPillUi('connecting');
+          $('sub-meta').textContent = '连接中断 · 正在切换可用通道…';
+          if (latestSnap) {
+            setConnBannerVisible(true, '与电脑端的连接已断开，正在尝试切换可用通道…');
+          } else {
+            renderModeEntryGate('正在自动尝试备用通道，也可直接点击已开启的方式立即进入：');
+          }
+          lastFailoverAt = Date.now();
+          const switched = await tryFailoverEndpoint();
+          if (mySeq !== snapshotSeq) return;
+          if (switched && !navigatingAway) {
+            try {
+              const retryRes = await doFetch();
+              if (mySeq !== snapshotSeq) return;
+              if (retryRes.status === 401) { location.reload(); return; }
+              if (retryRes.status === 403) throw new Error('channel_disabled');
+              if (!retryRes.ok) throw new Error('HTTP ' + retryRes.status);
+              const retryData = await retryRes.json();
+              if (mySeq === snapshotSeq) {
+                snapshotFailStreak = 0;
+                pendingFastRetryMs = 0;
+                renderSnapshot(retryData, { reqStartEpoch: fetchStartEpoch });
+              }
+              return;
+            } catch {}
+          }
         }
         if (navigatingAway || mySeq !== snapshotSeq) return;
         $('status-dot').className = 'dot err';
@@ -16634,7 +16709,7 @@ function buildMobileAppHtml() {
       $('conn-retry-btn').onclick = () => {
         const retryBtnEl = $('conn-retry-btn');
         if (retryBtnEl) { retryBtnEl.disabled = true; retryBtnEl.textContent = '重试中…'; }
-        void fetchSnapshot();
+        void fetchSnapshot({ manualRetry: true });
       };
     }
     if ($('conn-switch-btn')) {
@@ -16647,18 +16722,28 @@ function buildMobileAppHtml() {
     function schedulePoll() {
       clearTimeout(pollTimer);
       if (document.hidden || navigatingAway) return;
-      const ms = latestSnap?.busy ? 900 : 2500;
+      const ms = pendingFastRetryMs > 0 ? pendingFastRetryMs : (latestSnap?.busy ? 900 : 2500);
+      pendingFastRetryMs = 0;
       pollTimer = setTimeout(fetchSnapshot, ms);
     }
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
+        lastResumeAt = Date.now();
         void fetchSnapshot();
       } else {
-        clearTimeout(pollTimer);
+        invalidateInflightSnapshotPolls({ skipReschedule: true });
       }
     });
-    window.addEventListener('pageshow', () => { void fetchSnapshot(); });
+    window.addEventListener('pageshow', () => {
+      lastResumeAt = Date.now();
+      void fetchSnapshot();
+    });
+    window.addEventListener('online', () => {
+      lastResumeAt = Date.now();
+      snapshotFailStreak = 0;
+      if (!document.hidden && !navigatingAway) void fetchSnapshot();
+    });
 
     async function handleSheetListClick(e) {
       const btn = e?.target?.closest?.('.sheet-opt');
@@ -23514,6 +23599,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     lastMtimeMs = fs.statSync(getRemoteConfigPath()).mtimeMs;
   } catch {}
 
+  let usageRefreshPromise = null;
+  let usageAttemptedAt = 0;
   const getCachedUsageSummary = async () => {
     const now = Date.now();
     if (cachedUsageData && (now - cachedUsageAt) < 15000) {
@@ -23522,17 +23609,38 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     if (typeof options.getUsageData !== 'function' && typeof options.fetchSnapshot === 'function') {
       return null;
     }
-    try {
-      const data = await Promise.race([
-        getUsageData({ force: false }),
-        new Promise((resolve) => setTimeout(() => resolve(null), 500))
-      ]);
-      if (data && typeof data === 'object') {
-        cachedUsageData = data;
-        cachedUsageAt = Date.now();
-        return extractCompactUsageSummary(data);
-      }
-    } catch {}
+    if (!usageRefreshPromise && (now - usageAttemptedAt) < 15000) {
+      return cachedUsageData ? extractCompactUsageSummary(cachedUsageData) : null;
+    }
+    if (!usageRefreshPromise) {
+      usageAttemptedAt = now;
+      usageRefreshPromise = Promise.resolve()
+        .then(() => getUsageData({ force: false }))
+        .then((data) => {
+          if (data && typeof data === 'object') {
+            cachedUsageData = data;
+            cachedUsageAt = Date.now();
+          }
+          return data;
+        })
+        .catch(() => null)
+        .finally(() => {
+          usageRefreshPromise = null;
+        });
+    }
+    const elapsed = Date.now() - usageAttemptedAt;
+    const waitMs = Math.max(0, 500 - elapsed);
+    if (waitMs > 0) {
+      try {
+        const data = await Promise.race([
+          usageRefreshPromise,
+          new Promise((resolve) => setTimeout(() => resolve(null), waitMs))
+        ]);
+        if (data && typeof data === 'object') {
+          return extractCompactUsageSummary(data);
+        }
+      } catch {}
+    }
     return cachedUsageData ? extractCompactUsageSummary(cachedUsageData) : null;
   };
 
@@ -23544,6 +23652,16 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
   let pushPollInFlight = false;
   const convNotifyPreviewCache = new Map();
   const convConfirmedTurnCache = new Map();
+  const convNotifyInflightMap = new Map();
+  const convNotifyNegCache = new Map();
+  const rememberConvNotifyNeg = (turnKey, nowTs = Date.now()) => {
+    if (!turnKey) return;
+    if (convNotifyNegCache.size >= 500 && !convNotifyNegCache.has(turnKey)) {
+      const oldest = convNotifyNegCache.keys().next().value;
+      if (oldest !== undefined) convNotifyNegCache.delete(oldest);
+    }
+    convNotifyNegCache.set(turnKey, nowTs);
+  };
 
   const rememberConfirmedTurn = (cid, updatedAt, stepCount) => {
     const id = String(cid || '').trim();
@@ -23718,9 +23836,10 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     return false;
   };
 
-  const hydrateConversationsForNotifications = async (convList, activeSnap = null) => {
+  const hydrateConversationsForNotifications = async (convList, activeSnap = null, hydrateOpts = {}) => {
     if (!Array.isArray(convList) || !convList.length) return convList;
     const allowPreview = isPushPreviewAllowed();
+    const maxWaitMs = Math.max(0, Number(hydrateOpts?.maxWaitMs) || 0);
     for (const item of convList) {
       if (item && item.id && Number(item.stepCount) > 0) {
         rememberConfirmedTurn(item.id, item.updatedAt, item.stepCount);
@@ -23771,6 +23890,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     const pendingSet = new Set(pendingTransitions.map((t) => t.id));
     const priorityFetch = [];
     const secondaryFetch = [];
+    const nowHydrate = Date.now();
     for (const c of convList) {
       if (!c || !c.id || c.id === '__new__') continue;
       if (c.lastReplyPreview || c.waitingSummary) continue;
@@ -23779,6 +23899,10 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       if (!needsSummary) continue;
       const cached = convNotifyPreviewCache.get(c.id);
       if (isPreviewCacheMatch(cached, c)) continue;
+      const negKey = `${c.id}::${Math.max(0, Number(c.stepCount) || 0)}::${Math.floor(Number(c.updatedAt) || 0)}`;
+      if (maxWaitMs > 0 && convNotifyInflightMap.has(negKey)) continue;
+      const negAt = convNotifyNegCache.get(negKey);
+      if (negAt && (nowHydrate - negAt) < 12000) continue;
       if (isPendingTransition) priorityFetch.push(c);
       else secondaryFetch.push(c);
     }
@@ -23786,69 +23910,94 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
 
     if (toFetch.length > 0 && allowPreview) {
       const fetchTailPreviewForConv = async (c) => {
-        try {
-          let totalSteps = resolveConfirmedStepCount(c);
-          let tailSteps = [];
-          if (totalSteps > 0) {
-            const offset = Math.max(0, totalSteps - 15);
-            const stepRes = await Promise.resolve().then(() => callLsRpc('GetCascadeTrajectorySteps', {
-              cascadeId: c.id,
-              stepOffset: offset,
-              trajectoryVerbosity: 3
-            }, 1200)).catch(() => null);
-            if (Array.isArray(stepRes?.steps) && stepRes.steps.length > 0) {
-              tailSteps = stepRes.steps;
+        const turnKey = `${c.id}::${Math.max(0, Number(c.stepCount) || 0)}::${Math.floor(Number(c.updatedAt) || 0)}`;
+        if (convNotifyInflightMap.has(turnKey)) {
+          return await convNotifyInflightMap.get(turnKey);
+        }
+        const job = (async () => {
+          try {
+            let totalSteps = resolveConfirmedStepCount(c);
+            let tailSteps = [];
+            if (totalSteps > 0) {
+              const offset = Math.max(0, totalSteps - 15);
+              const stepRes = await Promise.resolve().then(() => callLsRpc('GetCascadeTrajectorySteps', {
+                cascadeId: c.id,
+                stepOffset: offset,
+                trajectoryVerbosity: 3
+              }, 1200)).catch(() => null);
+              if (Array.isArray(stepRes?.steps) && stepRes.steps.length > 0) {
+                tailSteps = stepRes.steps;
+              }
             }
-          }
-          if (!tailSteps.length) {
-            const trajRes = await Promise.resolve().then(() => callLsRpc('GetCascadeTrajectory', {
-              cascadeId: c.id,
-              trajectoryVerbosity: 3
-            }, 1200)).catch(() => null);
-            const firstSteps = Array.isArray(trajRes?.trajectory?.steps) ? trajRes.trajectory.steps : [];
-            const numTotal = Math.max(totalSteps, Number(trajRes?.numTotalSteps || trajRes?.trajectory?.numTotalSteps || firstSteps.length) || 0);
-            totalSteps = numTotal;
+            if (!tailSteps.length) {
+              const trajRes = await Promise.resolve().then(() => callLsRpc('GetCascadeTrajectory', {
+                cascadeId: c.id,
+                trajectoryVerbosity: 3
+              }, 1200)).catch(() => null);
+              const firstSteps = Array.isArray(trajRes?.trajectory?.steps) ? trajRes.trajectory.steps : [];
+              const numTotal = Math.max(totalSteps, Number(trajRes?.numTotalSteps || trajRes?.trajectory?.numTotalSteps || firstSteps.length) || 0);
+              totalSteps = numTotal;
+              if (totalSteps > 0) {
+                rememberConfirmedTurn(c.id, c.updatedAt, totalSteps);
+              }
+              if (numTotal > firstSteps.length) {
+                const tailRes = await Promise.resolve().then(() => callLsRpc('GetCascadeTrajectorySteps', {
+                  cascadeId: c.id,
+                  stepOffset: Math.max(firstSteps.length, numTotal - 15),
+                  trajectoryVerbosity: 3
+                }, 1200)).catch(() => null);
+                tailSteps = Array.isArray(tailRes?.steps) && tailRes.steps.length ? tailRes.steps : [];
+              } else {
+                tailSteps = firstSteps.slice(-15);
+              }
+            }
+            if (!tailSteps.length) {
+              rememberConvNotifyNeg(turnKey);
+              return;
+            }
             if (totalSteps > 0) {
               rememberConfirmedTurn(c.id, c.updatedAt, totalSteps);
             }
-            if (numTotal > firstSteps.length) {
-              const tailRes = await Promise.resolve().then(() => callLsRpc('GetCascadeTrajectorySteps', {
-                cascadeId: c.id,
-                stepOffset: Math.max(firstSteps.length, numTotal - 15),
-                trajectoryVerbosity: 3
-              }, 1200)).catch(() => null);
-              tailSteps = Array.isArray(tailRes?.steps) && tailRes.steps.length ? tailRes.steps : [];
-            } else {
-              tailSteps = firstSteps.slice(-15);
+            const replyPrev = extractReplyPreviewFromStepList(tailSteps);
+            const waitPrev = c.status === 'waiting'
+              ? sanitizeNotificationPreview(extractWaitingSummaryFromStepList(tailSteps), 150, 420)
+              : '';
+            rememberConvNotifyPreview(c.id, {
+              updatedAt: Number(c.updatedAt) || 0,
+              status: c.status || '',
+              stepCount: totalSteps,
+              turnSig: totalSteps > 0 ? `s${totalSteps}` : `u${Math.floor(Number(c.updatedAt) || 0)}`,
+              lastReplyPreview: replyPrev,
+              waitingSummary: waitPrev
+            });
+          } catch {
+            rememberConvNotifyNeg(turnKey);
+          } finally {
+            if (convNotifyInflightMap.get(turnKey) === job) {
+              convNotifyInflightMap.delete(turnKey);
             }
           }
-          if (!tailSteps.length) return;
-          if (totalSteps > 0) {
-            rememberConfirmedTurn(c.id, c.updatedAt, totalSteps);
-          }
-          const replyPrev = extractReplyPreviewFromStepList(tailSteps);
-          const waitPrev = c.status === 'waiting'
-            ? sanitizeNotificationPreview(extractWaitingSummaryFromStepList(tailSteps), 150, 420)
-            : '';
-          rememberConvNotifyPreview(c.id, {
-            updatedAt: Number(c.updatedAt) || 0,
-            status: c.status || '',
-            stepCount: totalSteps,
-            turnSig: totalSteps > 0 ? `s${totalSteps}` : `u${Math.floor(Number(c.updatedAt) || 0)}`,
-            lastReplyPreview: replyPrev,
-            waitingSummary: waitPrev
-          });
-        } catch {}
+        })();
+        convNotifyInflightMap.set(turnKey, job);
+        await job;
       };
 
       let fetchCursor = 0;
       const maxWorkers = Math.min(3, toFetch.length);
-      await Promise.all(Array.from({ length: maxWorkers }, async () => {
+      const fetchAllPromise = Promise.all(Array.from({ length: maxWorkers }, async () => {
         while (fetchCursor < toFetch.length) {
           const nextConv = toFetch[fetchCursor++];
           await fetchTailPreviewForConv(nextConv);
         }
       }));
+      if (maxWaitMs > 0) {
+        await Promise.race([
+          fetchAllPromise,
+          new Promise((resolve) => setTimeout(resolve, maxWaitMs))
+        ]);
+      } else {
+        await fetchAllPromise;
+      }
     }
 
     return convList.map((c) => {
@@ -24868,7 +25017,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         if (snap && snap.ok !== false && Array.isArray(snap.conversations)) {
           snap = {
             ...snap,
-            conversations: await hydrateConversationsForNotifications(snap.conversations, snap)
+            conversations: await hydrateConversationsForNotifications(snap.conversations, snap, { maxWaitMs: 450 })
           };
         }
         const usageSummary = (snap && snap.ok !== false && !snap.usageSummary)
@@ -27067,6 +27216,8 @@ function startMobileRemoteServer() {
     if (stopped || boundServers.has(ip)) return Promise.resolve(false);
     return new Promise((resolve) => {
       const srv = http.createServer(handler);
+      srv.keepAliveTimeout = 65000;
+      srv.headersTimeout = 66000;
       srv.once('error', () => {
         try { srv.close(); } catch {}
         resolve(false);
@@ -27082,6 +27233,8 @@ function startMobileRemoteServer() {
     if (stopped || boundServers.has('::')) return Promise.resolve(false);
     return new Promise((resolve) => {
       const srv = http.createServer(handler);
+      srv.keepAliveTimeout = 65000;
+      srv.headersTimeout = 66000;
       srv.once('error', () => {
         try { srv.close(); } catch {}
         resolve(false);
@@ -27272,7 +27425,7 @@ function collectFusedEndpointDescriptor(port, tunnelStatus = null, enabledChanne
   };
 }
 
-function buildRemoteInfo({ resetToken = false, tunnelStatus = null, addresses = null, hostMeta = null } = {}) {
+function buildRemoteInfo({ resetToken = false, tunnelStatus = null, addresses = null, hostMeta = null, lite = false } = {}) {
   const cfg = loadOrCreateRemoteConfig({ resetToken });
   if (resetToken) {
     pairedDevicesMap.clear();
@@ -27357,6 +27510,9 @@ function buildRemoteInfo({ resetToken = false, tunnelStatus = null, addresses = 
 
   const mkQrSafe = (entryHost, entryBaseUrl = '') => {
     const full = mkFused(entryHost, entryBaseUrl);
+    if (lite === true) {
+      return { url: full, qrSvg: '' };
+    }
     try {
       return { url: full, qrSvg: renderQrSvg(full) };
     } catch {

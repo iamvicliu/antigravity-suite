@@ -14,6 +14,7 @@ const {
   collectTokenHistoryAsync,
   getTokenHistoryResponse,
   recordModelCalls,
+  recordModelCallsAsync,
   getPluginSettings,
   savePluginSettings,
   launchCliSession,
@@ -746,7 +747,7 @@ async function startEmbeddedLiveBridge(options = {}) {
             res.end(JSON.stringify({ ok: false, error: `单次入账记录数超出上限（最多 ${MAX_RECORD_CALLS} 条）` }));
             return;
           }
-          const resCall = recordModelCalls(calls);
+          const resCall = await recordModelCallsAsync(calls);
           if (resCall && typeof resCall === 'object' && resCall.ok === false) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: false, changed: false, error: resCall.error || '入账落盘失败' }));
@@ -1118,6 +1119,7 @@ async function startEmbeddedLiveBridge(options = {}) {
             : (remoteHandle?.getTunnelStatus?.() || null);
           const info = buildRemoteInfo({
             resetToken: request?.resetToken === true,
+            lite: request?.lite === true,
             tunnelStatus
           });
           res.setHeader('Content-Type', 'application/json');

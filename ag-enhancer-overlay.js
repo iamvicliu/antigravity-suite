@@ -2560,7 +2560,7 @@
     });
   }
 
-  async function refreshRemotePairInfo(resetToken = false) {
+  async function refreshRemotePairInfo(resetToken = false, opts = {}) {
     if (disposed || remotePairState.loading) return remotePairState;
     remotePairState.loading = true;
     remotePairState.error = '';
@@ -2570,7 +2570,10 @@
       positionRemotePopover();
     }
     try {
-      const res = await postToLiveHost('/remote-info', { resetToken: Boolean(resetToken) });
+      const res = await postToLiveHost('/remote-info', {
+        resetToken: Boolean(resetToken),
+        lite: Boolean(opts?.lite)
+      });
       if (res && res.disabled) {
         remotePairState.data = null;
         remotePairState.error = tr(
@@ -2636,10 +2639,10 @@
       renderRemotePopoverContent(nodes.remotePopover);
       positionRemotePopover();
       try { (globalThis.__AGContextMeter || window.__AGContextMeter)?.setHostElevated?.(true); } catch {}
-      void refreshRemotePairInfo(false);
+      void refreshRemotePairInfo(false, { lite: false });
       remotePollTimer = setInterval(() => {
         if (!disposed && remotePopoverOpen && !remotePairState.loading && !remotePairState.tunnelBusy && !remotePairState.tunnelConfigOpen) {
-          void refreshRemotePairInfo(false);
+          void refreshRemotePairInfo(false, { lite: false });
         }
       }, 4000);
     } else {
@@ -10490,6 +10493,7 @@
   const turnStatsCache = new Map();
   const turnStatsInFlight = new Map();
   let lastTurnStatsFetchAt = 0;
+  let turnStatsPollIntervalMs = 5000;
   let lastTurnFooterCid = '';
   let turnFooterTooltipAnchor = null;
 
@@ -10854,9 +10858,12 @@
 
   async function scanTurnFooterStats(force = false) {
     if (!turnFooterStatsEnabled || disposed) return;
+    if (!force && typeof document !== 'undefined' && document.hidden) return;
     const cid = getSessionIdFromLocation() || '';
     if (lastTurnFooterCid && cid !== lastTurnFooterCid) {
       hideTurnFooterTooltip();
+      turnStatsPollIntervalMs = 5000;
+      lastTurnStatsFetchAt = 0;
     }
     lastTurnFooterCid = cid;
     if (!cid || !/^[0-9a-fA-F-]{8,64}$/.test(cid)) return;
@@ -10865,7 +10872,7 @@
     if (cached?.turns?.length) {
       renderTurnFootersForPage(cached.turns);
     }
-    if (!force && now - lastTurnStatsFetchAt < 4000) return;
+    if (!force && now - lastTurnStatsFetchAt < turnStatsPollIntervalMs) return;
     if (turnStatsInFlight.has(cid)) return;
     lastTurnStatsFetchAt = now;
     const p = postToLiveHost('/turn-stats', {
@@ -10876,10 +10883,13 @@
       if ((getSessionIdFromLocation() || '') !== cid) return;
       if (!res || !res.ok) return;
       if (res.unchanged && cached?.turns) {
+        turnStatsPollIntervalMs = Math.min(20000, turnStatsPollIntervalMs * 2);
         renderTurnFootersForPage(cached.turns);
         return;
       }
       if (Array.isArray(res.turns)) {
+        const revChanged = !cached || cached.revision !== (res.revision || '');
+        turnStatsPollIntervalMs = revChanged ? 5000 : Math.min(20000, turnStatsPollIntervalMs * 2);
         setBoundedTurnStatsCache(cid, { revision: res.revision || '', turns: res.turns });
         renderTurnFootersForPage(res.turns);
       }
@@ -10920,9 +10930,9 @@
       lastQuotaFetchAt = Date.now();
       void refreshQuota();
     }
-    if (featureFlags.showTopbarRemote !== false && !remotePopoverOpen && Date.now() - lastRemoteFetchAt >= 10000) {
+    if (featureFlags.showTopbarRemote !== false && !remotePopoverOpen && !(typeof document !== 'undefined' && document.hidden) && Date.now() - lastRemoteFetchAt >= 30000) {
       lastRemoteFetchAt = Date.now();
-      void refreshRemotePairInfo(false);
+      void refreshRemotePairInfo(false, { lite: true });
     }
   }
 
@@ -11671,7 +11681,16 @@
       const firstRowNode = cardEl?.querySelector?.('[data-queued-msg-id]') || null;
       const arr = findArrFromNode(cardEl, 20) || findArrFromNode(firstRowNode, 14);
       if (arr && arr.length) {
-        return arr.map((item, idx) => {
+        return arr.filter((item) => {
+          if (!item || typeof item !== 'object') return false;
+          if (item.hideFromUser === true || item.hide_from_user === true) return false;
+          const step = item.step || item.userInput || item;
+          if (!step || typeof step !== 'object') return false;
+          if (step.systemMessage != null || step.system_message != null) return false;
+          const stType = String(step.type || step.stepType || step.step_type || '').trim();
+          if (stType && stType !== 'CORTEX_STEP_TYPE_USER_INPUT' && !/^user_?input$/i.test(stType)) return false;
+          return true;
+        }).map((item, idx) => {
           const msgId = String(item?.msgId || item?.id || item?.messageId || '').trim();
           const step = item?.step || item?.userInput || item || {};
           const clientMessageId = String(step?.clientMessageId || step?.client_message_id || item?.clientMessageId || '').trim();

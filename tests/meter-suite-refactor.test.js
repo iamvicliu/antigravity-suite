@@ -17987,8 +17987,8 @@ test('需求 35: 手机局域网长对话首屏超时防误判与后端软预算
   const html = buildMobileAppHtml();
   assert.equal(html.includes('latestSnap ? 4500 : 2200'), false,
     '前端 fetchSnapshot 不得再用 2200ms 过短首屏超时提前打断尚未回包的 /api/snapshot');
-  assert.ok(/latestSnap\s*\?\s*5000\s*:\s*6500/.test(html),
-    '前端 fetchSnapshot 应给足首次加载 >= 5000ms（6500ms）与 5000ms 轮询超时');
+  assert.ok(/latestSnap\s*\?\s*10000\s*:\s*12000/.test(html),
+    '前端 fetchSnapshot 应给足首次加载 12000ms 与 10000ms 轮询超时，避免 5G 弱网误判假断联');
 
   const histMgr = createConversationHistoryManager();
   let rpcCount = 0;
@@ -40633,5 +40633,592 @@ test('三审全量修复回归验证 (S1-S4/S6/M2/M3/M5)', async () => {
     assert.equal(s6Toasts[s6Toasts.length - 1], '已跳过当前问题');
     assert.equal(s6Actions[0].actionLabel, 'Skip');
     dockEnv.cleanup?.();
+  }
+});
+
+test('修复手机端异常系统队列弹框与 5G 频繁假断联回归验证', async () => {
+  const remoteMod = require('../mobile-remote');
+  const {
+    buildMobileAppHtml,
+    createConversationHistoryManager,
+    createRemoteHttpHandler,
+    extractPendingAgentMessagesFromUpdate,
+    extractQueuedMessagesFromTrajectorySteps
+  } = remoteMod;
+  const html = buildMobileAppHtml();
+
+  // 1. extractPendingAgentMessagesFromUpdate 彻底拦截 AgentMessage.content 系统通知并保留合法用户排队消息
+  {
+    const pbVarint = (n) => {
+      const bytes = [];
+      let v = n >>> 0;
+      while (v >= 0x80) {
+        bytes.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      bytes.push(v);
+      return Buffer.from(bytes);
+    };
+    const pbFieldBytes = (no, buf) => Buffer.concat([pbVarint((no << 3) | 2), pbVarint(buf.length), buf]);
+    const pbText = (no, s) => pbFieldBytes(no, Buffer.from(s, 'utf8'));
+    const validStepB64 = pbFieldBytes(19, pbFieldBytes(3, pbText(1, '合法二进制用户排队'))).toString('base64');
+    const nonUserStepB64 = pbFieldBytes(5, pbText(1, 'internal')).toString('base64');
+
+    const extracted = extractPendingAgentMessagesFromUpdate({
+      update: {
+        pendingAgentMessagesUpdate: {
+          pendingAgentMessages: [
+            // (1) Connect+JSON 顶层 content: 后台任务完成通知
+            {
+              id: 'sys-task-1',
+              sender: '00000000-0000-0000-0000-000000000001/task-101',
+              priority: 'MESSAGE_PRIORITY_HIGH',
+              content: 'Task id "conv-demo/task-101" finished with result:\nCommand exited with code 0.'
+            },
+            // (2) 子代理 / timer 内部消息 (仅有 content 或 text)
+            { id: 'sys-sub-2', sender: 'subagent-02', content: 'Timer has expired for background check.' },
+            { id: 'sys-text-3', text: '[Notice] Background task stopped.' },
+            // (3) sourceMetadata 标记为 NOTICE / tool / sidecar / hideFromConversationList
+            {
+              id: 'sys-meta-4',
+              sourceMetadata: { contentKind: 'CONTENT_KIND_NOTICE', tool: { name: 'schedule' } },
+              step: { items: [{ text: '带 NOTICE 元数据的系统触发' }] }
+            },
+            // (4) step.systemMessage 对象
+            {
+              id: 'sys-step-5',
+              step: { systemMessage: { message: 'Internal system notice' }, text: '不应泄漏' }
+            },
+            // (5) userInput 含 <SYSTEM_MESSAGE> 标签被清空后不得由 msg.content 复活
+            {
+              id: 'sys-tag-6',
+              userInput: { items: [{ text: '<SYSTEM_MESSAGE>\ninternal</SYSTEM_MESSAGE>' }] },
+              content: '绝不允许复活的系统内容'
+            },
+            // (6) 非法或非 userInput 二进制 stepPayload 绝不回退到 msg.content
+            { id: 'sys-bin-bad', stepPayload: 'not-valid-protobuf-!!!', content: '坏载荷兜底系统文本' },
+            { id: 'sys-bin-nonuser', stepPayload: nonUserStepB64, content: '非userInput兜底系统文本' },
+            // (7) 合法用户排队消息（对象精简形式 & 二进制 stepPayload）
+            { id: 'user-ok-1', step: { items: [{ text: '正常排队消息' }] } },
+            { id: 'user-ok-2', deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE', stepPayload: validStepB64 }
+          ]
+        }
+      }
+    });
+    assert.deepEqual(
+      extracted.map((x) => ({ id: x.messageId, text: x.text })),
+      [
+        { id: 'user-ok-1', text: '正常排队消息' },
+        { id: 'user-ok-2', text: '合法二进制用户排队' }
+      ],
+      'extractPendingAgentMessagesFromUpdate 必须拦截全部内部通知并保留合法用户排队项'
+    );
+  }
+
+  // 2. extractQueuedMessagesFromTrajectorySteps 过滤 queuedSteps 中的非 USER_INPUT / systemMessage / hideFromUser
+  {
+    const res = extractQueuedMessagesFromTrajectorySteps([], {
+      queuedSteps: [
+        { type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', systemMessage: { message: '内部提示' } },
+        { hideFromUser: true, userInput: { items: [{ text: '隐藏用户输入' }] } },
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '正常轨迹排队项' }] } }
+      ]
+    });
+    assert.equal(res.length, 1);
+    assert.equal(res[0].text, '正常轨迹排队项');
+  }
+
+  // 3. ag-enhancer-overlay.js extractQueueFiberEntries 过滤 hideFromUser 与非 USER_INPUT step
+  {
+    const enhSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+    const fnStart = enhSrc.indexOf('  function extractQueueFiberEntries(');
+    const fnEnd = enhSrc.indexOf('\n  function findQueuedMessagesDomEntries', fnStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart);
+    const cardEl = {
+      __reactFiber$test: {
+        memoizedProps: {
+          queuedUserInputs: [
+            { id: 'f-hide', hideFromUser: true, step: { items: [{ text: '隐藏项' }] } },
+            { id: 'f-sys', step: { type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', systemMessage: { message: '系统项' }, text: '系统项' } },
+            { id: 'f-ok', step: { items: [{ text: 'Fiber 合法排队项' }] } }
+          ]
+        }
+      },
+      querySelector: () => null
+    };
+    const sandbox = { Array, Object, String, Number, Boolean };
+    vm.runInNewContext(
+      'const formatQueueStepItem = (it) => String(it?.text || "");\n' + enhSrc.slice(fnStart, fnEnd) + '\nglobalThis.__extractQueueFiber = extractQueueFiberEntries;',
+      sandbox
+    );
+    const out = sandbox.__extractQueueFiber(cardEl);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].msgId, 'f-ok');
+    assert.equal(out[0].text, 'Fiber 合法排队项');
+  }
+
+  // 4 & 5. getCachedUsageSummary 单飞冷却 & hydrateConversationsForNotifications 软预算封顶不阻塞快照
+  {
+    let usageCallCount = 0;
+    let notifyRpcCount = 0;
+    let resolveSlowNotify = null;
+    const handler = createRemoteHttpHandler({
+      port: 18991,
+      token: 'tok-stability-test',
+      enabledChannels: { lan: true, tailscale: false, bonjour: false, tunnel: false }
+    }, {
+      historyManager: createConversationHistoryManager(),
+      fetchSnapshot: async () => ({
+        ok: true,
+        sessionId: 'conv-active-1',
+        activeConversationId: 'conv-active-1',
+        busy: false,
+        messages: [],
+        conversations: [
+          { id: 'conv-active-1', title: '主会话', status: 'idle', stepCount: 4, updatedAt: 1000 },
+          { id: 'conv-bg-slow', title: '后台完成会话', status: 'idle', completedUnread: true, stepCount: 12, updatedAt: 2000 }
+        ]
+      }),
+      getUsageData: async () => {
+        usageCallCount += 1;
+        await new Promise((r) => setTimeout(r, 750));
+        return { requests: [], summary: { totalTokens: 1234 }, updatedAt: Date.now() };
+      },
+      callLanguageServer: async (method) => {
+        if (method === 'GetCascadeTrajectorySteps' || method === 'GetCascadeTrajectory') {
+          notifyRpcCount += 1;
+          await new Promise((r) => { resolveSlowNotify = r; });
+        }
+        return {};
+      }
+    });
+
+    const callSnapTimed = () => new Promise((resolve) => {
+      const start = Date.now();
+      const chunks = [];
+      handler(
+        { method: 'GET', url: '/api/snapshot?token=tok-stability-test', headers: { host: '127.0.0.1:18991' }, socket: { remoteAddress: '127.0.0.1' }, on(ev, cb) { if (ev === 'end') cb(); }, destroy() {} },
+        { setHeader() {}, getHeader: () => undefined, writeHead() {}, end(b) { if (b) chunks.push(Buffer.from(b)); resolve({ elapsed: Date.now() - start, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); } }
+      );
+    });
+
+    const r1 = await callSnapTimed();
+    const r2 = await callSnapTimed();
+    const r3 = await callSnapTimed();
+    assert.equal(r1.body.ok, true);
+    assert.equal(r2.body.ok, true);
+    assert.equal(r3.body.ok, true);
+    assert.equal(usageCallCount, 1, 'getUsageData 超过 500ms 时并发/连续快照必须单飞去重并进入 15s 冷却');
+    assert.ok(r1.elapsed < 1500, `首次快照应受软预算封顶不被慢通知卡死（耗时 ${r1.elapsed}ms）`);
+    assert.ok(r2.elapsed < 200, `第 2 次快照在冷却期内必须秒返不等待 usage/通知（耗时 ${r2.elapsed}ms）`);
+    assert.ok(r3.elapsed < 200, `第 3 次快照在冷却期内必须秒返（耗时 ${r3.elapsed}ms）`);
+    assert.equal(notifyRpcCount, 1, '同轮次未完成通知预热必须单飞去重');
+    if (resolveSlowNotify) resolveSlowNotify();
+    await new Promise((r) => setTimeout(r, 50));
+  }
+
+  // 6. 前端 fetchSnapshot 抗抖动、/api/ping 存活跳过 failover、切后台中止旧请求
+  {
+    const env = createDomEnv();
+    const startIdx = html.indexOf('let snapshotFailStreak = 0;');
+    const endIdx = html.indexOf("window.addEventListener('online'", startIdx);
+    const tailLineEnd = html.indexOf('});', endIdx);
+    assert.ok(startIdx > 0 && tailLineEnd > startIdx);
+    const codeBlock = html.slice(startIdx, tailLineEnd + 3);
+
+    const banners = [];
+    const pillStates = [];
+    const subMetas = [];
+    let failoverCalls = 0;
+    let invalidateCalls = 0;
+    let probeOk = false;
+    let fetchAttempt = 0;
+    let fetchMode = 'fail';
+
+    const domMap = {
+      'sub-meta': { textContent: '' },
+      'status-dot': { className: 'dot ok' },
+      'conn-retry-btn': { disabled: false, textContent: '立即重试', onclick: null },
+      'conn-switch-btn': { onclick: null }
+    };
+    const listeners = {};
+    env.sandbox.$ = (id) => domMap[id] || null;
+    env.sandbox.document = {
+      hidden: false,
+      addEventListener: (ev, fn) => { listeners['doc:' + ev] = fn; }
+    };
+    env.sandbox.window = {
+      addEventListener: (ev, fn) => { listeners['win:' + ev] = fn; }
+    };
+    env.sandbox.location = { origin: 'http://127.0.0.1:18765', reload() {} };
+    env.sandbox.apiBase = '';
+    env.sandbox.snapshotInflight = false;
+    env.sandbox.snapshotSeq = 0;
+    env.sandbox.clientSyncEpoch = 0;
+    env.sandbox.activeSnapAbort = null;
+    env.sandbox.pollTimer = 0;
+    env.sandbox.navigatingAway = false;
+    env.sandbox.currentTargetId = '';
+    env.sandbox.selectedConversationId = '';
+    env.sandbox.latestSnap = { ok: true, busy: false, messages: [] };
+    env.sandbox.authHeaders = () => ({});
+    env.sandbox.closeTopDrawers = () => {};
+    env.sandbox.openModeSwitcherSheet = () => {};
+    env.sandbox.pickDirectFallbackHintEndpoint = () => null;
+    env.sandbox.formatKindLabel = (k) => k;
+    env.sandbox.detectKindFromOrigin = () => 'tailscale';
+    env.sandbox.getActiveChannelLabel = () => 'Tailscale';
+    env.sandbox.renderModeEntryGate = () => {};
+    env.sandbox.renderSnapshot = (d) => { env.sandbox.latestSnap = d; };
+    env.sandbox.syncChannelPillUi = (st) => pillStates.push(st);
+    env.sandbox.setConnBannerVisible = (vis, msg) => banners.push({ vis, msg });
+    env.sandbox.invalidateInflightSnapshotPolls = (opts) => {
+      invalidateCalls += 1;
+      env.sandbox.snapshotSeq += 1;
+      env.sandbox.snapshotInflight = false;
+      if (env.sandbox.activeSnapAbort) { try { env.sandbox.activeSnapAbort.abort(); } catch {} env.sandbox.activeSnapAbort = null; }
+      assert.equal(opts?.skipReschedule, true);
+    };
+    env.sandbox.probeEndpointLatency = async () => (probeOk ? { ok: true, ms: 42 } : { ok: false, ms: null });
+    env.sandbox.tryFailoverEndpoint = async () => { failoverCalls += 1; return false; };
+    env.sandbox.fetchWithTimeout = async (_url, _opts, timeoutMs, ctrl) => {
+      fetchAttempt += 1;
+      assert.equal(timeoutMs, 10000);
+      if (fetchMode === 'ok') {
+        return { status: 200, ok: true, json: async () => ({ ok: true, busy: false, messages: [] }) };
+      }
+      if (fetchMode === 'hang-abort') {
+        return await new Promise((_, reject) => {
+          ctrl.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      }
+      throw new Error('timeout');
+    };
+
+    vm.runInContext(codeBlock + '\nglobalThis.__fetchSnapshot = fetchSnapshot;', env.sandbox);
+
+    // 6a. 首次瞬断：静默快速重试，不弹黄条不触发 failover
+    await env.sandbox.__fetchSnapshot();
+    assert.equal(banners.length, 0, '第 1 次失败不得立即弹出黄色断联条');
+    assert.equal(failoverCalls, 0, '第 1 次失败不得触发 tryFailoverEndpoint');
+
+    // 6b. 第 2 次失败但当前通道 /api/ping 可达：判定电脑端繁忙，不触发全通道 failover，且第 2 次仍不弹黄条
+    probeOk = true;
+    await env.sandbox.__fetchSnapshot();
+    assert.equal(failoverCalls, 0, '当前通道 ping 可达时不得触发全通道 failover');
+    assert.equal(banners.length, 0, '通道存活时第 2 次慢响应不急于弹黄条');
+
+    // 6c. 第 3 次仍慢但通道存活：提示响应较慢，依旧不触发全通道 failover
+    await env.sandbox.__fetchSnapshot();
+    assert.equal(failoverCalls, 0);
+    assert.equal(banners[banners.length - 1]?.msg, '电脑端响应较慢，正在自动重试…');
+
+    // 6d. 通道真不通后触发 failover 并重置后再测切后台中止在途请求
+    probeOk = false;
+    await env.sandbox.__fetchSnapshot();
+    assert.equal(failoverCalls, 1, '通道确实不可达时应触发 tryFailoverEndpoint');
+
+    // 成功恢复后 streak 清零，且切后台立即中止在途请求不误弹黄条
+    fetchMode = 'ok';
+    await env.sandbox.__fetchSnapshot();
+    banners.length = 0;
+    failoverCalls = 0;
+    fetchMode = 'hang-abort';
+    const inflightP = env.sandbox.__fetchSnapshot();
+    env.sandbox.document.hidden = true;
+    listeners['doc:visibilitychange']();
+    await inflightP;
+    assert.equal(invalidateCalls, 1, '切后台必须主动中止在途请求');
+    assert.equal(banners.length, 0, '切后台中止的在途请求绝不得触发断联黄条');
+    assert.equal(failoverCalls, 0);
+    env.cleanup?.();
+  }
+});
+
+test('live-host 性能优化回归：collectTurnStats 增量探针与骨架瘦身、QR 缓存/lite 模式与异步入账', async () => {
+  const https = require('node:https');
+  const { execFileSync } = require('node:child_process');
+  const { collectTurnStats } = require('../meter-collector');
+  const { buildRemoteInfo, renderQrSvg } = require('../mobile-remote');
+
+  // 1. collectTurnStats: L1 热缓存 -> L2 O(1) 尾部探针无新增 -> L2 增量追加 -> 锚点失配回退全量
+  const tmpCertDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-turn-opt-'));
+  const keyPath = path.join(tmpCertDir, 'key.pem');
+  const certPath = path.join(tmpCertDir, 'cert.pem');
+  let srv = null;
+  try {
+    execFileSync('openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', keyPath, '-out', certPath,
+      '-days', '1', '-subj', '/CN=127.0.0.1'
+    ], { stdio: 'pipe' });
+
+    const rpcLog = [];
+    let phase = 'base';
+    let stepList = [
+      {
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 }, createdAt: '2026-11-30T01:00:00Z' },
+        userInput: { userResponse: '第一问测试文本', hugeUnusedBlob: 'X'.repeat(5000) }
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 1 }, createdAt: '2026-11-30T01:00:05Z' },
+        plannerResponse: { response: '第一答', hugeText: 'Y'.repeat(5000) }
+      }
+    ];
+    let genList = [
+      {
+        stepIndices: [1],
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          usage: { inputTokens: '1200', outputTokens: '300', cacheReadTokens: '0', responseId: 'call-turn-1' },
+          promptSections: [{ content: '巨型系统提示不应常驻缓存'.repeat(200) }],
+          messages: [{ text: '巨型历史消息' }]
+        }
+      }
+    ];
+
+    srv = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }, (req, res) => {
+      if (req.method === 'GET' && req.url === '/') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<html><script>window.__APP_CONFIG__ = {"csrfToken":"mock-turn-csrf"};</script></html>');
+        return;
+      }
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(raw || '{}'); } catch {}
+        const method = String(req.url || '').split('/').pop();
+        rpcLog.push({ method, body });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        if (method === 'GetCascadeTrajectory') {
+          res.end(JSON.stringify({
+            numTotalSteps: stepList.length,
+            numTotalGeneratorMetadata: genList.length,
+            trajectory: { steps: stepList, generatorMetadata: genList }
+          }));
+          return;
+        }
+        if (method === 'GetCascadeTrajectorySteps') {
+          const off = Math.max(0, Number(body.stepOffset) || 0);
+          res.end(JSON.stringify({ steps: stepList.slice(off) }));
+          return;
+        }
+        if (method === 'GetCascadeTrajectoryGeneratorMetadata') {
+          const off = Math.max(0, Number(body.generatorMetadataOffset) || 0);
+          res.end(JSON.stringify({ generatorMetadata: genList.slice(off) }));
+          return;
+        }
+        res.end('{}');
+      });
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const origin = `https://127.0.0.1:${srv.address().port}`;
+    const cid = '11111111-2222-3333-4444-555555555555';
+
+    // 1a. 首次冷拉走全量 GetCascadeTrajectory
+    const r1 = await collectTurnStats(origin, cid, {});
+    assert.equal(r1.ok, true);
+    assert.equal(r1.turns.length, 1);
+    assert.equal(r1.turns[0].inputTokens, 1200);
+    assert.equal(rpcLog.filter((x) => x.method === 'GetCascadeTrajectory').length, 1);
+
+    // 1b. 4s L1 热缓存命中 0 RPC 并识别 knownRevision -> unchanged: true
+    const beforeL1Count = rpcLog.length;
+    const r1Hot = await collectTurnStats(origin, cid, { knownRevision: r1.revision });
+    assert.equal(r1Hot.unchanged, true);
+    assert.equal(rpcLog.length, beforeL1Count, 'L1 热缓存期不得发任何 RPC');
+
+    // 1c. 模拟过热缓存 (cacheTtlMs=0)：走 O(1) 尾部探针，不调 GetCascadeTrajectory 且返回 unchanged: true
+    rpcLog.length = 0;
+    const r1Probe = await collectTurnStats(origin, cid, { cacheTtlMs: 0, knownRevision: r1.revision });
+    assert.equal(r1Probe.unchanged, true);
+    assert.equal(rpcLog.filter((x) => x.method === 'GetCascadeTrajectory').length, 0, '尾部探针命中时绝不得重拉全量 GetCascadeTrajectory');
+    assert.ok(rpcLog.some((x) => x.method === 'GetCascadeTrajectorySteps' && x.body.stepOffset === 1));
+    assert.ok(rpcLog.some((x) => x.method === 'GetCascadeTrajectoryGeneratorMetadata' && x.body.generatorMetadataOffset === 0));
+
+    // 1d. 新增第 2 轮步骤与调用：只拉尾部增量，算对第 2 轮，不调 GetCascadeTrajectory
+    stepList = stepList.concat([
+      {
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 2 }, createdAt: '2026-11-30T01:01:00Z' },
+        userInput: { userResponse: '第二问测试文本' }
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 3 }, createdAt: '2026-11-30T01:01:04Z' },
+        plannerResponse: { response: '第二答' }
+      }
+    ]);
+    genList = genList.concat([
+      {
+        stepIndices: [3],
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          usage: { inputTokens: '2500', outputTokens: '600', cacheReadTokens: '0', responseId: 'call-turn-2' }
+        }
+      }
+    ]);
+    rpcLog.length = 0;
+    const r2Inc = await collectTurnStats(origin, cid, { cacheTtlMs: 0, knownRevision: r1.revision });
+    assert.equal(r2Inc.unchanged, false);
+    assert.equal(r2Inc.turns.length, 2, '增量追加后必须正确算出第 2 轮');
+    assert.equal(r2Inc.turns[1].inputTokens, 2500);
+    assert.equal(rpcLog.filter((x) => x.method === 'GetCascadeTrajectory').length, 0, '增量追加阶段不得退化为全量 GetCascadeTrajectory');
+
+    // 1e. 模拟 /compact 重置导致锚点失配：安全回退全量 GetCascadeTrajectory
+    phase = 'compacted';
+    stepList = [
+      {
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 }, createdAt: '2026-11-30T02:00:00Z' },
+        userInput: { userResponse: '压缩后新问题' }
+      }
+    ];
+    genList = [
+      {
+        stepIndices: [0],
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          usage: { inputTokens: '800', outputTokens: '120', cacheReadTokens: '0', responseId: 'call-compact-1' }
+        }
+      }
+    ];
+    rpcLog.length = 0;
+    const r3Compacted = await collectTurnStats(origin, cid, { cacheTtlMs: 0, knownRevision: r2Inc.revision });
+    assert.equal(rpcLog.filter((x) => x.method === 'GetCascadeTrajectory').length, 1, '锚点失配必须安全回退全量 GetCascadeTrajectory');
+    assert.equal(r3Compacted.turns.length, 1);
+    assert.equal(r3Compacted.turns[0].inputTokens, 800);
+  } finally {
+    if (srv) { try { srv.close(); } catch {} }
+    try { fs.rmSync(tmpCertDir, { recursive: true, force: true }); } catch {}
+  }
+
+  // 2. QR SVG 缓存与 buildRemoteInfo({ lite: true }) 跳过 SVG 生成
+  {
+    const svgA = renderQrSvg('http://127.0.0.1:18765/?token=demo-qr-cache-1');
+    const svgB = renderQrSvg('http://127.0.0.1:18765/?token=demo-qr-cache-1');
+    assert.ok(svgA.startsWith('<svg') && svgA === svgB);
+
+    const liteInfo = buildRemoteInfo({
+      lite: true,
+      addresses: { tailscale: [], lan: [{ address: '127.0.0.1', iface: 'lo0' }], physicalLan: [{ address: '127.0.0.1', iface: 'lo0' }] },
+      hostMeta: { deviceName: 'test-mac', bonjourHost: 'test-mac.local', tailscaleDnsName: '', tailscaleRunning: false }
+    });
+    assert.equal(liteInfo.qrSvg, '', 'lite 模式必须跳过 qrSvg 生成');
+    assert.ok(liteInfo.channels.every((c) => c.qrSvg === ''), 'lite 模式全部通道不得生成 qrSvg');
+    assert.ok(liteInfo.localUrl.includes('127.0.0.1'), 'lite 模式仍应保留 URL 字段');
+  }
+
+  // 3. 源码静态验证：/token-history 传 knownRevision、/record-calls 异步化、ag-enhancer 后台暂停与退避、Worker unref
+  {
+    const rendererSrc = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8');
+    const liveHostSrc = fs.readFileSync(path.join(ROOT, 'live-host.js'), 'utf8');
+    const enhSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+    const collectorSrc = fs.readFileSync(path.join(ROOT, 'meter-collector.js'), 'utf8');
+    assert.ok(rendererSrc.includes('knownRevision') && rendererSrc.includes('knownAccountKey'), 'meter-renderer 请求 /token-history 必须携带 knownRevision/knownAccountKey');
+    assert.ok(liveHostSrc.includes('await recordModelCallsAsync(calls)'), 'live-host /record-calls 必须使用异步 recordModelCallsAsync 避免阻塞主线程');
+    assert.ok(enhSrc.includes('turnStatsPollIntervalMs') && enhSrc.includes('document.hidden'), 'ag-enhancer-overlay /turn-stats 轮询必须支持后台暂停与动态退避');
+    assert.ok(collectorSrc.includes('historyWorkerInstance.unref?.()'), 'Worker 空闲清理必须调用 unref 防止阻塞短命 CLI 退出');
+  }
+
+  // 4. collect() 对 >= 1000 步超长会话活跃期新增模型调用时，经尾探针原地更新 latest 跳过 173MB 全量重扫
+  {
+    const { collect } = require('../meter-collector');
+    const tmpCertDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-collect-vlong-'));
+    const keyPath = path.join(tmpCertDir, 'key.pem');
+    const certPath = path.join(tmpCertDir, 'cert.pem');
+    let srv = null;
+    try {
+      execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', keyPath, '-out', certPath,
+        '-days', '1', '-subj', '/CN=127.0.0.1'
+      ], { stdio: 'pipe' });
+
+      const longSteps = [];
+      for (let i = 0; i < 1002; i++) {
+        longSteps.push(
+          i % 2 === 0
+            ? { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: `q-${i}` }] } }
+            : { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: `a-${i}` } }
+        );
+      }
+      const metaRows = [
+        {
+          chatModel: {
+            modelDisplayName: 'Gemini 4 Neon (High)',
+            usage: { inputTokens: '10000', cacheReadTokens: '120000', outputTokens: '400', responseId: 'vl-call-1' },
+            chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+          }
+        }
+      ];
+      let fullTrajCalls = 0;
+      srv = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }, (req, res) => {
+        if (req.method === 'GET' && req.url === '/') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end('<html><script>window.__APP_CONFIG__ = {"csrfToken":"mock-vlong-csrf"};</script></html>');
+          return;
+        }
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          if (req.url.endsWith('/GetCascadeTrajectory')) {
+            fullTrajCalls += 1;
+            res.end(JSON.stringify({
+              numTotalSteps: longSteps.length,
+              numTotalGeneratorMetadata: metaRows.length,
+              trajectory: { steps: longSteps, generatorMetadata: metaRows }
+            }));
+            return;
+          }
+          if (req.url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+            const off = Number(body.generatorMetadataOffset || 0);
+            res.end(JSON.stringify({ generatorMetadata: metaRows.slice(off) }));
+            return;
+          }
+          if (req.url.endsWith('/GetCascadeTrajectorySteps')) {
+            const off = Number(body.stepOffset || 0);
+            res.end(JSON.stringify({ steps: longSteps.slice(off) }));
+            return;
+          }
+          res.end('{}');
+        });
+      });
+      await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+      const origin = `https://127.0.0.1:${srv.address().port}`;
+      const cid = '22222222-3333-4444-8555-666666666666';
+
+      const c1 = await collect(origin, cid, { force: true });
+      assert.equal(fullTrajCalls, 1);
+      assert.equal(c1.generatorCount, 1);
+      assert.equal(c1.latest.actual, 130400);
+
+      // 新增 2 步普通文本回复 + 1 条新模型调用：超长会话应原地通过尾探针更新 latest 与 generatorCount，不重拉全量 GetCascadeTrajectory
+      longSteps.push(
+        { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'follow-up' }] } },
+        { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: 'done' } }
+      );
+      metaRows.push({
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          usage: { inputTokens: '12000', cacheReadTokens: '150000', outputTokens: '500', responseId: 'vl-call-2' },
+          chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+        }
+      });
+      const c2 = await collect(origin, cid, { shortCacheTtlMs: 0 });
+      assert.equal(fullTrajCalls, 1, '超长会话活跃期无 checkpoint/media 时不得重拉全量 GetCascadeTrajectory');
+      assert.equal(c2.generatorCount, 2, 'generatorCount 应原地递增至 2');
+      assert.equal(c2.latest.actual, 162500, 'latest.actual 应原地更新为最新一轮真实用量');
+      assert.equal(c2.latest.stepCount, 1004);
+    } finally {
+      if (srv) { try { srv.close(); } catch {} }
+      try { fs.rmSync(tmpCertDir, { recursive: true, force: true }); } catch {}
+    }
   }
 });

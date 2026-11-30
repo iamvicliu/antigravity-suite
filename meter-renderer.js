@@ -10861,10 +10861,16 @@ function closeAllDropdowns(exceptWrap = null) {
         }
       } else if (typeof window !== 'undefined' && window.__AGContextMeterLive?.port) {
         const live = window.__AGContextMeterLive;
+        const knownRevision = (!force && ANTIGRAVITY_TOKEN_DATA?.revision) ? String(ANTIGRAVITY_TOKEN_DATA.revision) : '';
+        const knownAccountKey = (!force && ANTIGRAVITY_TOKEN_DATA?.accountKey) ? String(ANTIGRAVITY_TOKEN_DATA.accountKey) : '';
         const r = await fetch(`http://127.0.0.1:${live.port}/token-history`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-AG-Context-Token': live.token },
-          body: JSON.stringify({ force: Boolean(force) })
+          body: JSON.stringify({
+            force: Boolean(force),
+            ...(knownRevision ? { knownRevision } : {}),
+            ...(knownAccountKey ? { knownAccountKey } : {})
+          })
         });
         if (r.ok) {
           const j = await r.json();
@@ -12502,7 +12508,9 @@ function shouldShowApiRefCost() {
     finally {
       if (generation === state.generation && !state.disposed) {
         state.scanBusy = false;
-        state.scanNext = Date.now() + (document.hidden ? 60000 : (state.scanError && !state.scan ? 4000 : 20000));
+        const stepCntNow = Number(state.scan?.latest?.stepCount || state.scan?.session?.steps || state.latest?.stepCount || 0);
+        const fgScanIntervalMs = stepCntNow >= 1000 ? 180000 : 20000;
+        state.scanNext = Date.now() + (document.hidden ? 60000 : (state.scanError && !state.scan ? 4000 : fgScanIntervalMs));
         render();
       }
     }
@@ -12533,7 +12541,11 @@ function shouldShowApiRefCost() {
     }
     if (id && !state.requestBusy && Date.now() >= state.requestNext) void requestPoll(state.generation, id);
     if (id && !state.scanBusy && Date.now() >= state.scanNext) void scan(state.generation, id);
-    if (Date.now() - lastHistorySync > 15000) {
+    const isTokensOpen = Boolean(typeof el === 'function' && el('panel-tokens') && !el('panel-tokens').hidden);
+    const historySyncIntervalMs = (typeof document !== 'undefined' && document.hidden)
+      ? 120000
+      : (isTokensOpen ? 30000 : 60000);
+    if (Date.now() - lastHistorySync > historySyncIntervalMs) {
       lastHistorySync = Date.now();
       void syncTokenHistoryFromHost(false);
     }

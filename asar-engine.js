@@ -94,7 +94,8 @@ function getStateDir() {
 /**
  * 探测正在运行的 Antigravity DevTools 调试端口列表（优先读 DevToolsActivePort，macOS TCC 受限时自动回退 lsof）
  */
-function discoverDevToolsPorts() {
+function discoverDevToolsPorts(options = {}) {
+  const fastOnly = Boolean(options?.fastOnly);
   const home = os.homedir();
   const appData = process.env.APPDATA || (
     process.platform === 'darwin'
@@ -128,7 +129,7 @@ function discoverDevToolsPorts() {
     // 忽略 macOS TCC EPERM/EACCES，继续走进程端口探测
   }
 
-  if (!isTestEnv && process.platform === 'darwin') {
+  if (!fastOnly && !isTestEnv && process.platform === 'darwin') {
     try {
       const out = execFileSync(
         'lsof',
@@ -184,22 +185,33 @@ function fetchHttpJsonLoopback(port, urlPath, timeoutMs = 1500) {
 
 async function resolveActiveCdpTarget(options = {}) {
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 1500;
-  const ports = discoverDevToolsPorts();
+  const fastPorts = discoverDevToolsPorts({ fastOnly: true });
   let validCdpPort = null;
-  for (const port of ports) {
-    try {
-      const pages = await fetchHttpJsonLoopback(port, '/json/list', timeoutMs);
-      if (!Array.isArray(pages)) continue;
-      if (!validCdpPort) validCdpPort = port;
-      const targets = pages.filter(
-        (p) => p && p.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(String(p.url || ''))
-      );
-      if (targets.length > 0) {
-        return { port, pages, targets };
+  const probePorts = async (ports) => {
+    for (const port of ports) {
+      try {
+        const pages = await fetchHttpJsonLoopback(port, '/json/list', timeoutMs);
+        if (!Array.isArray(pages)) continue;
+        if (!validCdpPort) validCdpPort = port;
+        const targets = pages.filter(
+          (p) => p && p.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(String(p.url || ''))
+        );
+        if (targets.length > 0) {
+          return { port, pages, targets };
+        }
+      } catch {
+        // 尝试下一个候选端口（跳过内部 RPC 401/404 端口）
       }
-    } catch {
-      // 尝试下一个候选端口（跳过内部 RPC 401/404 端口）
     }
+    return null;
+  };
+  const fastHit = await probePorts(fastPorts);
+  if (fastHit) return fastHit;
+
+  const fallbackPorts = discoverDevToolsPorts().filter((p) => !fastPorts.includes(p));
+  if (fallbackPorts.length > 0) {
+    const fallbackHit = await probePorts(fallbackPorts);
+    if (fallbackHit) return fallbackHit;
   }
   return { port: validCdpPort, pages: [], targets: [] };
 }
