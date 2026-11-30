@@ -27481,7 +27481,7 @@ test('扫码选路优先级、顶栏独立通道胶囊、SW Error 1033 容灾壳
     }
     if (priorityCases[i].expectedKey === 'tunnel' && priorityCases[i].tunnelMode === 'quick') {
       const qHint = pop.querySelector('#ag-rp-quick-tunnel-hint');
-      assert.ok(qHint && qHint.textContent.includes('一次性') && qHint.textContent.includes('热更新'), '桌面浮窗选中免登录临时隧道时应提示一次性域名会因热更新/重启/休眠失效');
+      assert.ok(qHint && qHint.textContent.includes('一次性') && qHint.textContent.includes('重启'), '桌面浮窗选中免登录临时隧道时应提示一次性域名会因重启/更新/休眠失效');
     } else {
       assert.equal(pop.querySelector('#ag-rp-quick-tunnel-hint'), null, '非免登录临时隧道激活时桌面浮窗不应误显示临时域名警告');
     }
@@ -40911,7 +40911,7 @@ test('修复手机端异常系统队列弹框与 5G 频繁假断联回归验证'
     // 6c. 第 3 次仍慢但通道存活：提示响应较慢，依旧不触发全通道 failover
     await env.sandbox.__fetchSnapshot();
     assert.equal(failoverCalls, 0);
-    assert.equal(banners[banners.length - 1]?.msg, '电脑端响应较慢，正在自动重试…');
+    assert.equal(banners[banners.length - 1]?.msg, '电脑端响应较慢（任务仍在运行），正在自动重试…');
 
     // 6d. 通道真不通后触发 failover 并重置后再测切后台中止在途请求
     probeOk = false;
@@ -41216,6 +41216,299 @@ test('live-host 性能优化回归：collectTurnStats 增量探针与骨架瘦�
       assert.equal(c2.generatorCount, 2, 'generatorCount 应原地递增至 2');
       assert.equal(c2.latest.actual, 162500, 'latest.actual 应原地更新为最新一轮真实用量');
       assert.equal(c2.latest.stepCount, 1004);
+    } finally {
+      if (srv) { try { srv.close(); } catch {} }
+      try { fs.rmSync(tmpCertDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+});
+
+test('三审修复回归：S1~S6与M1~M3关键链路门禁校验', async () => {
+  const https = require('node:https');
+  const { execFileSync } = require('node:child_process');
+  const { collect, collectTurnStats } = require('../meter-collector');
+  const { renderQrSvg, buildRemoteInfo } = require('../mobile-remote');
+
+  // 1. S3 CSP 包含 worker-src 'self'；S1/M6/M1/L1/L4/L7 关键保护已落地
+  const mrSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+  assert.match(mrSrc, /worker-src 'self'/, 'HTML_CSP 必须声明 worker-src self 以允许 /sw.js 注册');
+
+  const enhSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  assert.ok(enhSrc.includes('mergeLiteRemotePairData') && enhSrc.includes('pendingFullRefresh'), 'ag-enhancer-overlay 必须保护 lite 轮询不洗空 qrSvg 并支持升级完整刷新');
+  assert.ok(!enhSrc.includes('live 重载'), '桌面弹窗提示应避免暴露 live 重载开发术语');
+
+  const rendererSrc = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8');
+  assert.ok(rendererSrc.includes('ANTIGRAVITY_TOKEN_DATA.revision = String(payload.revision)'), 'applyTokenHistoryPayload 必须回写 revision');
+  assert.ok(rendererSrc.includes('schedulePostRecordHistorySync'), 'recordModelCallsRemote 后必须走节流刷新避免 293 目录穿透');
+
+  const installSrc = fs.readFileSync(path.join(ROOT, 'install.js'), 'utf8');
+  assert.ok(installSrc.includes('absPath}|${st.mtimeMs}:${st.size}'), 'readCachedAssetText sig 必须包含完整文件路径');
+
+  const liveHostSrc = fs.readFileSync(path.join(ROOT, 'live-host.js'), 'utf8');
+  assert.match(liveHostSrc, /\/record-calls[\s\S]*catch\s*\(recErr\)[\s\S]*writeHead\(500/, '/record-calls 异常分支必须统一返回 HTTP 500');
+
+  // 2. S2 沙盒验证：snapshotInflight 在途时点手动重试可中止旧请求并复位按钮
+  {
+    const { buildMobileAppHtml } = require('../mobile-remote');
+    const html = buildMobileAppHtml();
+    const env = createDomEnv();
+    const startIdx = html.indexOf('function resetConnRetryButton()');
+    const endIdx = html.indexOf("window.addEventListener('online'", startIdx);
+    const tailLineEnd = html.indexOf('});', endIdx);
+    assert.ok(startIdx > 0 && tailLineEnd > startIdx);
+    const codeBlock = html.slice(startIdx, tailLineEnd + 3);
+
+    let reqCount = 0;
+    let abortedCount = 0;
+    const retryBtn = { disabled: false, textContent: '立即重试', onclick: null };
+    const domMap = {
+      'conn-retry-btn': retryBtn,
+      'conn-switch-btn': { onclick: null },
+      'conn-banner': { hidden: true },
+      'conn-banner-msg': { textContent: '' },
+      'status-dot': { className: 'dot' },
+      'sub-meta': { textContent: '', hidden: false },
+      'conv-title': { textContent: '' }
+    };
+    env.sandbox.$ = (id) => domMap[id] || null;
+    env.sandbox.document = { hidden: false, addEventListener: () => {} };
+    env.sandbox.window = { addEventListener: () => {} };
+    env.sandbox.location = { origin: 'http://127.0.0.1:18765', reload() {} };
+    env.sandbox.apiBase = '';
+    env.sandbox.activeSnapAbort = null;
+    env.sandbox.pollTimer = 0;
+    env.sandbox.navigatingAway = false;
+    env.sandbox.currentTargetId = '';
+    env.sandbox.selectedConversationId = '';
+    env.sandbox.latestSnap = { ok: true, busy: false, messages: [] };
+    env.sandbox.clientSyncEpoch = 0;
+    env.sandbox.authHeaders = () => ({});
+    env.sandbox.schedulePoll = () => {};
+    env.sandbox.closeTopDrawers = () => {};
+    env.sandbox.openModeSwitcherSheet = () => {};
+    env.sandbox.pickDirectFallbackHintEndpoint = () => null;
+    env.sandbox.formatKindLabel = (k) => k;
+    env.sandbox.detectKindFromOrigin = () => 'lan';
+    env.sandbox.getActiveChannelLabel = () => '局域网';
+    env.sandbox.renderModeEntryGate = () => {};
+    env.sandbox.getEffectiveDisplayConfig = () => ({ showChannelMeta: true });
+    env.sandbox.latestDisplayConfig = { showChannelMeta: true };
+    env.sandbox.renderSnapshot = (d) => { env.sandbox.latestSnap = d; };
+    env.sandbox.syncChannelPillUi = () => {};
+    env.sandbox.setConnBannerVisible = () => {};
+    env.sandbox.probeEndpointLatency = async () => ({ ok: false, ms: null });
+    env.sandbox.tryFailoverEndpoint = async () => false;
+    env.sandbox.fetchWithTimeout = (_url, _opts, _timeoutMs, ctrl) => {
+      reqCount += 1;
+      if (reqCount === 1) {
+        return new Promise((_resolve, reject) => {
+          ctrl?.signal?.addEventListener?.('abort', () => {
+            abortedCount += 1;
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, sessionId: 'sess-retry-ok', messages: [] })
+      });
+    };
+
+    vm.runInContext(codeBlock + '\nglobalThis.__fetchSnapshot = fetchSnapshot;', env.sandbox);
+    const p1 = env.sandbox.__fetchSnapshot();
+    retryBtn.onclick();
+    await new Promise((r) => setTimeout(r, 30));
+    await p1;
+    assert.equal(abortedCount, 1, '在途轮询期间手动重试必须中止卡死的旧请求');
+    assert.ok(reqCount >= 2, '手动重试必须真正发起新 /api/snapshot 请求');
+    assert.equal(retryBtn.disabled, false, '手动重试完成后按钮必须恢复可用');
+    assert.equal(retryBtn.textContent, '立即重试');
+    env.cleanup?.();
+  }
+
+  // 2.5 M3 沙盒验证：后台会话刚完成但 RPC >450ms 时先暂缓提前消费，待后台拉完再发带完整摘要的推送
+  {
+    const crypto = require('node:crypto');
+    const { createRemoteHttpHandler } = require('../mobile-remote');
+    const pushMod = require('../remote-web-push');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-m3-push-'));
+    try {
+      const uaEcdh = crypto.createECDH('prime256v1');
+      uaEcdh.generateKeys();
+      const uaAuth = crypto.randomBytes(16);
+      const sub = {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/demo-m3',
+        keys: { p256dh: pushMod.b64urlEncode(uaEcdh.getPublicKey()), auth: pushMod.b64urlEncode(uaAuth) }
+      };
+      const delivered = [];
+      const mgr = pushMod.createWebPushManager({
+        getStateFilePath: () => path.join(tmpDir, 'remote-push-state.json'),
+        debounceMs: 0,
+        dnsLookup: async () => [{ address: '142.250.190.10', family: 4 }],
+        fetchImpl: async (_url, init) => {
+          const plain = pushMod.decryptWebPushPayloadForTest(init.body, uaEcdh.getPrivateKey(), uaAuth);
+          delivered.push(JSON.parse(plain));
+          return { ok: true, status: 201 };
+        }
+      });
+      mgr.updatePrefs({ enabled: true, showPreview: true });
+      mgr.addSubscription(sub, { label: 'iPhone' });
+      let phase = 'run';
+      const handler = createRemoteHttpHandler(
+        { enabled: true, port: 18992, token: 'tok-m3', enabledChannels: { lan: true, tailscale: false, bonjour: false, tunnel: false } },
+        {
+          webPushManager: mgr,
+          fetchSnapshot: async () => ({
+            ok: true,
+            sessionId: 'active-1',
+            messages: [],
+            conversations: phase === 'run'
+              ? [{ id: 'bg-slow-1', title: '长稳编译', projectName: 'suite', status: 'running', completedUnread: false, stepCount: 10, updatedAt: 1000 }]
+              : [{ id: 'bg-slow-1', title: '长稳编译', projectName: 'suite', status: 'idle', completedUnread: true, stepCount: 12, updatedAt: 2000 }]
+          }),
+          callLanguageServer: async () => {
+            await new Promise((r) => setTimeout(r, 520));
+            return {
+              steps: [
+                { userInput: { items: [{ text: '打包' }] } },
+                { plannerResponse: { response: '后台延迟摘要：全部通过' } }
+              ]
+            };
+          }
+        }
+      );
+      const callSnap = () => new Promise((resolve) => {
+        const chunks = [];
+        handler(
+          { method: 'GET', url: '/api/snapshot?token=tok-m3', headers: { host: '127.0.0.1:18992' }, socket: { remoteAddress: '127.0.0.1' }, on(ev, cb) { if (ev === 'end') cb(); }, destroy() {} },
+          { setHeader() {}, getHeader: () => undefined, writeHead() {}, end(b) { if (b) chunks.push(Buffer.from(b)); resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } }
+        );
+      });
+      await callSnap();
+      phase = 'done';
+      const snapDone = await callSnap();
+      assert.equal(snapDone.conversations[0]._notifyHydrating, undefined, '返回给前端的快照绝不能泄漏内部 _notifyHydrating 标记');
+      assert.equal(delivered.length, 0, '450ms 超时时还在后台拉取摘要，不应先发无摘要退化推送');
+      await new Promise((r) => setTimeout(r, 700));
+      assert.equal(delivered.length, 1, '后台拉取完成后应自动补发完整推送');
+      assert.ok(delivered[0].body.includes('后台延迟摘要：全部通过'), '补发推送必须携带完整回复摘要');
+    } finally {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+
+  // 3. M2：resetToken 后清空 qrSvg 缓存（哈希键）
+  {
+    const svgBefore = renderQrSvg('http://127.0.0.1:18765/?token=demo-reset-token-1');
+    assert.ok(svgBefore.startsWith('<svg'));
+    buildRemoteInfo({
+      resetToken: true,
+      lite: true,
+      addresses: { tailscale: [], lan: [{ address: '127.0.0.1', iface: 'lo0' }], physicalLan: [{ address: '127.0.0.1', iface: 'lo0' }] },
+      hostMeta: { deviceName: 'test-mac', bonjourHost: 'test-mac.local', tailscaleDnsName: '', tailscaleRunning: false }
+    });
+    assert.match(mrSrc, /createHash\('sha256'\)\.update\(raw\)\.digest\('hex'\)/, 'renderQrSvg 应使用 SHA-256 哈希键');
+  }
+
+  // 4. S6（流式 outputTokens 更新不击穿全量）& S5（超长会话遇最新 error 回落全量不吞错）
+  {
+    const tmpCertDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-audit-s5s6-'));
+    const keyPath = path.join(tmpCertDir, 'key.pem');
+    const certPath = path.join(tmpCertDir, 'cert.pem');
+    let srv = null;
+    try {
+      execFileSync('openssl', [
+        'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', keyPath, '-out', certPath,
+        '-days', '1', '-subj', '/CN=127.0.0.1'
+      ], { stdio: 'pipe' });
+
+      const steps = [];
+      for (let i = 0; i < 1002; i++) {
+        steps.push(
+          i % 2 === 0
+            ? { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: `turn-${i}` }] } }
+            : { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: `ans-${i}` } }
+        );
+      }
+      const metaRows = [
+        {
+          stepIndices: [0, 1],
+          chatModel: {
+            modelDisplayName: 'Gemini 4 Neon (High)',
+            usage: { inputTokens: '5000', cacheReadTokens: '10000', outputTokens: '100', responseId: 'stream-call-1' },
+            chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+          }
+        }
+      ];
+      let fullTrajCalls = 0;
+      srv = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }, (req, res) => {
+        if (req.method === 'GET' && req.url === '/') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end('<html><script>window.__APP_CONFIG__ = {"csrfToken":"mock-s5s6-csrf"};</script></html>');
+          return;
+        }
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          if (req.url.endsWith('/GetCascadeTrajectory')) {
+            fullTrajCalls += 1;
+            res.end(JSON.stringify({
+              numTotalSteps: steps.length,
+              numTotalGeneratorMetadata: metaRows.length,
+              trajectory: { steps, generatorMetadata: metaRows }
+            }));
+            return;
+          }
+          if (req.url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+            const off = Number(body.generatorMetadataOffset || 0);
+            res.end(JSON.stringify({ generatorMetadata: metaRows.slice(off) }));
+            return;
+          }
+          if (req.url.endsWith('/GetCascadeTrajectorySteps')) {
+            const off = Number(body.stepOffset || 0);
+            res.end(JSON.stringify({ steps: steps.slice(off) }));
+            return;
+          }
+          res.end('{}');
+        });
+      });
+      await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+      const origin = `https://127.0.0.1:${srv.address().port}`;
+      const cid = '33333333-4444-4555-8666-777777777777';
+
+      const ts1 = await collectTurnStats(origin, cid, { force: true, cacheTtlMs: 0 });
+      assert.equal(fullTrajCalls, 1);
+      assert.equal(ts1.turns[0].outputTokens, 100);
+
+      // 流式输出原地更新 outputTokens，不应击穿 L2 回落全量 GetCascadeTrajectory
+      metaRows[0].chatModel.usage.outputTokens = '480';
+      const ts2 = await collectTurnStats(origin, cid, { cacheTtlMs: 0 });
+      assert.equal(fullTrajCalls, 1, '流式更新尾行 outputTokens 时不得击穿 L2 回退全量扫描');
+      assert.equal(ts2.turns[0].outputTokens, 480, '原地更新的 outputTokens 必须即时反映在统计中');
+      assert.notEqual(ts2.revision, ts1.revision, '流式更新后 revision 必须变化');
+
+      // S5：collect() 首轮建立基准后，若最新追加调用出现上下文溢出/报错，必须回落全量而不是倒回去捡旧成功行
+      const c1 = await collect(origin, cid, { force: true });
+      assert.equal(fullTrajCalls, 2);
+      assert.equal(c1.latest.error, '');
+      steps.push({ type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'overflow-next' }] } });
+      metaRows.push({
+        chatModel: {
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          retryInfos: [{ error: 'context window exceeded: prompt is too long' }],
+          chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000 } }
+        }
+      });
+      const c2 = await collect(origin, cid, { shortCacheTtlMs: 0 });
+      assert.equal(fullTrajCalls, 3, '新增调用末尾出现报错/溢出时必须回落全量扫描，不得粉饰成功');
+      assert.ok(c2.latest.error || c2.latest.exceeded, '回落全量后必须保留最新报错/溢出状态');
     } finally {
       if (srv) { try { srv.close(); } catch {} }
       try { fs.rmSync(tmpCertDir, { recursive: true, force: true }); } catch {}

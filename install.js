@@ -57,19 +57,20 @@ let hotEnhancerMetaCache = { sig: '', expectedEnhancerVer: '' };
 let hotPulseMetaCache = { sig: '', expectedPulseVer: '' };
 
 function readCachedAssetText(filePath) {
+  const absPath = path.resolve(filePath);
   try {
-    const st = fs.statSync(filePath);
-    const sig = `${st.mtimeMs}:${st.size}`;
-    const cached = hotAssetFileCache.get(filePath);
+    const st = fs.statSync(absPath);
+    const sig = `${absPath}|${st.mtimeMs}:${st.size}`;
+    const cached = hotAssetFileCache.get(absPath);
     if (cached && cached.sig === sig) {
       return { sig, content: cached.content, exists: true };
     }
-    const content = fs.readFileSync(filePath, 'utf8');
-    hotAssetFileCache.set(filePath, { sig, content });
+    const content = fs.readFileSync(absPath, 'utf8');
+    hotAssetFileCache.set(absPath, { sig, content });
     return { sig, content, exists: true };
   } catch {
-    hotAssetFileCache.delete(filePath);
-    return { sig: 'missing', content: '', exists: false };
+    hotAssetFileCache.delete(absPath);
+    return { sig: `${absPath}|missing`, content: '', exists: false };
   }
 }
 

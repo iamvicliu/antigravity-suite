@@ -741,21 +741,27 @@ async function startEmbeddedLiveBridge(options = {}) {
         const body = Buffer.concat(chunks).toString('utf8');
         const request = JSON.parse(body || '{}');
         if (req.url === '/record-calls') {
-          const calls = Array.isArray(request.calls) ? request.calls : [];
-          if (calls.length > MAX_RECORD_CALLS) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: `单次入账记录数超出上限（最多 ${MAX_RECORD_CALLS} 条）` }));
-            return;
-          }
-          const resCall = await recordModelCallsAsync(calls);
-          if (resCall && typeof resCall === 'object' && resCall.ok === false) {
+          try {
+            const calls = Array.isArray(request.calls) ? request.calls : [];
+            if (calls.length > MAX_RECORD_CALLS) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, error: `单次入账记录数超出上限（最多 ${MAX_RECORD_CALLS} 条）` }));
+              return;
+            }
+            const resCall = await recordModelCallsAsync(calls);
+            if (resCall && typeof resCall === 'object' && resCall.ok === false) {
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, changed: false, error: resCall.error || '入账落盘失败' }));
+              return;
+            }
+            const changed = (resCall && typeof resCall === 'object') ? !!resCall.changed : !!resCall;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: true, changed }));
+          } catch (recErr) {
+            console.error('[live-host] /record-calls error:', recErr);
             res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, changed: false, error: resCall.error || '入账落盘失败' }));
-            return;
+            res.end(JSON.stringify({ ok: false, changed: false, error: '入账处理失败，请稍后重试' }));
           }
-          const changed = (resCall && typeof resCall === 'object') ? !!resCall.changed : !!resCall;
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ ok: true, changed }));
           return;
         }
         if (req.url === '/get-settings') {

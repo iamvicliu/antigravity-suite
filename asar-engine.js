@@ -183,36 +183,49 @@ function fetchHttpJsonLoopback(port, urlPath, timeoutMs = 1500) {
   });
 }
 
+let lastKnownGoodCdpPort = null;
+
 async function resolveActiveCdpTarget(options = {}) {
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 1500;
-  const fastPorts = discoverDevToolsPorts({ fastOnly: true });
+  const discoveredFast = discoverDevToolsPorts({ fastOnly: true });
+  const fastPorts = [];
+  if (lastKnownGoodCdpPort && Number.isInteger(lastKnownGoodCdpPort)) {
+    fastPorts.push(lastKnownGoodCdpPort);
+  }
+  for (const p of discoveredFast) {
+    if (!fastPorts.includes(p)) fastPorts.push(p);
+  }
   let validCdpPort = null;
-  const probePorts = async (ports) => {
+  const probePorts = async (ports, perPortTimeoutMs) => {
     for (const port of ports) {
       try {
-        const pages = await fetchHttpJsonLoopback(port, '/json/list', timeoutMs);
+        const pages = await fetchHttpJsonLoopback(port, '/json/list', perPortTimeoutMs);
         if (!Array.isArray(pages)) continue;
         if (!validCdpPort) validCdpPort = port;
         const targets = pages.filter(
           (p) => p && p.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(String(p.url || ''))
         );
         if (targets.length > 0) {
+          lastKnownGoodCdpPort = port;
           return { port, pages, targets };
         }
       } catch {
+        if (lastKnownGoodCdpPort === port) lastKnownGoodCdpPort = null;
         // 尝试下一个候选端口（跳过内部 RPC 401/404 端口）
       }
     }
     return null;
   };
-  const fastHit = await probePorts(fastPorts);
+  const fastTimeoutMs = Math.min(timeoutMs, 600);
+  const fastHit = await probePorts(fastPorts, fastTimeoutMs);
   if (fastHit) return fastHit;
 
   const fallbackPorts = discoverDevToolsPorts().filter((p) => !fastPorts.includes(p));
   if (fallbackPorts.length > 0) {
-    const fallbackHit = await probePorts(fallbackPorts);
+    const fallbackHit = await probePorts(fallbackPorts, timeoutMs);
     if (fallbackHit) return fallbackHit;
   }
+  lastKnownGoodCdpPort = validCdpPort || null;
   return { port: validCdpPort, pages: [], targets: [] };
 }
 

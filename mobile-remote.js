@@ -1889,15 +1889,20 @@ function renderTerminalQr(url) {
 const qrSvgLruCache = new Map();
 const MAX_QR_SVG_CACHE = 32;
 
+function clearQrSvgCache() {
+  qrSvgLruCache.clear();
+}
+
 function renderQrSvg(url) {
-  const key = String(url ?? '');
+  const raw = String(url ?? '');
+  const key = crypto.createHash('sha256').update(raw).digest('hex');
   if (qrSvgLruCache.has(key)) {
     const cachedSvg = qrSvgLruCache.get(key);
     qrSvgLruCache.delete(key);
     qrSvgLruCache.set(key, cachedSvg);
     return cachedSvg;
   }
-  const grid = encodeQrCodeMatrix(key);
+  const grid = encodeQrCodeMatrix(raw);
   const size = grid.length;
   const pad = 3;
   const total = size + pad * 2;
@@ -6191,6 +6196,7 @@ function formatTrajectoryUserInput(ui) {
 
 function isQueuedTrajectoryUserStep(step) {
   if (!step || typeof step !== 'object') return false;
+  if (step.hideFromUser === true || step.hide_from_user === true) return false;
   const type = String(step.type || '');
   if (type ? type !== 'CORTEX_STEP_TYPE_USER_INPUT' : !step.userInput) return false;
   const st = String(step.status || '').trim().toUpperCase();
@@ -6637,6 +6643,9 @@ function extractPendingAgentMessagesFromUpdate(stateUpdate, options = {}) {
         ? rawStepPayload
         : (msg.step && typeof msg.step === 'object' ? msg.step : null);
       if (stepObj) {
+        if (stepObj.hideFromUser === true || stepObj.hide_from_user === true) {
+          continue;
+        }
         const stType = String(stepObj.type || stepObj.stepType || stepObj.step_type || msg.stepType || msg.step_type || '').trim();
         if (stType && stType !== 'CORTEX_STEP_TYPE_USER_INPUT' && !/^user_?input$/i.test(stType)) {
           continue;
@@ -6645,7 +6654,10 @@ function extractPendingAgentMessagesFromUpdate(stateUpdate, options = {}) {
         if (stCase && !/^user_?input$/i.test(stCase)) {
           continue;
         }
-        const hasExplicitUserInput = Boolean(stepObj.userInput || stepObj.user_input || (Array.isArray(stepObj.items) && stepObj.items.length));
+        const oneofUi = (stepObj.step?.case === 'userInput' || /^user_?input$/i.test(String(stepObj.step?.case || '')))
+          ? stepObj.step?.value
+          : null;
+        const hasExplicitUserInput = Boolean(stepObj.userInput || stepObj.user_input || oneofUi || (Array.isArray(stepObj.items) && stepObj.items.length));
         const nonUserStepKeys = [
           'plannerResponse', 'planner_response', 'runCommand', 'run_command', 'commandStatus', 'command_status',
           'codeAction', 'code_action', 'checkpoint', 'viewFile', 'view_file', 'grepSearch', 'grep_search',
@@ -6656,9 +6668,13 @@ function extractPendingAgentMessagesFromUpdate(stateUpdate, options = {}) {
           continue;
         }
       }
+      const stepOneofUi = (stepObj?.step?.case === 'userInput' || /^user_?input$/i.test(String(stepObj?.step?.case || '')))
+        ? stepObj.step?.value
+        : null;
       ui =
         msg.step?.userInput ||
         msg.step?.user_input ||
+        stepOneofUi ||
         (rawStepPayload && typeof rawStepPayload === 'object' ? (rawStepPayload.userInput || rawStepPayload.user_input) : null) ||
         msg.userInput ||
         msg.user_input ||
@@ -9960,17 +9976,18 @@ function buildMobileAppHtml() {
       border-bottom:1px solid var(--topbar-border);background:var(--topbar-bg);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
     }
     .conn-banner{
-      flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+      flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px 10px;flex-wrap:wrap;
       padding:8px 12px;background:var(--warn-card-bg);border-bottom:1px solid var(--warn-card-border);
-      color:var(--warn-card-fg);font-size:12.5px;line-height:1.4;
+      color:var(--warn-card-fg);font-size:12.5px;line-height:1.45;
     }
     .conn-banner[hidden]{display:none}
-    .conn-banner-msg{flex:1 1 180px;min-width:0;font-weight:500}
-    .conn-banner-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+    .conn-banner-msg{flex:1 1 200px;min-width:0;font-weight:500}
+    .conn-banner-actions{display:inline-flex;align-items:center;gap:8px;flex-shrink:0}
     .conn-banner-btn{
-      appearance:none;min-height:32px;padding:0 10px;border-radius:8px;font-size:12px;font-weight:600;
+      position:relative;appearance:none;min-height:34px;min-width:74px;padding:0 11px;border-radius:8px;font-size:12px;font-weight:600;
       border:1px solid var(--warn-card-border);background:var(--card);color:var(--fg-strong);cursor:pointer;white-space:nowrap;
     }
+    .conn-banner-btn::after{content:'';position:absolute;inset:-5px -2px}
     .conn-banner-btn.primary{background:var(--btn-primary-bg);border-color:transparent;color:var(--send-ready-fg)}
     .icon-btn{
       appearance:none;border:none;background:transparent;color:var(--muted);
@@ -10337,15 +10354,14 @@ function buildMobileAppHtml() {
       flex:1 1 auto;min-width:0;font-size:12.5px;color:var(--fg);line-height:1.35;
       display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;
     }
-    .queue-actions{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+    .queue-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
     .queue-op-btn,.queue-del-btn{
       position:relative;appearance:none;border:1px solid var(--border);background:transparent;color:var(--muted);
       border-radius:7px;width:24px;height:24px;flex-shrink:0;cursor:pointer;
       display:inline-flex;align-items:center;justify-content:center;font-size:12.5px;line-height:1;
     }
-    .queue-op-btn:hover{background:var(--surface-hover);color:var(--fg-strong)}
     .queue-op-btn.send:active{background:var(--accent-bg);color:var(--accent-strong-fg);border-color:var(--accent-border)}
-    .queue-del-btn::after{content:'';position:absolute;inset:-8px}
+    .queue-del-btn::after{content:'';position:absolute;inset:-6px -4px}
     .queue-del-btn:active{background:var(--surface-hover);color:var(--red)}
     .queue-op-btn:disabled,.queue-del-btn:disabled{opacity:.45;cursor:not-allowed}
     .composer-dock{
@@ -10999,7 +11015,7 @@ function buildMobileAppHtml() {
     }
     /* 鼠标设备悬停交互 */
     @media (hover:hover){
-      .icon-btn:hover,.top-panel-btn:hover,.fv-up-btn:hover,.fv-row:hover,.conn-banner-btn:hover,.channel-pill:hover{background:var(--surface-hover);color:var(--fg)}
+      .icon-btn:hover,.top-panel-btn:hover,.fv-up-btn:hover,.fv-row:hover,.conn-banner-btn:hover,.channel-pill:hover,.queue-op-btn:hover{background:var(--surface-hover);color:var(--fg)}
       .channel-pill.is-offline:hover{filter:brightness(1.06);color:var(--risk-fg)}
       .conn-banner-btn.primary:hover{filter:brightness(1.08)}
       .empty-state-btn:hover{filter:brightness(1.08);border-color:var(--accent)}
@@ -11234,14 +11250,14 @@ function buildMobileAppHtml() {
     @media (max-width:430px){
       .icon-btn{height:36px;min-width:36px;padding:0 4px}
       .conv-project-badge{max-width:46%;font-size:10.5px;padding:1px 6px}
-      .channel-pill{height:28px;padding:0 8px;gap:4px;font-size:11px}
+      .channel-pill{height:30px;padding:0 8px;gap:4px;font-size:11px}
       .top-panel-btn{height:32px;padding:0 7px;gap:3px;font-size:11px}
       .quota-pill{height:32px;padding:0 7px;font-size:11px}
     }
     @media (max-width:360px){
       .topbar{padding:6px 8px;column-gap:5px;row-gap:5px}
       .icon-btn{height:36px;min-width:36px;padding:0 3px}
-      .channel-pill{height:30px;padding:0 7px;gap:4px;font-size:10.5px}
+      .channel-pill{height:28px;padding:0 7px;gap:4px;font-size:10.5px}
       .topbar-actions{gap:4px;padding-top:4px}
       .top-panel-btn{height:32px;padding:0 6px;gap:2px;font-size:10.5px;border-radius:8px}
       #btn-usage-panel{min-width:32px;padding:0 6px;justify-content:center}
@@ -13660,13 +13676,14 @@ function buildMobileAppHtml() {
       const msg = String(rawMsg || '').trim();
       const fb = String(fallbackMsg || '加载失败，请稍后重试');
       if (!msg) return fb;
-      if (/channel_disabled|403|forbidden/i.test(msg)) return '当前连接通道未启用或无权访问该路径，请检查电脑端设置';
+      if (/channel_disabled|403|forbidden/i.test(msg)) return '当前连接方式未启用或无权访问，请检查电脑端设置';
       if (/404|ENOENT|no such file/i.test(msg)) return '找不到目标路径或文件，可能已被移动或删除';
       if (/EACCES|permission/i.test(msg)) return '没有访问该路径的权限，请检查系统目录权限';
-      if (/aborted|AbortError|timeout|timed out/i.test(msg)) return '请求超时，可能是当前网络较慢或电脑端忙，请重试';
-      if (/Failed to fetch|NetworkError|Load failed|fetch/i.test(msg)) return '无法连接电脑端，请检查网络或切换连接方式后重试';
+      if (/aborted|AbortError|timeout|timed out|ETIMEDOUT/i.test(msg)) return '请求超时，可能是当前网络较慢或电脑端忙，请重试';
+      if (/ECONNREFUSED|ECONNRESET|socket hang up|ConnectError|UNAVAILABLE|Failed to fetch|NetworkError|Load failed|fetch/i.test(msg)) return '无法连接电脑端，请检查网络或切换连接方式后重试';
       if (/^HTTP\\s*5\\d\\d/i.test(msg)) return '电脑端服务暂时异常，请稍后重试';
       if (/^HTTP\\s*\\d+/i.test(msg)) return fb + '，请检查连接后重试';
+      if (!/[\\u4e00-\\u9fff]/.test(msg) && /^[\\x20-\\x7E\\r\\n\\t]+$/.test(msg)) return fb;
       return msg;
     }
 
@@ -13722,6 +13739,14 @@ function buildMobileAppHtml() {
       return p >= 50 ? 'var(--green)' : (p >= 20 ? 'var(--amber)' : 'var(--red)');
     }
 
+    function resetConnRetryButton() {
+      const retryBtnEl = $('conn-retry-btn');
+      if (retryBtnEl) {
+        retryBtnEl.disabled = false;
+        retryBtnEl.textContent = '立即重试';
+      }
+    }
+
     let snapshotInflight = false;
     let snapshotSeq = 0;
     let activeNavAbort = null;
@@ -13732,6 +13757,9 @@ function buildMobileAppHtml() {
       if (activeSnapAbort) {
         try { activeSnapAbort.abort(); } catch {}
         activeSnapAbort = null;
+      }
+      if (!opts?.keepRetryBusy) {
+        resetConnRetryButton();
       }
       if (!opts || (!opts.skipReschedule && !opts.skipSchedule)) {
         schedulePoll();
@@ -14753,20 +14781,24 @@ function buildMobileAppHtml() {
         if (msgElBanner) msgElBanner.textContent = msg;
       }
       el.hidden = !visible;
+      for (const boxId of ['context-drawer', 'usage-drawer', 'quota-drawer']) {
+        const box = $(boxId);
+        if (box && !box.hidden) positionTopDrawer(box);
+      }
     }
 
     function renderSnapshot(snap, opts) {
       if (!snap || snap.ok === false) {
         $('status-dot').className = 'dot err';
         syncChannelPillUi('offline');
-        $('conv-title').textContent = snap?.error || '连接异常';
+        $('conv-title').textContent = humanizeRemoteError(snap?.error, '连接暂时异常');
         subMetaNoticeActive = true;
         if ($('sub-meta')) {
           $('sub-meta').textContent = '连接异常 · 点击切换连接方式';
           $('sub-meta').hidden = !getEffectiveDisplayConfig(latestSnap).showChannelMeta;
         }
         if (latestSnap) {
-          setConnBannerVisible(true, humanizeRemoteError(snap?.error, '与电脑端的连接暂时异常，可点击重试或切换连接方式'));
+          setConnBannerVisible(true, humanizeRemoteError(snap?.error, '与电脑端的连接暂时异常（电脑上任务不受影响），可点击重试或切换连接方式'));
         }
         return false;
       }
@@ -16598,11 +16630,14 @@ function buildMobileAppHtml() {
     let pendingFastRetryMs = 0;
 
     async function fetchSnapshot(opts) {
-      if (snapshotInflight) return;
+      const isManualRetry = Boolean(opts && opts.manualRetry);
+      if (snapshotInflight) {
+        if (!isManualRetry) return;
+        invalidateInflightSnapshotPolls({ skipReschedule: true, keepRetryBusy: true });
+      }
       snapshotInflight = true;
       const mySeq = ++snapshotSeq;
       const fetchStartEpoch = ++clientSyncEpoch;
-      const isManualRetry = Boolean(opts && opts.manualRetry);
       const qs = [];
       if (currentTargetId) qs.push('targetId=' + encodeURIComponent(currentTargetId));
       if (selectedConversationId) qs.push('conversationId=' + encodeURIComponent(selectedConversationId));
@@ -16640,8 +16675,10 @@ function buildMobileAppHtml() {
           const curProbe = curActiveUrl ? await probeEndpointLatency({ url: curActiveUrl, kind: curKind }, 1500) : null;
           if (mySeq !== snapshotSeq) return;
           if (curProbe && curProbe.ok) {
+            $('status-dot').className = 'dot busy';
+            syncChannelPillUi('connecting');
             if (snapshotFailStreak >= 3) {
-              setConnBannerVisible(true, '电脑端响应较慢，正在自动重试…');
+              setConnBannerVisible(true, '电脑端响应较慢（任务仍在运行），正在自动重试…');
             }
             pendingFastRetryMs = 1500;
             return;
@@ -16650,11 +16687,16 @@ function buildMobileAppHtml() {
         const canRunFailover = isManualRetry || isChannelDisabled || !latestSnap || (Date.now() - lastFailoverAt) >= 30000;
         if (canRunFailover) {
           syncChannelPillUi('connecting');
-          $('sub-meta').textContent = '连接中断 · 正在切换可用通道…';
+          if ($('sub-meta')) {
+            $('sub-meta').textContent = '连接中断 · 正在切换连接方式…';
+            if (typeof getEffectiveDisplayConfig === 'function') {
+              $('sub-meta').hidden = !getEffectiveDisplayConfig(latestSnap).showChannelMeta;
+            }
+          }
           if (latestSnap) {
-            setConnBannerVisible(true, '与电脑端的连接已断开，正在尝试切换可用通道…');
+            setConnBannerVisible(true, '与电脑端暂时断联（电脑上任务不受影响），正在尝试切换连接方式…');
           } else {
-            renderModeEntryGate('正在自动尝试备用通道，也可直接点击已开启的方式立即进入：');
+            renderModeEntryGate('正在自动尝试备用连接方式，也可直接点击已开启的方式立即进入：');
           }
           lastFailoverAt = Date.now();
           const switched = await tryFailoverEndpoint();
@@ -16679,27 +16721,36 @@ function buildMobileAppHtml() {
         if (navigatingAway || mySeq !== snapshotSeq) return;
         $('status-dot').className = 'dot err';
         syncChannelPillUi('offline');
-        $('sub-meta').textContent = '连接中断，点击可切换连接方式';
+        if ($('sub-meta')) {
+          $('sub-meta').textContent = '连接中断，点击可切换连接方式';
+          if (typeof getEffectiveDisplayConfig === 'function') {
+            $('sub-meta').hidden = !getEffectiveDisplayConfig(latestSnap).showChannelMeta;
+          }
+        }
         const fallbackHintEp = pickDirectFallbackHintEndpoint();
         const isCurrentQuickTunnel = String(apiBase || location.origin || '').toLowerCase().includes('.trycloudflare.com');
         if (latestSnap) {
           const bannerHint = isCurrentQuickTunnel
             ? (fallbackHintEp
-                ? ('当前临时隧道域名可能已随电脑热更新/重启/休眠失效，建议点击右侧「切换连接方式」切往 ' + formatKindLabel(fallbackHintEp.kind) + '，或回电脑端重新扫码')
-                : '当前临时隧道域名为一次性地址，电脑热更新/重启/休眠后旧网址会失效，请回电脑端「远程」重新扫码获取新地址')
+                ? ('当前临时地址可能已在电脑更新/重启/休眠后失效（电脑上任务不受影响），建议点击「切换连接方式」切往 ' + formatKindLabel(fallbackHintEp.kind) + '，或回电脑端重新扫码')
+                : '当前临时地址为一次性网址，电脑重启、更新或休眠后旧网址会失效（电脑上任务不受影响），请回电脑端「远程」重新扫码获取新地址')
             : (fallbackHintEp
-                ? ('当前通道 (' + getActiveChannelLabel() + ') 已断开，建议点击右侧「切换连接方式」切往 ' + formatKindLabel(fallbackHintEp.kind))
-                : '与电脑端连接已断开，可点击重试或切换连接方式');
+                ? ('当前连接方式 (' + getActiveChannelLabel() + ') 已断开（电脑上任务不受影响），建议点击「切换连接方式」切往 ' + formatKindLabel(fallbackHintEp.kind))
+                : '与电脑端暂时断联（电脑上任务不受影响），可点击重试或切换连接方式');
           setConnBannerVisible(true, bannerHint);
         } else {
-          renderModeEntryGate('当前入口暂未连通，请点击下方已开启的连接方式直接进入：');
+          renderModeEntryGate('当前连接方式暂未连通，请点击下方已开启的方式直接进入：');
         }
       } finally {
         if (mySeq === snapshotSeq) {
           snapshotInflight = false;
           activeSnapAbort = null;
-          const retryBtnEl = $('conn-retry-btn');
-          if (retryBtnEl) { retryBtnEl.disabled = false; retryBtnEl.textContent = '立即重试'; }
+          if (typeof resetConnRetryButton === 'function') {
+            resetConnRetryButton();
+          } else {
+            const retryBtnEl = $('conn-retry-btn');
+            if (retryBtnEl) { retryBtnEl.disabled = false; retryBtnEl.textContent = '立即重试'; }
+          }
           schedulePoll();
         }
       }
@@ -23631,15 +23682,21 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     const elapsed = Date.now() - usageAttemptedAt;
     const waitMs = Math.max(0, 500 - elapsed);
     if (waitMs > 0) {
+      let timerId = null;
       try {
         const data = await Promise.race([
           usageRefreshPromise,
-          new Promise((resolve) => setTimeout(() => resolve(null), waitMs))
+          new Promise((resolve) => {
+            timerId = setTimeout(() => resolve(null), waitMs);
+            if (typeof timerId.unref === 'function') timerId.unref();
+          })
         ]);
         if (data && typeof data === 'object') {
           return extractCompactUsageSummary(data);
         }
-      } catch {}
+      } catch {} finally {
+        if (timerId) clearTimeout(timerId);
+      }
     }
     return cachedUsageData ? extractCompactUsageSummary(cachedUsageData) : null;
   };
@@ -23654,13 +23711,13 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
   const convConfirmedTurnCache = new Map();
   const convNotifyInflightMap = new Map();
   const convNotifyNegCache = new Map();
-  const rememberConvNotifyNeg = (turnKey, nowTs = Date.now()) => {
+  const rememberConvNotifyNeg = (turnKey, ttlMs = 12000, nowTs = Date.now()) => {
     if (!turnKey) return;
     if (convNotifyNegCache.size >= 500 && !convNotifyNegCache.has(turnKey)) {
       const oldest = convNotifyNegCache.keys().next().value;
       if (oldest !== undefined) convNotifyNegCache.delete(oldest);
     }
-    convNotifyNegCache.set(turnKey, nowTs);
+    convNotifyNegCache.set(turnKey, { at: nowTs, until: nowTs + Math.max(500, Number(ttlMs) || 12000) });
   };
 
   const rememberConfirmedTurn = (cid, updatedAt, stepCount) => {
@@ -23901,16 +23958,20 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       if (isPreviewCacheMatch(cached, c)) continue;
       const negKey = `${c.id}::${Math.max(0, Number(c.stepCount) || 0)}::${Math.floor(Number(c.updatedAt) || 0)}`;
       if (maxWaitMs > 0 && convNotifyInflightMap.has(negKey)) continue;
-      const negAt = convNotifyNegCache.get(negKey);
-      if (negAt && (nowHydrate - negAt) < 12000) continue;
+      const negEntry = convNotifyNegCache.get(negKey);
+      const negUntil = typeof negEntry === 'number' ? (negEntry + 12000) : Number(negEntry?.until || 0);
+      if (negUntil && nowHydrate < negUntil) continue;
       if (isPendingTransition) priorityFetch.push(c);
       else secondaryFetch.push(c);
     }
     const toFetch = priorityFetch.concat(secondaryFetch);
+    const pendingHydrateKeys = new Set();
+    let timedOut = false;
 
     if (toFetch.length > 0 && allowPreview) {
       const fetchTailPreviewForConv = async (c) => {
         const turnKey = `${c.id}::${Math.max(0, Number(c.stepCount) || 0)}::${Math.floor(Number(c.updatedAt) || 0)}`;
+        const isPendingTrans = pendingSet.has(c.id);
         if (convNotifyInflightMap.has(turnKey)) {
           return await convNotifyInflightMap.get(turnKey);
         }
@@ -23952,7 +24013,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               }
             }
             if (!tailSteps.length) {
-              rememberConvNotifyNeg(turnKey);
+              rememberConvNotifyNeg(turnKey, isPendingTrans ? 2000 : 12000);
               return;
             }
             if (totalSteps > 0) {
@@ -23971,7 +24032,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               waitingSummary: waitPrev
             });
           } catch {
-            rememberConvNotifyNeg(turnKey);
+            rememberConvNotifyNeg(turnKey, isPendingTrans ? 2000 : 12000);
           } finally {
             if (convNotifyInflightMap.get(turnKey) === job) {
               convNotifyInflightMap.delete(turnKey);
@@ -23979,6 +24040,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           }
         })();
         convNotifyInflightMap.set(turnKey, job);
+        if (isPendingTrans) pendingHydrateKeys.add(c.id);
         await job;
       };
 
@@ -23989,12 +24051,45 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           const nextConv = toFetch[fetchCursor++];
           await fetchTailPreviewForConv(nextConv);
         }
-      }));
+      })).catch(() => {});
       if (maxWaitMs > 0) {
-        await Promise.race([
-          fetchAllPromise,
-          new Promise((resolve) => setTimeout(resolve, maxWaitMs))
-        ]);
+        let raceTimerId = null;
+        try {
+          await Promise.race([
+            fetchAllPromise,
+            new Promise((resolve) => {
+              raceTimerId = setTimeout(() => { timedOut = true; resolve(); }, maxWaitMs);
+              if (typeof raceTimerId.unref === 'function') raceTimerId.unref();
+            })
+          ]);
+        } finally {
+          if (raceTimerId) clearTimeout(raceTimerId);
+        }
+        if (timedOut && pendingHydrateKeys.size > 0) {
+          void fetchAllPromise.then(() => {
+            const hydratedLaterOnly = convList
+              .filter((item) => item && pendingHydrateKeys.has(item.id))
+              .map((item) => {
+                const cachedLater = convNotifyPreviewCache.get(item.id);
+                if (!isPreviewCacheMatch(cachedLater, item)) return item;
+                return {
+                  ...item,
+                  ...(cachedLater.stepCount > 0 ? { stepCount: cachedLater.stepCount } : {}),
+                  ...(cachedLater.turnSig ? { turnSig: cachedLater.turnSig } : {}),
+                  ...(cachedLater.lastReplyPreview ? { lastReplyPreview: cachedLater.lastReplyPreview } : {}),
+                  ...(cachedLater.waitingSummary ? { waitingSummary: cachedLater.waitingSummary } : {})
+                };
+              });
+            try {
+              if (hydratedLaterOnly.length > 0) {
+                const resObs = webPushManager.observeCatalogItems(hydratedLaterOnly, Date.now(), { skipMissingPrune: true });
+                if (resObs.completedUnreadCount > lastCompletedUnreadCount) {
+                  lastCompletedUnreadCount = resObs.completedUnreadCount;
+                }
+              }
+            } catch {}
+          });
+        }
       } else {
         await fetchAllPromise;
       }
@@ -24021,6 +24116,10 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         else delete out.lastReplyPreview;
         if (waitPrev) out.waitingSummary = waitPrev;
         else delete out.waitingSummary;
+        const turnKeyNow = `${c.id}::${Math.max(0, Number(c.stepCount) || 0)}::${Math.floor(Number(c.updatedAt) || 0)}`;
+        if (!replyPrev && !waitPrev && pendingSet.has(c.id) && (convNotifyInflightMap.has(turnKeyNow) || (timedOut && pendingHydrateKeys.has(c.id)))) {
+          out._notifyHydrating = true;
+        }
       } else {
         delete out.lastReplyPreview;
         delete out.replyPreview;
@@ -24095,12 +24194,25 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       tailscaleCustomHost: config.tailscaleCustomHost
     });
     const activeConvId = snap.activeConversationId || snap.sessionId || '';
-    const convList = Array.isArray(snap.conversations) ? snap.conversations : [];
-    const { completedUnreadCount } = webPushManager.observeCatalogItems(convList);
+    const rawConvList = Array.isArray(snap.conversations) ? snap.conversations : [];
+    const convListForPush = rawConvList.filter((c) => !(c && c._notifyHydrating));
+    const { completedUnreadCount } = convListForPush.length < rawConvList.length
+      ? {
+          completedUnreadCount: computeCompletedUnreadCount(rawConvList),
+          ...(convListForPush.length > 0 ? webPushManager.observeCatalogItems(convListForPush, Date.now(), { skipMissingPrune: true }) : {})
+        }
+      : webPushManager.observeCatalogItems(rawConvList);
+    const cleanConvList = rawConvList.map((c) => {
+      if (!c || !c._notifyHydrating) return c;
+      const copy = { ...c };
+      delete copy._notifyHydrating;
+      return copy;
+    });
     lastCompletedUnreadCount = completedUnreadCount;
     const pushPubInfo = typeof webPushManager?.getPublicInfo === 'function' ? webPushManager.getPublicInfo() : null;
     const out = {
       ...snap,
+      ...(Array.isArray(snap.conversations) ? { conversations: cleanConvList } : {}),
       activeConversationId: activeConvId,
       completedUnreadCount,
       hosts: snapInfo.hosts,
@@ -24215,7 +24327,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-    const HTML_CSP = "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob: http: https:; frame-src 'self' blob: data:; connect-src 'self' http: https:; base-uri 'none'; frame-ancestors 'none'";
+    const HTML_CSP = "default-src 'self'; script-src 'unsafe-inline'; worker-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob: http: https:; frame-src 'self' blob: data:; connect-src 'self' http: https:; base-uri 'none'; frame-ancestors 'none'";
     const remoteIp = req.socket?.remoteAddress || '';
     if (!isAllowedPrivateAddress(remoteIp)) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -27426,7 +27538,11 @@ function collectFusedEndpointDescriptor(port, tunnelStatus = null, enabledChanne
 }
 
 function buildRemoteInfo({ resetToken = false, tunnelStatus = null, addresses = null, hostMeta = null, lite = false } = {}) {
+  const prevToken = trackedDeviceToken;
   const cfg = loadOrCreateRemoteConfig({ resetToken });
+  if (resetToken || (prevToken && cfg.token && prevToken !== cfg.token)) {
+    clearQrSvgCache();
+  }
   if (resetToken) {
     pairedDevicesMap.clear();
     remoteClientSessions.clear();
@@ -27769,6 +27885,7 @@ module.exports = {
   encodeQrCodeMatrix,
   renderTerminalQr,
   renderQrSvg,
+  clearQrSvgCache,
   buildMobileAppHtml,
   buildManifestJson,
   buildServiceWorkerJs,

@@ -834,7 +834,7 @@ function createWebPushManager(options = {}) {
     return pending;
   }
 
-  function observeCatalogItems(items, nowMs = Date.now()) {
+  function observeCatalogItems(items, nowMs = Date.now(), callOpts = {}) {
     const list = Array.isArray(items) ? items : [];
     const completedUnreadCount = computeCompletedUnreadCount(list);
     const events = [];
@@ -850,6 +850,7 @@ function createWebPushManager(options = {}) {
 
     const st = loadState();
     const activeIds = new Set();
+    const skipPrune = Boolean(callOpts?.skipMissingPrune || options.skipMissingPrune);
     for (const c of list) {
       if (!c || !c.id) continue;
       activeIds.add(c.id);
@@ -918,9 +919,11 @@ function createWebPushManager(options = {}) {
       }));
     }
 
-    for (const id of prevStatusMap.keys()) {
-      if (!activeIds.has(id)) {
-        prevStatusMap.delete(id);
+    if (!skipPrune) {
+      for (const id of prevStatusMap.keys()) {
+        if (!activeIds.has(id)) {
+          prevStatusMap.delete(id);
+        }
       }
     }
     while (lastTurnKeySent.size > 500) {

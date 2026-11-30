@@ -7660,7 +7660,7 @@ function closeAllDropdowns(exceptWrap = null) {
     const hasIpc = typeof window !== 'undefined' && typeof window.contextMeterAPI?.saveSettings === 'function';
     const hasLive = typeof window !== 'undefined' && Boolean(window.__AGContextMeterLive?.port);
     if (!hasIpc && !hasLive) {
-      showPlanSaveFeedback(false, '未连接持久化服务，无法保存');
+      showPlanSaveFeedback(false, '未连接本地服务，暂时无法保存设置');
       return { ok: false, error: 'NO_HOST_BRIDGE' };
     }
 
@@ -7676,7 +7676,7 @@ function closeAllDropdowns(exceptWrap = null) {
           body: JSON.stringify({ ...payload, email, saveSeq: thisSeq })
         });
         if (!resp.ok) {
-          showPlanSaveFeedback(false, `HTTP ${resp.status}`);
+          showPlanSaveFeedback(false, '保存设置失败，请稍后重试');
           return { ok: false, error: `HTTP ${resp.status}` };
         }
         res = await resp.json().catch(() => null);
@@ -7721,7 +7721,7 @@ function closeAllDropdowns(exceptWrap = null) {
       return res;
     } catch (err) {
       if (thisSeq >= currentSaveSeq) {
-        showPlanSaveFeedback(false, err?.message || '持久化异常');
+        showPlanSaveFeedback(false, '保存设置时发生异常，请稍后重试');
       }
       return { ok: false, error: err?.message || '持久化异常' };
     }
@@ -10516,6 +10516,10 @@ function closeAllDropdowns(exceptWrap = null) {
     }
 
     ANTIGRAVITY_TOKEN_DATA.rawPayload = payload;
+    if (payload.revision) ANTIGRAVITY_TOKEN_DATA.revision = String(payload.revision);
+    if (payload.accountKey !== undefined) {
+      ANTIGRAVITY_TOKEN_DATA.accountKey = payload.accountKey ? String(payload.accountKey) : '';
+    }
 
     const core = typeof __AGContextMeterCore !== 'undefined' ? __AGContextMeterCore : null;
     const todayStr = formatLocalYmd(new Date());
@@ -10759,7 +10763,7 @@ function closeAllDropdowns(exceptWrap = null) {
         }
       }
       if (changed || hasFinalCall) {
-        void syncTokenHistoryFromHost(false);
+        schedulePostRecordHistorySync();
       }
     } catch (err) {
       console.warn('Context Meter: 调用入账发生异常', err);
@@ -10837,8 +10841,25 @@ function closeAllDropdowns(exceptWrap = null) {
 
   let historySyncBusy = false;
   let pendingHistoryForce = false;
+  let postRecordHistorySyncTimer = null;
+  let lastPostRecordHistorySyncAt = 0;
+  function schedulePostRecordHistorySync() {
+    if (state.disposed || postRecordHistorySyncTimer) return;
+    const elapsed = Date.now() - lastPostRecordHistorySyncAt;
+    const delayMs = elapsed >= 15000 ? 800 : Math.max(800, 15000 - elapsed);
+    postRecordHistorySyncTimer = setTimeout(() => {
+      postRecordHistorySyncTimer = null;
+      if (state.disposed) return;
+      lastPostRecordHistorySyncAt = Date.now();
+      void syncTokenHistoryFromHost(false);
+    }, delayMs);
+  }
   async function syncTokenHistoryFromHost(force = false) {
     if (state.disposed) return;
+    if (force && postRecordHistorySyncTimer) {
+      clearTimeout(postRecordHistorySyncTimer);
+      postRecordHistorySyncTimer = null;
+    }
     if (historySyncBusy) {
       if (force) {
         pendingHistoryForce = true;
@@ -10861,8 +10882,10 @@ function closeAllDropdowns(exceptWrap = null) {
         }
       } else if (typeof window !== 'undefined' && window.__AGContextMeterLive?.port) {
         const live = window.__AGContextMeterLive;
-        const knownRevision = (!force && ANTIGRAVITY_TOKEN_DATA?.revision) ? String(ANTIGRAVITY_TOKEN_DATA.revision) : '';
-        const knownAccountKey = (!force && ANTIGRAVITY_TOKEN_DATA?.accountKey) ? String(ANTIGRAVITY_TOKEN_DATA.accountKey) : '';
+        const cachedRev = ANTIGRAVITY_TOKEN_DATA?.revision || ANTIGRAVITY_TOKEN_DATA?.rawPayload?.revision || window.__AGContextMeterHistory?.revision || '';
+        const cachedAccKey = ANTIGRAVITY_TOKEN_DATA?.accountKey ?? ANTIGRAVITY_TOKEN_DATA?.rawPayload?.accountKey ?? window.__AGContextMeterHistory?.accountKey ?? '';
+        const knownRevision = (!force && cachedRev) ? String(cachedRev) : '';
+        const knownAccountKey = (!force && cachedAccKey) ? String(cachedAccKey) : '';
         const r = await fetch(`http://127.0.0.1:${live.port}/token-history`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-AG-Context-Token': live.token },
@@ -12469,7 +12492,7 @@ function shouldShowApiRefCost() {
       else if (window.__AGContextMeterLive) {
         const live = window.__AGContextMeterLive, controller = new AbortController(); state.controllers.add(controller);
         const timeout = setTimeout(() => controller.abort(), 180000);
-        try { const response = await fetch(`http://127.0.0.1:${live.port}/scan`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AG-Context-Token': live.token }, body: JSON.stringify({ id, force }), signal: controller.signal }); if (!response.ok) throw new Error(`扫描接口 HTTP ${response.status}`); result = await response.json(); }
+        try { const response = await fetch(`http://127.0.0.1:${live.port}/scan`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AG-Context-Token': live.token }, body: JSON.stringify({ id, force }), signal: controller.signal }); if (!response.ok) throw new Error('刷新会话统计失败，稍后将自动重试'); result = await response.json(); }
         finally { clearTimeout(timeout); state.controllers.delete(controller); }
       } else throw new Error('完整重启 Antigravity 后启用附件扫描');
       if (generation !== state.generation || state.disposed) return;
@@ -12504,13 +12527,20 @@ function shouldShowApiRefCost() {
       }
       state.latest = withStepError(state.latest);
       renderFiles(result.data.session);
-    } catch (e) { if (generation === state.generation && !state.disposed) state.scanError = e.message; }
+    } catch (e) {
+      if (generation === state.generation && !state.disposed) {
+        const rawErrMsg = String(e?.message || '').trim();
+        state.scanError = (!rawErrMsg || /^(?:Failed to fetch|NetworkError|Load failed|AbortError|TypeError|HTTP\s*\d+)/i.test(rawErrMsg))
+          ? '刷新会话统计失败，稍后将自动重试'
+          : rawErrMsg;
+      }
+    }
     finally {
       if (generation === state.generation && !state.disposed) {
         state.scanBusy = false;
         const stepCntNow = Number(state.scan?.latest?.stepCount || state.scan?.session?.steps || state.latest?.stepCount || 0);
         const fgScanIntervalMs = stepCntNow >= 1000 ? 180000 : 20000;
-        state.scanNext = Date.now() + (document.hidden ? 60000 : (state.scanError && !state.scan ? 4000 : fgScanIntervalMs));
+        state.scanNext = Date.now() + (document.hidden ? Math.max(60000, fgScanIntervalMs) : (state.scanError && !state.scan ? 4000 : fgScanIntervalMs));
         render();
       }
     }
@@ -17270,6 +17300,10 @@ function shouldShowApiRefCost() {
     snapshot: () => ({ route: state.route, count: state.count, latest: state.latest, scan: state.scan, requestError: state.requestError, scanError: state.scanError, scanBusy: state.scanBusy, layoutMode: state.layoutMode, sessionCalls: state.sessionCalls, sessionCostTotal: state.sessionCostTotal }),
     dispose() {
       state.disposed = true;
+      if (postRecordHistorySyncTimer) {
+        clearTimeout(postRecordHistorySyncTimer);
+        postRecordHistorySyncTimer = null;
+      }
       for (const controller of state.controllers) controller.abort();
       clearInterval(timer);
       if (layoutRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(layoutRaf);

@@ -74,7 +74,7 @@
       }
     } catch {}
   };
-  let remotePairState = { loading: false, tunnelBusy: false, tunnelPendingAction: '', error: '', data: null, copiedAt: 0, selectedChannelKey: loadSavedRemoteChannelKey(), tunnelConfigOpen: false, tunnelPollTimer: null, draftHost: null, draftToken: '' };
+  let remotePairState = { loading: false, loadingLite: false, pendingFullRefresh: false, pendingResetToken: false, tunnelBusy: false, tunnelPendingAction: '', error: '', data: null, copiedAt: 0, selectedChannelKey: loadSavedRemoteChannelKey(), tunnelConfigOpen: false, tunnelPollTimer: null, draftHost: null, draftToken: '' };
   let fileEditorState = {
     active: false,
     fileUri: '',
@@ -2483,8 +2483,8 @@
       );
       const quickTunnelHintHtml = showQuickTunnelHint
         ? `<div id="ag-rp-quick-tunnel-hint" class="ag-rp-hint">${escapeHtml(tr(
-          '提示：免登录临时隧道域名为一次性地址，电脑热更新、live 重载、重启或休眠断网后旧网址会永久失效并更换新域名；长期使用建议优先选 Tailscale HTTPS，或在「远程设置」绑定固定域名。',
-          'Note: Quick Tunnel uses a one-time URL that permanently expires on live reload, restart, or sleep. For a permanent URL, prefer Tailscale HTTPS or bind a fixed domain in Remote Settings.'
+          '提示：免登录临时隧道域名为一次性地址，电脑重启、更新插件或休眠断网后旧网址会失效并更换新域名；长期使用建议优先选 Tailscale HTTPS，或在「远程设置」绑定固定域名。',
+          'Note: Quick Tunnel uses a one-time URL that permanently expires on update, restart, or sleep. For a permanent URL, prefer Tailscale HTTPS or bind a fixed domain in Remote Settings.'
         ))}</div>`
         : '';
 
@@ -2504,7 +2504,9 @@
 
       const qrOrEmptyHtml = safeQr
         ? `<div class="ag-rp-qr">${safeQr}</div>`
-        : `<div class="ag-rp-status">${escapeHtml(tr('未启用任何连接方式，请在统一设置中开启', 'No active channels — enable one in Suite Settings'))}</div>`;
+        : (ep.activeUrl
+            ? `<div class="ag-rp-status"><span class="ag-rp-spin" aria-hidden="true"></span><span>${escapeHtml(tr('正在生成配对二维码…', 'Generating pairing QR code…'))}</span></div>`
+            : `<div class="ag-rp-status">${escapeHtml(tr('未启用任何连接方式，请在统一设置中开启', 'No active channels — enable one in Suite Settings'))}</div>`);
 
       bodyHtml = `
         ${qrOrEmptyHtml}
@@ -2560,9 +2562,36 @@
     });
   }
 
+  function mergeLiteRemotePairData(prevData, nextData) {
+    if (!nextData || typeof nextData !== 'object') return nextData;
+    if (!prevData || typeof prevData !== 'object') return nextData;
+    if (prevData.token && nextData.token && prevData.token !== nextData.token) return nextData;
+    const merged = { ...nextData };
+    if (!merged.qrSvg && prevData.qrSvg && prevData.url === merged.url) {
+      merged.qrSvg = prevData.qrSvg;
+    }
+    if (Array.isArray(merged.channels) && Array.isArray(prevData.channels)) {
+      merged.channels = merged.channels.map((ch) => {
+        if (!ch || typeof ch !== 'object' || ch.qrSvg) return ch;
+        const prevCh = prevData.channels.find((p) => p && p.key === ch.key && p.url && p.url === ch.url);
+        return prevCh?.qrSvg ? { ...ch, qrSvg: prevCh.qrSvg } : ch;
+      });
+    }
+    return merged;
+  }
+
   async function refreshRemotePairInfo(resetToken = false, opts = {}) {
-    if (disposed || remotePairState.loading) return remotePairState;
+    const isLite = Boolean(opts?.lite) && !resetToken;
+    if (disposed) return remotePairState;
+    if (remotePairState.loading) {
+      if (!isLite) {
+        remotePairState.pendingFullRefresh = true;
+        if (resetToken) remotePairState.pendingResetToken = true;
+      }
+      return remotePairState;
+    }
     remotePairState.loading = true;
+    remotePairState.loadingLite = isLite;
     remotePairState.error = '';
     const nodes = ensureQuotaStylesAndNodes();
     if (remotePopoverOpen && nodes?.remotePopover) {
@@ -2572,7 +2601,7 @@
     try {
       const res = await postToLiveHost('/remote-info', {
         resetToken: Boolean(resetToken),
-        lite: Boolean(opts?.lite)
+        lite: isLite
       });
       if (res && res.disabled) {
         remotePairState.data = null;
@@ -2581,15 +2610,19 @@
           'Mobile remote access is disabled via startup flags'
         );
       } else if (res && res.ok && res.data) {
-        remotePairState.data = res.data;
+        remotePairState.data = isLite
+          ? mergeLiteRemotePairData(remotePairState.data, res.data)
+          : res.data;
         if (resetToken) showQuickToast(tr('已生成新配对密钥，旧链接已失效', 'New pair token generated; old links revoked'));
       } else {
-        remotePairState.error = tr('请确认 Antigravity 后台伴侣服务正在运行', 'Ensure Antigravity companion service is running');
+        remotePairState.error = tr('连接本地服务失败，请确认 Antigravity 处于运行状态后重试', 'Failed to reach local service, ensure Antigravity is running');
       }
     } catch (err) {
-      remotePairState.error = err?.message || tr('获取配对二维码失败', 'Failed to fetch pairing QR code');
+      try { console.warn('AG Enhancer: refreshRemotePairInfo failed', err); } catch {}
+      remotePairState.error = tr('获取配对二维码失败，请稍后重试', 'Failed to fetch pairing QR code, please retry');
     } finally {
       remotePairState.loading = false;
+      remotePairState.loadingLite = false;
       updateRemoteBtnLanguage({ skipRender: true });
       const curNodes = ensureQuotaStylesAndNodes();
       if (remotePopoverOpen && curNodes?.remotePopover) {
@@ -2597,6 +2630,12 @@
         positionRemotePopover();
       }
       scheduleTunnelStartingPoll();
+      if (!disposed && remotePairState.pendingFullRefresh) {
+        const needReset = Boolean(remotePairState.pendingResetToken);
+        remotePairState.pendingFullRefresh = false;
+        remotePairState.pendingResetToken = false;
+        void refreshRemotePairInfo(needReset, { lite: false });
+      }
     }
     return remotePairState;
   }
@@ -10749,7 +10788,11 @@
   }
 
   function renderTurnFootersForPage(turns) {
-    if (!turnFooterStatsEnabled || !Array.isArray(turns) || !turns.length) return;
+    if (!turnFooterStatsEnabled) return;
+    if (!Array.isArray(turns) || !turns.length) {
+      clearTurnFooterUi();
+      return;
+    }
     if (!document.querySelectorAll) return;
     ensureDocStyle();
 
@@ -10861,7 +10904,7 @@
     if (!force && typeof document !== 'undefined' && document.hidden) return;
     const cid = getSessionIdFromLocation() || '';
     if (lastTurnFooterCid && cid !== lastTurnFooterCid) {
-      hideTurnFooterTooltip();
+      clearTurnFooterUi();
       turnStatsPollIntervalMs = 5000;
       lastTurnStatsFetchAt = 0;
     }
@@ -11684,8 +11727,11 @@
         return arr.filter((item) => {
           if (!item || typeof item !== 'object') return false;
           if (item.hideFromUser === true || item.hide_from_user === true) return false;
+          const itemType = String(item.type || '').trim();
+          if (itemType && itemType !== 'CORTEX_STEP_TYPE_USER_INPUT' && !/^user_?input$/i.test(itemType)) return false;
           const step = item.step || item.userInput || item;
           if (!step || typeof step !== 'object') return false;
+          if (step.hideFromUser === true || step.hide_from_user === true) return false;
           if (step.systemMessage != null || step.system_message != null) return false;
           const stType = String(step.type || step.stepType || step.step_type || '').trim();
           if (stType && stType !== 'CORTEX_STEP_TYPE_USER_INPUT' && !/^user_?input$/i.test(stType)) return false;
@@ -11864,7 +11910,8 @@
         || fiberItems[entries.length]
         || fiberItems[rowIdx]
         || null;
-      const finalText = fiberRec?.text || rawTxt || '';
+      const rawFinalText = fiberRec?.text || rawTxt || '';
+      const finalText = /^(?:<SYSTEM_MESSAGE>|<CONTEXT_SUMMARY>)/i.test(rawFinalText) ? '' : rawFinalText;
       const finalImgs = imgs.length ? imgs : (fiberRec?.images || []);
       const domAttachments = imgs.map((im, imIdx) => {
         const mimeMatch = im.src.match(/^data:([^;,\s]+);base64,/i);
