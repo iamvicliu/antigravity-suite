@@ -2782,6 +2782,19 @@ function isInternalHiddenTrajectory(traj) {
   );
 }
 
+function isAuthoritativeTrajectoryResponse(trajRes) {
+  if (!trajRes || typeof trajRes !== 'object' || Array.isArray(trajRes)) return false;
+  if (trajRes.ok === false || trajRes.error || trajRes.failed === true) return false;
+  if (trajRes.stale === true || trajRes.fromCache === true || trajRes.cached === true) return false;
+  if (trajRes.partial === true || trajRes.truncated === true || trajRes.hasMore === true) return false;
+  if (trajRes.filtered === true || trajRes.projectId) return false;
+  if (trajRes.nextPageToken || trajRes.nextCursor || trajRes.cursor || Number(trajRes.offset || 0) > 0) return false;
+  const summaries = trajRes.trajectorySummaries || trajRes.trajectories || null;
+  if (!summaries || typeof summaries !== 'object' || Array.isArray(summaries)) return false;
+  if (trajRes.total !== undefined && Number(trajRes.total) > Object.keys(summaries).length) return false;
+  return Object.keys(summaries).length > 0;
+}
+
 function isOrderableProjectId(rawId) {
   const id = String(rawId || '').trim();
   if (!id || id === 'ungrouped' || id === 'swarm/swarm_board' || INTERNAL_EMPTY_PROJECT_IDS.has(id) || isSyntheticProjectId(id)) {
@@ -2811,6 +2824,7 @@ function createSessionCatalogStore() {
       subagentIds: Array.from(store.subagentIds).sort(),
       subagentRoots: Object.fromEntries(store.subagentRoots),
       subagentStates: Object.fromEntries(store.subagentStates),
+      subagentsByRoot: store.subagentsByRoot instanceof Map ? Object.fromEntries(store.subagentsByRoot) : {},
       sideQuestionIds: Array.from(store.sideQuestionIds || []).sort(),
       sideQuestionParents: store.sideQuestionParents instanceof Map ? Object.fromEntries(store.sideQuestionParents) : {},
       sideQuestionsByParent: store.sideQuestionsByParent instanceof Map ? Object.fromEntries(store.sideQuestionsByParent) : {},
@@ -2875,6 +2889,19 @@ function createSessionCatalogStore() {
           }
         }
       }
+      const subagentsByRoot = new Map();
+      if (saved?.subagentsByRoot && typeof saved.subagentsByRoot === 'object') {
+        for (const [rid, arr] of Object.entries(saved.subagentsByRoot)) {
+          if (!rid || !Array.isArray(arr) || !arr.length) continue;
+          const clean = arr.filter((sa) => sa && sa.id).slice(0, 50).map((sa) => {
+            const sid = String(sa.id);
+            subagentIds.add(sid);
+            subagentRoots.set(sid, String(rid));
+            return { ...sa, id: sid, rootId: String(rid) };
+          });
+          if (clean.length) subagentsByRoot.set(String(rid), clean);
+        }
+      }
       const sideQuestionIds = new Set(Array.isArray(saved?.sideQuestionIds) ? saved.sideQuestionIds.map((x) => String(x || '').trim()).filter(Boolean) : []);
       const sideQuestionParents = new Map();
       if (saved?.sideQuestionParents && typeof saved.sideQuestionParents === 'object') {
@@ -2933,11 +2960,13 @@ function createSessionCatalogStore() {
         subagentIds,
         subagentRoots,
         subagentStates,
+        subagentsByRoot,
         sideQuestionIds,
         sideQuestionParents,
         sideQuestionsByParent,
         lastSig: '',
         lastActiveSessionId: '',
+        lastAuthoritativeTrajAt: 0,
         catalogRevision: ''
       };
       registryByDir.set(dir, entry);
@@ -2996,7 +3025,7 @@ function createSessionCatalogStore() {
     const customConnect = options.localApiConnect || globalThis.__AG_REMOTE_TEST_API__;
     const nowMs = Date.now();
     if (!customConnect && !options.bypassCache && !options.bypassCatalogCache && trajCache.data && nowMs - trajCache.at < 2000) {
-      return trajCache.data;
+      return { ...trajCache.data, fromCache: true };
     }
 
     try {
@@ -3030,16 +3059,34 @@ function createSessionCatalogStore() {
       }
       const trajRes = batch?.trajRes || null;
       const listProjRes = batch?.listProjRes || null;
-      const hasSummaries = Boolean(trajRes && trajRes.trajectorySummaries && typeof trajRes.trajectorySummaries === 'object');
+      const trajSucceeded = Boolean(
+        trajRes &&
+        typeof trajRes === 'object' &&
+        !Array.isArray(trajRes) &&
+        trajRes.ok !== false &&
+        !trajRes.error &&
+        trajRes.failed !== true
+      );
+      const hasSummaries = Boolean(
+        trajSucceeded &&
+        trajRes.trajectorySummaries &&
+        typeof trajRes.trajectorySummaries === 'object' &&
+        !Array.isArray(trajRes.trajectorySummaries)
+      );
       const hasListProjects = Boolean(listProjRes && Array.isArray(listProjRes.projectIds));
+      const fetchedAt = Date.now();
+      const trajAuthoritative = Boolean(hasSummaries && isAuthoritativeTrajectoryResponse(trajRes));
       const data = {
         trajOk: hasSummaries,
         listOk: hasListProjects,
+        authoritative: trajAuthoritative,
+        fromCache: false,
+        fetchedAt,
         summaries: hasSummaries ? trajRes.trajectorySummaries : {},
         projectIds: hasListProjects ? listProjRes.projectIds : []
       };
       if (!customConnect && hasSummaries && hasListProjects) {
-        trajCache.at = Date.now();
+        trajCache.at = fetchedAt;
         trajCache.data = data;
       }
       return data;
@@ -3264,7 +3311,16 @@ function createSessionCatalogStore() {
     for (const c of (Array.isArray(snap.conversations) ? snap.conversations : [])) {
       if (c && c.id) snapConvMap.set(String(c.id), c);
     }
-    const summaries = trajData?.summaries || {};
+    const summaries = (
+      trajData &&
+      trajData.trajOk === true &&
+      trajData.ok !== false &&
+      !trajData.error &&
+      trajData.failed !== true &&
+      trajData.summaries &&
+      typeof trajData.summaries === 'object' &&
+      !Array.isArray(trajData.summaries)
+    ) ? trajData.summaries : {};
     const waitingStepIds = await probeRunningTrajectoriesForWaiting(summaries, options);
     const sqParentFromAnnotations = new Map();
     const sqTitleFromAnnotations = new Map();
@@ -3296,6 +3352,7 @@ function createSessionCatalogStore() {
 
     const rootTrajs = new Map();
     const subagentRollup = new Map();
+    const freshSubagentsByRoot = new Map();
     const freshSideQuestionsByParent = new Map();
     const candidateIds = new Set([...store.map.keys(), ...Object.keys(summaries), ...snapConvMap.keys()]);
     const seenSubIds = new Set();
@@ -3377,6 +3434,24 @@ function createSessionCatalogStore() {
           const modMs = Math.max(parseIsoTimestampMs(t?.lastModifiedTime), parseIsoTimestampMs(sc?.timeKey), Number(prevSub?.updatedAt) || 0);
           if (modMs > prevRoll.maxUpdatedAt) prevRoll.maxUpdatedAt = modMs;
           subagentRollup.set(rootId, prevRoll);
+          if (!childArchived) {
+            if (!freshSubagentsByRoot.has(rootId)) freshSubagentsByRoot.set(rootId, []);
+            const prevSubList = store.subagentsByRoot?.get?.(rootId) || [];
+            const prevSubItem = prevSubList.find((x) => x && x.id === cid);
+            const subRole = String(t?.trajectoryMetadata?.subagentRole || t?.trajectoryMetadata?.subagentType || prevSubItem?.role || '').trim();
+            const subTitle = String(t?.annotations?.title || t?.summary || subRole || sc?.title || prevSubItem?.title || `子代理 ${cid.slice(0, 8)}`).trim().slice(0, 100);
+            freshSubagentsByRoot.get(rootId).push({
+              id: cid,
+              rootId,
+              parentId: String(t?.trajectoryMetadata?.parentConversationId || sc?.parentConversationId || rootId).trim(),
+              title: subTitle,
+              role: subRole,
+              status: childStatus,
+              statusLabel: statusToLabel(childStatus),
+              stepCount: Math.max(0, Number(t?.stepCount ?? sc?.stepCount ?? prevSubItem?.stepCount ?? 0) || 0),
+              updatedAt: modMs || Number(prevSubItem?.updatedAt) || Date.now()
+            });
+          }
         }
         store.map.delete(cid);
         continue;
@@ -3388,7 +3463,45 @@ function createSessionCatalogStore() {
     const nowMs = Date.now();
     const trajFetchedOk = Boolean(trajData && trajData.trajOk === true);
 
+    if (store.subagentsByRoot instanceof Map) {
+      const sortSubList = (arr) => arr.sort((a, b) => {
+        const rank = (s) => (s === 'waiting' ? 0 : (s === 'running' ? 1 : 2));
+        const dr = rank(a.status) - rank(b.status);
+        if (dr !== 0) return dr;
+        return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+      });
+      if (trajFetchedOk) {
+        const nextSubByRoot = new Map();
+        const allSubRoots = new Set([...freshSubagentsByRoot.keys(), ...store.subagentsByRoot.keys()]);
+        for (const rid of allSubRoots) {
+          const freshList = freshSubagentsByRoot.get(rid) || [];
+          const byId = new Map(freshList.map((sa) => [sa.id, sa]));
+          for (const prevSa of (store.subagentsByRoot.get(rid) || [])) {
+            if (!prevSa || !prevSa.id || byId.has(prevSa.id)) continue;
+            const saSum = summaries[prevSa.id];
+            const saArchived = saSum?.annotations?.archived === true;
+            const ageMs = nowMs - (Number(prevSa.updatedAt) || 0);
+            if (!saArchived && !saSum && ageMs >= 0 && ageMs < 60 * 60 * 1000) {
+              byId.set(prevSa.id, prevSa);
+            }
+          }
+          const merged = sortSubList(Array.from(byId.values())).slice(0, 50);
+          if (merged.length) nextSubByRoot.set(rid, merged);
+        }
+        store.subagentsByRoot = nextSubByRoot;
+      } else if (freshSubagentsByRoot.size > 0) {
+        for (const [rid, freshList] of freshSubagentsByRoot.entries()) {
+          const byId = new Map((store.subagentsByRoot.get(rid) || []).filter((x) => x && x.id).map((x) => [x.id, x]));
+          for (const sa of freshList) byId.set(sa.id, sa);
+          store.subagentsByRoot.set(rid, sortSubList(Array.from(byId.values())).slice(0, 50));
+        }
+      }
+    }
+
     if (trajFetchedOk) {
+      if (trajData?.authoritative === true && trajData?.fromCache !== true && Number(trajData?.fetchedAt) > 0) {
+        store.lastAuthoritativeTrajAt = Number(trajData.fetchedAt);
+      }
       const nextSqByParent = new Map();
       const allParents = new Set([...freshSideQuestionsByParent.keys(), ...store.sideQuestionsByParent.keys()]);
       for (const pid of allParents) {
@@ -3976,15 +4089,41 @@ function createSessionCatalogStore() {
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 0;
     const activeSessionId = String(options.activeSessionId ?? store.lastActiveSessionId ?? '').trim();
 
-    const { items: allItems, catalogRevision } = buildActiveCatalogItems(store, activeSessionId, null);
+    const { items: activeItems, catalogRevision } = buildActiveCatalogItems(store, activeSessionId, null);
+    let allItems = activeItems;
+    if (options.includeArchived === true) {
+      const archivedItems = [];
+      for (const c of store.map.values()) {
+        if (!c || !c.archived || store.subagentIds.has(c.id) || store.sideQuestionIds?.has(c.id)) continue;
+        archivedItems.push({
+          id: c.id,
+          title: c.title,
+          active: false,
+          projectId: c.projectId || 'ungrouped',
+          projectName: c.projectName || '未归属项目',
+          archived: true,
+          status: c.status || 'unknown',
+          updatedAt: Number(c.updatedAt) || 0
+        });
+      }
+      if (archivedItems.length > 0) {
+        allItems = activeItems.concat(archivedItems);
+      }
+    }
     const items = projectId ? allItems.filter((c) => c.projectId === projectId) : allItems;
     const total = items.length;
     const sliced = limit > 0 ? items.slice(offset, offset + limit) : items.slice(offset);
+    const isUnfilteredUnpaginated = !projectId && offset === 0 && limit === 0 && sliced.length === total;
+    const authoritativeAt = Number(store.lastAuthoritativeTrajAt) || 0;
     return {
       ok: true,
       total,
       offset,
       hasMore: offset + sliced.length < total,
+      filtered: Boolean(projectId),
+      partial: Boolean(!isUnfilteredUnpaginated || offset + sliced.length < total),
+      complete: Boolean(isUnfilteredUnpaginated && options.includeArchived === true && authoritativeAt > 0),
+      authoritativeAt,
       catalogRevision,
       conversations: sliced
     };
@@ -4598,6 +4737,9 @@ function createSessionCatalogStore() {
     if (store.lastActiveSessionId === cid) {
       store.lastActiveSessionId = '';
     }
+    if (store.subagentsByRoot?.delete?.(cid)) {
+      removedSub = true;
+    }
     if (hadItem || removedSub) {
       store.lastSig = '';
       const { catalogRevision: nextRev } = buildActiveCatalogItems(store, store.lastActiveSessionId || '', null);
@@ -4618,6 +4760,25 @@ function createSessionCatalogStore() {
     };
   }
 
+  function listSubagentsForRoot(rootId, options = {}) {
+    const rid = String(rootId || '').trim();
+    if (!rid) return [];
+    const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
+    return (store.subagentsByRoot?.get?.(rid) || []).map((sa) => ({ ...sa }));
+  }
+
+  function assertSubagentOwnership(subId, parentId, options = {}) {
+    const sid = String(subId || '').trim();
+    const pid = String(parentId || '').trim();
+    if (!sid || !pid || sid === pid) return false;
+    const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
+    const mappedRoot = store.subagentRoots?.get?.(sid);
+    if (mappedRoot && mappedRoot === pid) return true;
+    const list = store.subagentsByRoot?.get?.(pid);
+    if (Array.isArray(list) && list.some((sa) => sa && sa.id === sid)) return true;
+    return false;
+  }
+
   return {
     enrichSnapshot,
     listConversations,
@@ -4625,6 +4786,8 @@ function createSessionCatalogStore() {
     invalidateWaitingProbe,
     markViewed,
     setConversationUnread,
+    listSubagentsForRoot,
+    assertSubagentOwnership,
     isSideQuestionId,
     getSideQuestionsForParent,
     upsertSideQuestion,
@@ -7601,6 +7764,352 @@ function readSafeTextFilePreview(rawPath, options = {}) {
   };
 }
 
+const BUILTIN_SLASH_COMMANDS = Object.freeze([
+  { id: 'cmd-btw', label: '/btw', insertText: '/btw ', description: '旁路提问（不打断主对话）', category: 'command' },
+  { id: 'cmd-compact', label: '/compact', insertText: '/compact ', description: '压缩当前对话上下文', category: 'command' },
+  { id: 'cmd-plan', label: '/plan', insertText: '/plan ', description: '进入分步规划后再执行', category: 'command' },
+  { id: 'cmd-goal', label: '/goal', insertText: '/goal ', description: '深度持续执行直至目标完成', category: 'command' },
+  { id: 'cmd-schedule', label: '/schedule', insertText: '/schedule ', description: '设置定时或周期后台任务', category: 'command' },
+  { id: 'cmd-browser', label: '/browser', insertText: '/browser ', description: '调用内置浏览器操作网页', category: 'command' },
+  { id: 'cmd-grill-me', label: '/grill-me', insertText: '/grill-me ', description: '交互式追问对齐方案细节', category: 'command' },
+  { id: 'cmd-teamwork', label: '/teamwork', insertText: '/teamwork ', description: '多代理协同拆解并行任务', category: 'command' },
+  { id: 'cmd-learn', label: '/learn', insertText: '/learn ', description: '沉淀偏好与规则到长期记忆', category: 'command' },
+  { id: 'cmd-boost', label: '/boost', insertText: '/boost ', description: '深度思考与多视角严格验证', category: 'command' }
+]);
+
+const COMPOSER_RULE_BASENAMES = new Set(['agents.md', 'claude.md', '.cursorrules', 'gemini.md']);
+const slashSkillsCache = { key: '', at: 0, items: [] };
+const workspaceFilesCache = { key: '', at: 0, items: [] };
+
+function parseMarkdownFrontmatterMeta(filePath, fallbackName) {
+  let name = String(fallbackName || '').trim();
+  let description = '';
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(4096);
+      const n = fs.readSync(fd, buf, 0, 4096, 0);
+      const text = buf.toString('utf8', 0, n);
+      const fmMatch = text.match(/^---\r?\n([\s\S]{1,2048}?)\r?\n---/);
+      if (fmMatch) {
+        const lines = fmMatch[1].split(/\r?\n/);
+        for (const line of lines) {
+          const m = line.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/);
+          if (!m) continue;
+          const k = m[1].toLowerCase();
+          const v = m[2].trim().replace(/^['"]|['"]$/g, '');
+          if (k === 'name' && v) name = v;
+          else if (k === 'description' && v) description = v;
+        }
+      }
+      if (!description) {
+        const bodyLine = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').split(/\r?\n/).find((l) => l.trim() && !l.trim().startsWith('#'));
+        if (bodyLine) description = bodyLine.trim().slice(0, 72);
+      }
+    } finally {
+      try { fs.closeSync(fd); } catch {}
+    }
+  } catch {}
+  return { name, description: description.slice(0, 96) };
+}
+
+function collectSlashSkillItems(scopedRoots = [], options = {}) {
+  const homeDir = String(options.homeDir || os.homedir() || '').trim();
+  const rootList = Array.isArray(scopedRoots) ? scopedRoots.filter(Boolean) : [];
+  const cacheKey = `${homeDir}\n${rootList.join('|')}`;
+  const now = Date.now();
+  if (slashSkillsCache.key === cacheKey && now - slashSkillsCache.at < 15000) {
+    return slashSkillsCache.items;
+  }
+  const collected = [];
+  const seenLabels = new Set();
+  const pushEntry = (rawName, desc, category, source) => {
+    const cleanName = String(rawName || '').trim().replace(/^\/+/, '').replace(/\s+/g, '-');
+    if (!cleanName || cleanName.length > 64) return;
+    const label = `/${cleanName}`;
+    const lower = label.toLowerCase();
+    if (seenLabels.has(lower)) return;
+    seenLabels.add(lower);
+    collected.push({
+      id: `${category}-${cleanName}`,
+      label,
+      insertText: `${label} `,
+      description: String(desc || '').trim() || (category === 'workflow' ? '工作流指令' : '技能指令'),
+      category,
+      detail: source || ''
+    });
+  };
+
+  const isSensitiveResolvedPath = (resolvedPath, rawName = '') => {
+    if (!resolvedPath) return true;
+    const base = path.basename(resolvedPath);
+    if (SENSITIVE_MEDIA_DIR_RE.test(resolvedPath)) return true;
+    if (SENSITIVE_MEDIA_FILE_RE.test(base) || (rawName && SENSITIVE_MEDIA_FILE_RE.test(rawName))) return true;
+    if (isSensitiveHostPath(resolvedPath, options)) return true;
+    return false;
+  };
+
+  const scanSkillsDir = (skillsDir, allowedBase, sourceLabel) => {
+    if (!skillsDir || !fs.existsSync(skillsDir)) return;
+    let realDir = '';
+    try {
+      realDir = fs.realpathSync(skillsDir);
+      if (allowedBase && !(realDir === allowedBase || realDir.startsWith(allowedBase + path.sep))) return;
+      if (isSensitiveResolvedPath(realDir)) return;
+      const entries = fs.readdirSync(realDir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (collected.length >= 60) break;
+        if (!ent || ent.name.startsWith('.')) continue;
+        if (SENSITIVE_MEDIA_DIR_RE.test(ent.name)) continue;
+        const skillSub = path.join(realDir, ent.name);
+        let realSub = '';
+        try {
+          realSub = fs.realpathSync(skillSub);
+          if (!(realSub === realDir || realSub.startsWith(realDir + path.sep))) continue;
+          if (isSensitiveResolvedPath(realSub, ent.name)) continue;
+          if (!fs.statSync(realSub).isDirectory()) continue;
+        } catch { continue; }
+        const skillMd = path.join(realSub, 'SKILL.md');
+        try {
+          const realMd = fs.realpathSync(skillMd);
+          if (!(realMd === realSub || realMd.startsWith(realSub + path.sep))) continue;
+          if (isSensitiveResolvedPath(realMd, 'SKILL.md')) continue;
+          if (!fs.statSync(realMd).isFile()) continue;
+          const meta = parseMarkdownFrontmatterMeta(realMd, ent.name);
+          pushEntry(meta.name, meta.description, 'skill', sourceLabel);
+        } catch {}
+      }
+    } catch {}
+  };
+
+  const scanWorkflowsDir = (wfDir, allowedBase, sourceLabel) => {
+    if (!wfDir || !fs.existsSync(wfDir)) return;
+    try {
+      const realDir = fs.realpathSync(wfDir);
+      if (allowedBase && !(realDir === allowedBase || realDir.startsWith(allowedBase + path.sep))) return;
+      if (isSensitiveResolvedPath(realDir)) return;
+      const entries = fs.readdirSync(realDir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (collected.length >= 60) break;
+        if (!ent || ent.name.startsWith('.') || !ent.name.endsWith('.md')) continue;
+        if (SENSITIVE_MEDIA_FILE_RE.test(ent.name)) continue;
+        const wfPath = path.join(realDir, ent.name);
+        try {
+          const realWf = fs.realpathSync(wfPath);
+          if (!(realWf === realDir || realWf.startsWith(realDir + path.sep))) continue;
+          if (isSensitiveResolvedPath(realWf, ent.name)) continue;
+          if (!fs.statSync(realWf).isFile()) continue;
+          const base = ent.name.replace(/\.md$/i, '');
+          const meta = parseMarkdownFrontmatterMeta(realWf, base);
+          pushEntry(base, meta.description, 'workflow', sourceLabel);
+        } catch {}
+      }
+    } catch {}
+  };
+
+  for (const r of rootList) {
+    let realRoot = '';
+    try { realRoot = fs.realpathSync(r); } catch { continue; }
+    if (SENSITIVE_MEDIA_DIR_RE.test(realRoot) || isSensitiveHostPath(realRoot, options)) continue;
+    scanSkillsDir(path.join(realRoot, '.agents', 'skills'), realRoot, '项目技能');
+    scanSkillsDir(path.join(realRoot, '.agent', 'skills'), realRoot, '项目技能');
+    scanWorkflowsDir(path.join(realRoot, '.agents', 'workflows'), realRoot, '工作流');
+    scanWorkflowsDir(path.join(realRoot, '.agent', 'workflows'), realRoot, '工作流');
+  }
+  if (homeDir) {
+    let realHome = '';
+    try { realHome = fs.realpathSync(homeDir); } catch {}
+    if (realHome) {
+      scanSkillsDir(path.join(realHome, '.agents', 'skills'), realHome, '全局技能');
+      scanWorkflowsDir(path.join(realHome, '.agents', 'workflows'), realHome, '全局工作流');
+    }
+  }
+  slashSkillsCache.key = cacheKey;
+  slashSkillsCache.at = now;
+  slashSkillsCache.items = collected;
+  return collected;
+}
+
+function collectScopedWorkspaceFiles(scopedRoots = [], options = {}) {
+  const rootList = Array.isArray(scopedRoots) ? scopedRoots.filter(Boolean) : [];
+  if (!rootList.length) return [];
+  const cacheKey = rootList.join('|');
+  const now = Date.now();
+  if (workspaceFilesCache.key === cacheKey && now - workspaceFilesCache.at < 10000) {
+    return workspaceFilesCache.items;
+  }
+  const results = [];
+  const MAX_FILES = 250;
+  const MAX_DEPTH = 4;
+  const multiRoot = rootList.length > 1;
+  for (const rootDir of rootList) {
+    if (results.length >= MAX_FILES) break;
+    let realRoot = '';
+    try {
+      realRoot = fs.realpathSync(rootDir);
+      if (!fs.statSync(realRoot).isDirectory()) continue;
+      if (SENSITIVE_MEDIA_DIR_RE.test(realRoot) || isSensitiveHostPath(realRoot, options)) continue;
+    } catch { continue; }
+    const rootPrefix = multiRoot ? `${path.basename(realRoot)}/` : '';
+    const walk = (dirPath, relDir, depth) => {
+      if (results.length >= MAX_FILES || depth > MAX_DEPTH) return;
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      } catch { return; }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const ent of entries) {
+        if (results.length >= MAX_FILES) break;
+        if (!ent || !ent.name || ent.name === '.' || ent.name === '..') continue;
+        if (TREE_HIDDEN_NOISE_DIRS.has(ent.name)) continue;
+        if (ent.name.startsWith('.') && ent.name !== '.agents' && ent.name !== '.agent' && ent.name !== '.cursorrules') continue;
+        const fullPath = path.join(dirPath, ent.name);
+        let realItem = '';
+        let st = null;
+        try {
+          realItem = fs.realpathSync(fullPath);
+          if (!(realItem === realRoot || realItem.startsWith(realRoot + path.sep))) continue;
+          if (SENSITIVE_MEDIA_DIR_RE.test(realItem) || SENSITIVE_MEDIA_FILE_RE.test(ent.name) || SENSITIVE_MEDIA_FILE_RE.test(path.basename(realItem)) || isSensitiveHostPath(realItem, options)) continue;
+          st = fs.statSync(realItem);
+        } catch { continue; }
+        const relPath = relDir ? `${relDir}/${ent.name}` : ent.name;
+        if (st.isDirectory()) {
+          walk(realItem, relPath, depth + 1);
+        } else if (st.isFile()) {
+          const lowerRel = relPath.toLowerCase();
+          const lowerName = ent.name.toLowerCase();
+          const isRule = COMPOSER_RULE_BASENAMES.has(lowerName)
+            || /(?:^|\/)\.(?:agents|agent)\/rules\//i.test(lowerRel);
+          results.push({
+            relPath: rootPrefix + relPath,
+            name: ent.name,
+            isRule,
+            rootName: path.basename(realRoot)
+          });
+        }
+      }
+    };
+    walk(realRoot, '', 0);
+  }
+  workspaceFilesCache.key = cacheKey;
+  workspaceFilesCache.at = now;
+  workspaceFilesCache.items = results;
+  return results;
+}
+
+function rankComposerQueryMatch(queryLower, primaryText, secondaryText = '') {
+  if (!queryLower) return 1;
+  const p = String(primaryText || '').toLowerCase();
+  const s = String(secondaryText || '').toLowerCase();
+  if (p === queryLower) return 100;
+  if (p.startsWith(queryLower)) return 80;
+  if (p.includes(queryLower)) return 50;
+  if (s.includes(queryLower)) return 25;
+  return 0;
+}
+
+function buildComposerCompletions(params = {}, options = {}) {
+  const mode = String(params.mode || '').trim().toLowerCase() === 'mention' ? 'mention' : 'slash';
+  const rawQ = String(params.q || '').trim().slice(0, 120);
+  const qLower = rawQ.toLowerCase();
+  const categoryRaw = String(params.category || 'all').trim().toLowerCase();
+  const category = (categoryRaw === 'file' || categoryRaw === 'conversation' || categoryRaw === 'rule') ? categoryRaw : 'all';
+
+  if (mode === 'slash') {
+    const candidates = [];
+    const seen = new Set();
+    const addCandidate = (item) => {
+      if (!item || !item.label) return;
+      const key = String(item.label).toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push(item);
+    };
+    BUILTIN_SLASH_COMMANDS.forEach(addCandidate);
+    collectSlashSkillItems(options.scopedRoots || [], options).forEach(addCandidate);
+    const quickList = Array.isArray(options.quickPrompts) ? options.quickPrompts : [];
+    for (const qp of quickList) {
+      const txt = String(qp?.text || '').trim();
+      if (!txt.startsWith('/')) continue;
+      const cmdTok = txt.split(/\s+/)[0];
+      addCandidate({
+        id: `qp-${cmdTok.slice(1)}`,
+        label: cmdTok,
+        insertText: txt.endsWith(' ') ? txt : `${txt} `,
+        description: String(qp?.label || cmdTok).trim(),
+        category: 'command',
+        detail: '快捷口令'
+      });
+    }
+    const ranked = [];
+    for (const it of candidates) {
+      const score = rankComposerQueryMatch(qLower, it.label.replace(/^\//, ''), `${it.description || ''} ${it.detail || ''}`);
+      if (score <= 0) continue;
+      ranked.push({ score, item: it });
+    }
+    ranked.sort((a, b) => (b.score - a.score) || a.item.label.localeCompare(b.item.label));
+    return {
+      ok: true,
+      mode: 'slash',
+      q: rawQ,
+      items: ranked.slice(0, 30).map((r) => r.item)
+    };
+  }
+
+  const candidates = [];
+  const wantFiles = category === 'all' || category === 'file';
+  const wantRules = category === 'all' || category === 'rule';
+  const wantConvs = category === 'all' || category === 'conversation';
+
+  if (wantFiles || wantRules) {
+    const files = collectScopedWorkspaceFiles(options.scopedRoots || [], options);
+    for (const f of files) {
+      if (f.isRule && !wantRules) continue;
+      if (!f.isRule && !wantFiles) continue;
+      const cat = f.isRule ? 'rule' : 'file';
+      const item = {
+        id: `${cat}:${f.relPath}`,
+        category: cat,
+        label: f.name,
+        description: f.relPath,
+        insertText: `@${f.relPath} `,
+        detail: f.isRule ? '规则/说明' : (f.rootName || '文件')
+      };
+      const score = rankComposerQueryMatch(qLower, f.name, f.relPath) + (f.isRule ? 5 : 0);
+      if (score > 0) candidates.push({ score, item });
+    }
+  }
+
+  if (wantConvs) {
+    const convs = Array.isArray(options.conversations) ? options.conversations : [];
+    for (const c of convs.slice(0, 50)) {
+      if (!c || !c.id || c.archived || c.isSubagent || c.isSideQuestion) continue;
+      const title = String(c.title || c.id.slice(0, 8)).trim();
+      const proj = String(c.projectName || '').trim();
+      const item = {
+        id: `conv:${c.id}`,
+        category: 'conversation',
+        label: title,
+        description: proj ? `${proj} · 历史对话` : '历史对话',
+        insertText: `@${title} `,
+        conversationId: c.id,
+        detail: proj || '对话'
+      };
+      const score = rankComposerQueryMatch(qLower, title, proj);
+      if (score > 0) candidates.push({ score, item });
+    }
+  }
+
+  candidates.sort((a, b) => (b.score - a.score) || a.item.label.localeCompare(b.item.label));
+  return {
+    ok: true,
+    mode: 'mention',
+    category,
+    q: rawQ,
+    items: candidates.slice(0, 40).map((r) => r.item)
+  };
+}
+
 const SAFE_INLINE_IMAGE_MIME_RE = /^image\/(?:png|jpeg|jpg|webp|gif)$/i;
 const MAX_INLINE_IMAGE_DATA_URL_CHARS = 512 * 1024;
 
@@ -8976,6 +9485,251 @@ function extractMessagesFromTrajectorySteps(steps, options = {}) {
   }
   flushPendingThoughtsOnly('end');
   return messages;
+}
+
+function parseStepTimestampMs(step, fallbackMs = 0) {
+  const candidates = [
+    step?.metadata?.createdAt,
+    step?.metadata?.timestamp,
+    step?.createdAt,
+    step?.timestamp,
+    step?.metadata?.updatedAt
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw > 1e12 ? raw : raw * 1000;
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      const ms = Date.parse(raw);
+      if (Number.isFinite(ms) && ms > 0) return ms;
+    }
+  }
+  return fallbackMs;
+}
+
+function parseToolCallArgsObj(call) {
+  const raw = call?.args ?? call?.arguments ?? call?.argumentsJson;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {}
+  }
+  return {};
+}
+
+function extractSubagentsAndTasksFromSteps(steps, options = {}) {
+  const nowMs = Number(options.nowMs) > 0 ? Number(options.nowMs) : Date.now();
+  if (!Array.isArray(steps) || !steps.length) {
+    return { subagentHints: [], backgroundTasks: [] };
+  }
+  const subagentHints = [];
+  const tasksById = new Map();
+  const taskList = [];
+  let seq = 0;
+
+  const upsertTask = (rec) => {
+    const key = rec.taskId || `step-${rec.stepIndex}-${seq++}`;
+    const prev = tasksById.get(key);
+    if (prev) {
+      Object.assign(prev, rec);
+    } else {
+      const entry = { ...rec, taskId: key };
+      tasksById.set(key, entry);
+      taskList.push(entry);
+    }
+  };
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object') continue;
+    const type = String(step.type || '').trim();
+    const stepStatus = String(step.status || '').trim();
+    const isStepActive = stepStatus === 'CORTEX_STEP_STATUS_RUNNING' || stepStatus === 'CORTEX_STEP_STATUS_WAITING';
+    const isStepError = stepStatus === 'CORTEX_STEP_STATUS_ERROR';
+    const startedAtMs = parseStepTimestampMs(step, 0);
+
+    // 1. 直接子代理/调度/命令步骤字段
+    if (type === 'CORTEX_STEP_TYPE_SUBAGENT' || step.subagent) {
+      const sa = step.subagent || {};
+      const subCid = String(sa.conversationId || sa.cascadeId || sa.id || '').trim();
+      subagentHints.push({
+        id: subCid,
+        role: String(sa.role || sa.typeName || '').trim(),
+        typeName: String(sa.typeName || '').trim(),
+        prompt: String(sa.prompt || '').trim().slice(0, 140),
+        status: isStepActive ? 'running' : (isStepError ? 'error' : 'idle'),
+        stepIndex: i,
+        updatedAt: startedAtMs || nowMs
+      });
+    }
+
+    if (type === 'CORTEX_STEP_TYPE_SCHEDULE' || step.schedule) {
+      const sc = step.schedule || {};
+      const dur = Number(sc.durationSeconds || sc.DurationSeconds || 0) || 0;
+      const cronExpr = String(sc.cronExpression || sc.CronExpression || '').trim();
+      const maxIter = Number(sc.maxIterations || sc.MaxIterations || 0) || 0;
+      const expiresAtMs = (dur > 0 && startedAtMs > 0) ? (startedAtMs + dur * 1000) : 0;
+      const isDoneByTime = Boolean(!cronExpr && expiresAtMs > 0 && nowMs >= expiresAtMs && !isStepActive);
+      const tid = String(sc.taskId || sc.id || step.metadata?.taskId || `sched-${i}`).trim();
+      upsertTask({
+        taskId: tid,
+        kind: cronExpr ? 'cron' : 'timer',
+        title: String(sc.prompt || sc.Prompt || (cronExpr ? `周期调度 ${cronExpr}` : `定时任务 ${dur}s`)).trim().slice(0, 100),
+        prompt: String(sc.prompt || sc.Prompt || '').trim().slice(0, 200),
+        durationSeconds: dur,
+        cronExpression: cronExpr,
+        maxIterations: maxIter,
+        startedAtMs,
+        expiresAtMs,
+        status: isStepError ? 'error' : (isDoneByTime ? 'done' : ((isStepActive || cronExpr || (expiresAtMs > nowMs)) ? 'running' : 'done')),
+        stepIndex: i
+      });
+    }
+
+    if (type === 'CORTEX_STEP_TYPE_RUN_COMMAND' || step.runCommand) {
+      const rc = step.runCommand || {};
+      const cmd = String(rc.command || rc.CommandLine || rc.commandLine || '').trim();
+      const summary = String(rc.toolSummary || rc.summary || cmd).trim().slice(0, 100);
+      const isDaemon = Boolean(rc.isDaemon || rc.IsDaemon);
+      const notifyTimeout = Number(rc.notificationTimeoutSeconds || rc.NotificationTimeoutSeconds || 0) || 0;
+      const cmdId = String(rc.commandId || rc.taskId || step.metadata?.taskId || '').trim();
+      const looksBackground = Boolean(isDaemon || isStepActive || notifyTimeout > 0 || (cmdId && !stepStatus));
+      if (looksBackground && (cmd || summary)) {
+        const expiresAtMs = (!isDaemon && notifyTimeout > 0 && startedAtMs > 0) ? (startedAtMs + notifyTimeout * 1000) : 0;
+        upsertTask({
+          taskId: cmdId || `cmd-${i}`,
+          kind: isDaemon ? 'daemon' : 'command',
+          title: summary || '后台命令',
+          command: cmd.slice(0, 200),
+          durationSeconds: notifyTimeout,
+          cronExpression: '',
+          startedAtMs,
+          expiresAtMs,
+          status: isStepError ? 'error' : ((isStepActive || isDaemon) ? 'running' : 'done'),
+          stepIndex: i
+        });
+      }
+    }
+
+    // 2. plannerResponse.toolCalls / step.toolCalls 内的 invoke_subagent / schedule / run_command / manage_task
+    const toolCalls = [
+      ...(Array.isArray(step.plannerResponse?.toolCalls) ? step.plannerResponse.toolCalls : []),
+      ...(Array.isArray(step.toolCalls) ? step.toolCalls : [])
+    ];
+    for (const call of toolCalls) {
+      if (!call || typeof call !== 'object') continue;
+      const rawName = String(call.name || call.toolName || '').trim();
+      const toolName = rawName.replace(/^default_api:/i, '').toLowerCase();
+      const args = parseToolCallArgsObj(call);
+      const resObj = (call.result && typeof call.result === 'object') ? call.result : {};
+      const callTid = String(call.taskId || resObj.taskId || resObj.TaskId || call.id || '').trim();
+
+      if (toolName === 'invoke_subagent') {
+        const subCid = String(resObj.conversationId || resObj.id || args.conversationId || '').trim();
+        subagentHints.push({
+          id: subCid,
+          role: String(args.Role || args.role || args.TypeName || args.typeName || '').trim(),
+          typeName: String(args.TypeName || args.typeName || '').trim(),
+          prompt: String(args.Prompt || args.prompt || '').trim().slice(0, 140),
+          status: isStepActive ? 'running' : (isStepError ? 'error' : 'idle'),
+          stepIndex: i,
+          updatedAt: startedAtMs || nowMs
+        });
+      } else if (toolName === 'schedule') {
+        const dur = Number(args.DurationSeconds ?? args.durationSeconds ?? 0) || 0;
+        const cronExpr = String(args.CronExpression ?? args.cronExpression ?? '').trim();
+        const maxIter = Number(args.MaxIterations ?? args.maxIterations ?? 0) || 0;
+        const isDaemonCron = Boolean(args.IsDaemon ?? args.isDaemon);
+        const promptTxt = String(args.Prompt ?? args.prompt ?? '').trim();
+        const expiresAtMs = (dur > 0 && startedAtMs > 0) ? (startedAtMs + dur * 1000) : 0;
+        const isDoneByTime = Boolean(!cronExpr && expiresAtMs > 0 && nowMs >= expiresAtMs && !isStepActive);
+        upsertTask({
+          taskId: callTid || `sched-${i}-${seq++}`,
+          kind: cronExpr ? 'cron' : 'timer',
+          title: promptTxt ? promptTxt.slice(0, 100) : (cronExpr ? `周期调度 ${cronExpr}` : `定时任务 ${dur}s`),
+          prompt: promptTxt.slice(0, 200),
+          durationSeconds: dur,
+          cronExpression: cronExpr,
+          maxIterations: maxIter,
+          isDaemon: isDaemonCron,
+          startedAtMs,
+          expiresAtMs,
+          status: isStepError ? 'error' : (isDoneByTime ? 'done' : ((isStepActive || cronExpr || (expiresAtMs > nowMs)) ? 'running' : 'done')),
+          stepIndex: i
+        });
+      } else if (toolName === 'run_command') {
+        const cmd = String(args.CommandLine ?? args.command ?? '').trim();
+        const summary = String(args.toolSummary ?? args.summary ?? cmd).trim().slice(0, 100);
+        const isDaemon = Boolean(args.IsDaemon ?? args.isDaemon);
+        const notifyTimeout = Number(args.NotificationTimeoutSeconds ?? args.notificationTimeoutSeconds ?? 0) || 0;
+        if (isDaemon || isStepActive || notifyTimeout > 0 || callTid) {
+          const expiresAtMs = (!isDaemon && notifyTimeout > 0 && startedAtMs > 0) ? (startedAtMs + notifyTimeout * 1000) : 0;
+          upsertTask({
+            taskId: callTid || `cmd-${i}-${seq++}`,
+            kind: isDaemon ? 'daemon' : 'command',
+            title: summary || '后台命令',
+            command: cmd.slice(0, 200),
+            durationSeconds: notifyTimeout,
+            cronExpression: '',
+            isDaemon,
+            startedAtMs,
+            expiresAtMs,
+            status: isStepError ? 'error' : ((isStepActive || isDaemon) ? 'running' : 'done'),
+            stepIndex: i
+          });
+        }
+      } else if (toolName === 'manage_task') {
+        const act = String(args.Action ?? args.action ?? '').trim().toLowerCase();
+        const targetTid = String(args.TaskId ?? args.taskId ?? '').trim();
+        if (act === 'kill' && targetTid && tasksById.has(targetTid)) {
+          tasksById.get(targetTid).status = 'killed';
+        }
+      } else if (toolName === 'command_status') {
+        const targetTid = String(args.CommandId ?? args.commandId ?? args.TaskId ?? args.taskId ?? '').trim();
+        const stStr = String(resObj.Status ?? resObj.status ?? '').trim().toUpperCase();
+        if (targetTid && tasksById.has(targetTid) && (stStr === 'DONE' || stStr === 'COMPLETED' || stStr === 'ERROR')) {
+          tasksById.get(targetTid).status = stStr === 'ERROR' ? 'error' : 'done';
+        }
+      }
+    }
+  }
+
+  taskList.sort((a, b) => {
+    const ar = a.status === 'running' ? 0 : 1;
+    const br = b.status === 'running' ? 0 : 1;
+    if (ar !== br) return ar - br;
+    return (Number(b.startedAtMs) || 0) - (Number(a.startedAtMs) || 0) || (b.stepIndex - a.stepIndex);
+  });
+
+  return {
+    subagentHints: subagentHints.slice(0, 30),
+    backgroundTasks: taskList.slice(0, 30)
+  };
+}
+
+function mergeSubagentsWithHints(catalogSubagents = [], hints = []) {
+  const base = Array.isArray(catalogSubagents) ? catalogSubagents.map((s) => ({ ...s })) : [];
+  const byId = new Map(base.filter((s) => s && s.id).map((s) => [s.id, s]));
+  const hintList = Array.isArray(hints) ? hints : [];
+  for (const h of hintList) {
+    if (!h) continue;
+    if (h.id && byId.has(h.id)) {
+      const target = byId.get(h.id);
+      if (h.role && !target.role) target.role = h.role;
+      if (h.prompt && !target.prompt) target.prompt = h.prompt;
+      continue;
+    }
+    if (h.role) {
+      const match = base.find((s) => s && !s.prompt && (s.role === h.role || (s.title && s.title.includes(h.role))));
+      if (match) {
+        match.prompt = h.prompt || '';
+        if (!match.role) match.role = h.role;
+      }
+    }
+  }
+  return base;
 }
 
 function ensureMessagesHtmlRendered(msgs, sourceList = null) {
@@ -10687,18 +11441,21 @@ function createConversationHistoryManager() {
           cascadeId: sid,
           trajectoryId: trajId
         });
+        const subTasksInfo = extractSubagentsAndTasksFromSteps(allSteps, { nowMs: Date.now() });
         return {
           messages: extractMessagesFromTrajectorySteps(allSteps, { lazyHtml: true }),
           queuedMessages: extractQueuedMessagesFromTrajectorySteps(allSteps, res?.trajectory || res),
           pendingPrompts: trajInteractions.pendingPrompts,
           pendingApprovals: trajInteractions.pendingApprovals,
           hasWaitingStep: trajInteractions.hasWaitingStep,
+          subagentHints: subTasksInfo.subagentHints,
+          backgroundTasks: subTasksInfo.backgroundTasks,
           fetchedSig: reqSig,
           gen,
           startedAt
         };
       } catch {
-        return { messages: null, queuedMessages: null, pendingPrompts: null, pendingApprovals: null, hasWaitingStep: false, fetchedSig: reqSig, gen, startedAt };
+        return { messages: null, queuedMessages: null, pendingPrompts: null, pendingApprovals: null, hasWaitingStep: false, subagentHints: null, backgroundTasks: null, fetchedSig: reqSig, gen, startedAt };
       } finally {
         if (inflightMap.get(inflightKey) === entry) {
           inflightMap.delete(inflightKey);
@@ -10751,12 +11508,16 @@ function createConversationHistoryManager() {
       const cachedPrompts = Array.isArray(existing.pendingPrompts) ? existing.pendingPrompts : null;
       const cachedApprovals = Array.isArray(existing.pendingApprovals) ? existing.pendingApprovals : null;
       const cachedHasWaiting = Boolean(existing.hasWaitingStep);
+      const cachedSubHints = Array.isArray(existing.subagentHints) ? existing.subagentHints : [];
+      const cachedBgTasks = Array.isArray(existing.backgroundTasks) ? existing.backgroundTasks : [];
       touchCache(sid, {
         trajMsgs,
         queuedMessages: cachedQueued,
         pendingPrompts: cachedPrompts,
         pendingApprovals: cachedApprovals,
         hasWaitingStep: cachedHasWaiting,
+        subagentHints: cachedSubHints,
+        backgroundTasks: cachedBgTasks,
         trajSig: knownOldSig,
         observedSig: nextObservedSig,
         domTail: domTail.length ? domTail : (existing?.domTail || []),
@@ -10765,7 +11526,7 @@ function createConversationHistoryManager() {
         at: existing.at || 0,
         gen: existing.gen || 0
       });
-      return { merged, trajMsgs, queuedMessages: cachedQueued, pendingPrompts: cachedPrompts, pendingApprovals: cachedApprovals, hasWaitingStep: cachedHasWaiting };
+      return { merged, trajMsgs, queuedMessages: cachedQueued, pendingPrompts: cachedPrompts, pendingApprovals: cachedApprovals, hasWaitingStep: cachedHasWaiting, subagentHints: cachedSubHints, backgroundTasks: cachedBgTasks };
     }
 
     const commitFetchResult = (fetchRes) => {
@@ -10781,6 +11542,8 @@ function createConversationHistoryManager() {
       const fetchedPrompts = Array.isArray(fetchRes?.pendingPrompts) ? fetchRes.pendingPrompts : null;
       const fetchedApprovals = Array.isArray(fetchRes?.pendingApprovals) ? fetchRes.pendingApprovals : null;
       const fetchedHasWaiting = Boolean(fetchRes?.hasWaitingStep);
+      const fetchedSubHints = Array.isArray(fetchRes?.subagentHints) ? fetchRes.subagentHints : null;
+      const fetchedBgTasks = Array.isArray(fetchRes?.backgroundTasks) ? fetchRes.backgroundTasks : null;
       const trajFetchedFresh = Boolean(fetchedMsgs && fetchRes.fetchedSig === trajSig);
 
       if (isSuperseded) {
@@ -10799,11 +11562,13 @@ function createConversationHistoryManager() {
           ? latestExisting.pendingApprovals
           : (wasInvalidated ? [] : (fetchedApprovals || (Array.isArray(existing?.pendingApprovals) ? existing.pendingApprovals : null)));
         const activeHasWaiting = latestExisting ? Boolean(latestExisting.hasWaitingStep) : (wasInvalidated ? false : fetchedHasWaiting);
+        const activeSubHints = Array.isArray(latestExisting?.subagentHints) ? latestExisting.subagentHints : (fetchedSubHints || []);
+        const activeBgTasks = Array.isArray(latestExisting?.backgroundTasks) ? latestExisting.backgroundTasks : (fetchedBgTasks || []);
         const merged = mergeTrajectoryAndDomMessages(activeTrajMsgs, domTail, {
           busy: Boolean(options.busy),
           isolated: Boolean(options.isolated)
         });
-        return { merged, trajMsgs: activeTrajMsgs, queuedMessages: activeQueued, pendingPrompts: activePrompts, pendingApprovals: activeApprovals, hasWaitingStep: activeHasWaiting };
+        return { merged, trajMsgs: activeTrajMsgs, queuedMessages: activeQueued, pendingPrompts: activePrompts, pendingApprovals: activeApprovals, hasWaitingStep: activeHasWaiting, subagentHints: activeSubHints, backgroundTasks: activeBgTasks };
       }
 
       const baseRec = latestExisting || existing;
@@ -10831,6 +11596,12 @@ function createConversationHistoryManager() {
       const nextHasWaiting = trajFetchedFresh
         ? fetchedHasWaiting
         : (isPendingInvalidation ? false : Boolean(baseRec?.hasWaitingStep));
+      const nextSubHints = trajFetchedFresh
+        ? (fetchedSubHints || [])
+        : (Array.isArray(baseRec?.subagentHints) ? baseRec.subagentHints : []);
+      const nextBgTasks = trajFetchedFresh
+        ? (fetchedBgTasks || [])
+        : (Array.isArray(baseRec?.backgroundTasks) ? baseRec.backgroundTasks : []);
 
       const merged = mergeTrajectoryAndDomMessages(trajMsgs, domTail, {
         busy: Boolean(options.busy),
@@ -10850,6 +11621,8 @@ function createConversationHistoryManager() {
         pendingPrompts: nextPrompts,
         pendingApprovals: nextApprovals,
         hasWaitingStep: nextHasWaiting,
+        subagentHints: nextSubHints,
+        backgroundTasks: nextBgTasks,
         trajSig: nextTrajSig,
         observedSig: nextObservedSig,
         domTail: domTail.length ? domTail : (baseRec?.domTail || []),
@@ -10858,7 +11631,7 @@ function createConversationHistoryManager() {
         at: nextAt,
         gen: nextGen
       });
-      return { merged, trajMsgs: persistedTrajMsgs, queuedMessages: nextQueued, pendingPrompts: nextPrompts, pendingApprovals: nextApprovals, hasWaitingStep: nextHasWaiting };
+      return { merged, trajMsgs: persistedTrajMsgs, queuedMessages: nextQueued, pendingPrompts: nextPrompts, pendingApprovals: nextApprovals, hasWaitingStep: nextHasWaiting, subagentHints: nextSubHints, backgroundTasks: nextBgTasks };
     };
 
     const preExistingInflight = !options.bypassCache ? findInflightBySession(sid) : null;
@@ -10993,7 +11766,7 @@ function createConversationHistoryManager() {
       ? cleanSnap.conversations.find((c) => c && c.id === sid)
       : null;
     const isWaitingSession = Boolean(cleanSnap.status === 'waiting' || convMatch?.status === 'waiting');
-    const [{ merged: fullMsgs, trajMsgs, queuedMessages, pendingPrompts: trajPendingPrompts, pendingApprovals: trajPendingApprovals, hasWaitingStep: trajHasWaiting }, pendingAgentQueued] = await Promise.all([
+    const [{ merged: fullMsgs, trajMsgs, queuedMessages, pendingPrompts: trajPendingPrompts, pendingApprovals: trajPendingApprovals, hasWaitingStep: trajHasWaiting, subagentHints: trajSubHints, backgroundTasks: trajBgTasks }, pendingAgentQueued] = await Promise.all([
       resolveFullMessages(sid, cleanSnap.messages, {
         ...options,
         trajSig: _activeTrajSig || '',
@@ -11055,6 +11828,12 @@ function createConversationHistoryManager() {
           : c
       ));
     }
+    const activeCatStore = options.catalogStore || defaultCatalogStore;
+    const catSubagents = (!cleanSnap.isNewConversation && !cleanSnap.isolatedError && sid && typeof activeCatStore?.listSubagentsForRoot === 'function')
+      ? activeCatStore.listSubagentsForRoot(sid, options)
+      : [];
+    const mergedSubagents = mergeSubagentsWithHints(catSubagents, Array.isArray(trajSubHints) ? trajSubHints : []);
+    const effBgTasks = (!cleanSnap.isNewConversation && !cleanSnap.isolatedError && Array.isArray(trajBgTasks)) ? trajBgTasks : [];
     return {
       ...cleanSnap,
       ...(effHasWaiting ? { busy: false } : {}),
@@ -11066,7 +11845,9 @@ function createConversationHistoryManager() {
       messages: sliced,
       pendingPrompts: effPendingPrompts,
       pendingApprovals: effPendingApprovals,
-      queuedMessages: effQueued
+      queuedMessages: effQueued,
+      subagents: mergedSubagents,
+      backgroundTasks: effBgTasks
     };
   }
 
@@ -11254,7 +12035,7 @@ async function performActionInTarget(payload, options = {}) {
     });
     const settleMs = (act === 'switch-conversation' || act === 'new-conversation')
       ? (actionResult?.verifiedState ? 45 : 180)
-      : 80;
+      : (act === 'select-model' ? 120 : 80);
     await Promise.all([new Promise((r) => setTimeout(r, settleMs)), warmPromise]);
     const snapConvId = act === 'switch-conversation'
       ? (payload?.id && payload.id !== 'new' && payload.id !== 'follow-desktop' ? String(payload.id) : '')
@@ -11277,7 +12058,7 @@ async function performActionInTarget(payload, options = {}) {
       convLimit: 100,
       conversationId: snapConvId,
       clientId: payload?.clientId ? String(payload.clientId) : '',
-      bypassCache: act === 'send' || isPromptOrApprovalAct,
+      bypassCache: act === 'send' || isPromptOrApprovalAct || act === 'select-model',
       bypassCatalogCache: act === 'switch-conversation' || act === 'new-conversation' || isPromptOrApprovalAct
     }).catch(() => null);
     return {
@@ -11772,7 +12553,7 @@ function buildMobileAppHtml() {
     :root{
       color-scheme:dark;
       --ease-out:cubic-bezier(.22,1,.36,1);
-      --bg:${dt['--bg']};--topbar-bg:rgba(12,12,15,.88);--topbar-border:rgba(255,255,255,.07);
+      --bg:${dt['--bg']};--topbar-bg:${dt['--bg']};--topbar-border:rgba(255,255,255,.07);
       --drawer-bg:${dt['--card']};--sidebar-bg:${dt['--sidebar-bg']};--sidebar-border:rgba(255,255,255,.08);
       --card:${dt['--card']};--card2:${dt['--card2']};--composer-bg:#16161a;--composer-border:${dt['--border']};
       --composer-shadow:0 8px 28px rgba(0,0,0,.45);--composer-shadow-lg:0 12px 36px rgba(0,0,0,.4);
@@ -11795,7 +12576,7 @@ function buildMobileAppHtml() {
       --scroll-thumb:rgba(255,255,255,.14);--scroll-thumb-hover:rgba(255,255,255,.26);
       --seg-track:rgba(255,255,255,.05);--seg-active-bg:#27272a;--seg-active-shadow:0 1px 3px rgba(0,0,0,.35);
       --input-bg:rgba(9,9,11,.75);
-      --proj-head-bg:rgba(255,255,255,.06);--proj-head-border:rgba(255,255,255,.09);
+      --proj-head-bg:rgba(255,255,255,.035);--proj-head-border:transparent;
       --proj-count-bg:rgba(255,255,255,.09);
       --badge-fast-bg:rgba(52,211,153,.16);--badge-fast-fg:#6ee7b7;--badge-fast-border:rgba(52,211,153,.35);
       --badge-mid-bg:rgba(251,191,36,.15);--badge-mid-fg:#fde68a;
@@ -11812,14 +12593,17 @@ function buildMobileAppHtml() {
       --modal-h:100dvh;
       --safe-bottom:0px;
     }
+    .pwa-top-cap{display:none}
     @media (display-mode:standalone){
       :root{--safe-bottom:min(20px,max(0px,calc(env(safe-area-inset-bottom,0px) - 14px)))}
+      .pwa-top-cap{display:block;position:fixed;top:0;left:0;right:0;height:max(env(safe-area-inset-top,0px),12px);background:var(--topbar-bg);z-index:15;pointer-events:none}
     }
     body.is-standalone{--safe-bottom:min(20px,max(0px,calc(env(safe-area-inset-bottom,0px) - 14px)))}
+    body.is-standalone .pwa-top-cap{display:block;position:fixed;top:0;left:0;right:0;height:max(env(safe-area-inset-top,0px),12px);background:var(--topbar-bg);z-index:15;pointer-events:none}
     @media (prefers-color-scheme:light){
       :root:not([data-theme="dark"]){
         color-scheme:light;
-        --bg:${lt['--bg']};--topbar-bg:rgba(248,250,252,.88);--topbar-border:rgba(15,23,42,.08);
+        --bg:${lt['--bg']};--topbar-bg:${lt['--bg']};--topbar-border:rgba(15,23,42,.08);
         --drawer-bg:${lt['--card']};--sidebar-bg:${lt['--sidebar-bg']};--sidebar-border:rgba(15,23,42,.08);
         --card:${lt['--card']};--card2:${lt['--card2']};--composer-bg:${lt['--card']};--composer-border:rgba(15,23,42,.14);
         --composer-shadow:0 6px 24px rgba(15,23,42,.07);--composer-shadow-lg:0 10px 30px rgba(15,23,42,.08);
@@ -11842,7 +12626,7 @@ function buildMobileAppHtml() {
         --scroll-thumb:rgba(15,23,42,.18);--scroll-thumb-hover:rgba(15,23,42,.32);
         --seg-track:rgba(15,23,42,.06);--seg-active-bg:#ffffff;--seg-active-shadow:0 1px 3px rgba(15,23,42,.12);
         --input-bg:#f8fafc;
-        --proj-head-bg:rgba(15,23,42,.055);--proj-head-border:rgba(15,23,42,.1);
+        --proj-head-bg:rgba(15,23,42,.035);--proj-head-border:transparent;
         --proj-count-bg:rgba(15,23,42,.08);
         --badge-fast-bg:rgba(5,150,105,.12);--badge-fast-fg:#065f46;--badge-fast-border:rgba(5,150,105,.32);
         --badge-mid-bg:rgba(217,119,6,.13);--badge-mid-fg:#92400e;
@@ -11859,7 +12643,7 @@ function buildMobileAppHtml() {
     }
     html[data-theme="light"]{
       color-scheme:light;
-      --bg:${lt['--bg']};--topbar-bg:rgba(248,250,252,.88);--topbar-border:rgba(15,23,42,.08);
+      --bg:${lt['--bg']};--topbar-bg:${lt['--bg']};--topbar-border:rgba(15,23,42,.08);
       --drawer-bg:${lt['--card']};--sidebar-bg:${lt['--sidebar-bg']};--sidebar-border:rgba(15,23,42,.08);
       --card:${lt['--card']};--card2:${lt['--card2']};--composer-bg:${lt['--card']};--composer-border:rgba(15,23,42,.14);
       --composer-shadow:0 6px 24px rgba(15,23,42,.07);--composer-shadow-lg:0 10px 30px rgba(15,23,42,.08);
@@ -11882,7 +12666,7 @@ function buildMobileAppHtml() {
       --scroll-thumb:rgba(15,23,42,.18);--scroll-thumb-hover:rgba(15,23,42,.32);
       --seg-track:rgba(15,23,42,.06);--seg-active-bg:#ffffff;--seg-active-shadow:0 1px 3px rgba(15,23,42,.12);
       --input-bg:#f8fafc;
-      --proj-head-bg:rgba(15,23,42,.055);--proj-head-border:rgba(15,23,42,.1);
+      --proj-head-bg:rgba(15,23,42,.035);--proj-head-border:transparent;
       --proj-count-bg:rgba(15,23,42,.08);
       --badge-fast-bg:rgba(5,150,105,.12);--badge-fast-fg:#065f46;--badge-fast-border:rgba(5,150,105,.32);
       --badge-mid-bg:rgba(217,119,6,.13);--badge-mid-fg:#92400e;
@@ -11919,8 +12703,9 @@ function buildMobileAppHtml() {
     }
     .app.kb-open{padding-bottom:4px}
     .topbar{
+      position:sticky;top:0;z-index:20;
       flex-shrink:0;display:flex;align-items:center;gap:8px;padding:8px 12px;
-      border-bottom:1px solid var(--topbar-border);background:var(--topbar-bg);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+      border-bottom:1px solid var(--topbar-border);background:var(--topbar-bg);
     }
     .conn-banner{
       flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
@@ -12257,6 +13042,31 @@ function buildMobileAppHtml() {
       background:var(--surface-subtle);color:var(--fg-strong);font-size:16px;font-family:inherit;outline:none;
     }
     .prompt-other-input:focus{border-color:var(--accent)}
+    .prompt-collapsed-bar{
+      appearance:none;width:100%;min-height:44px;padding:8px 10px;border-radius:12px;
+      border:1px solid var(--accent-border);background:var(--card);color:var(--fg-strong);
+      display:flex;align-items:center;gap:8px;text-align:left;cursor:pointer;
+    }
+    .prompt-collapsed-bar:active{background:var(--surface-subtle)}
+    .prompt-collapsed-bar.is-risk{background:var(--risk-bg);border-color:var(--risk-border);color:var(--risk-fg)}
+    .prompt-collapsed-dot{width:8px;height:8px;border-radius:99px;background:var(--accent);flex-shrink:0;animation:pulse 1.6s infinite ease-in-out}
+    .prompt-collapsed-icon{flex-shrink:0;font-size:13px;line-height:1}
+    .prompt-collapsed-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:600}
+    .prompt-collapsed-meta{
+      flex-shrink:0;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;padding:2px 7px;border-radius:999px;
+      background:var(--surface-soft);border:1px solid var(--border);color:var(--fg-secondary);white-space:nowrap;
+    }
+    .prompt-collapsed-bar.is-risk .prompt-collapsed-meta{background:transparent;border-color:var(--risk-border);color:var(--risk-fg)}
+    .prompt-expand-pill{
+      flex-shrink:0;font-size:11.5px;font-weight:600;padding:3px 10px;border-radius:999px;
+      background:var(--accent-bg);border:1px solid var(--accent-border);color:var(--accent-strong-fg);white-space:nowrap;
+    }
+    .prompt-collapsed-bar.is-risk .prompt-expand-pill{background:var(--card);border-color:var(--risk-border);color:var(--risk-fg)}
+    .prompt-collapse-btn{
+      appearance:none;flex-shrink:0;font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:999px;
+      border:1px solid var(--border);background:var(--surface-subtle);color:var(--fg-secondary);cursor:pointer;white-space:nowrap;
+    }
+    .prompt-collapse-btn:active{background:var(--surface-hover);color:var(--fg-strong)}
     .queue-dock{
       flex-shrink:0;padding:6px 10px 4px;background:var(--approval-dock-bg);border-top:1px solid var(--border);
       display:flex;flex-direction:column;gap:6px;
@@ -12408,6 +13218,7 @@ function buildMobileAppHtml() {
       border-bottom:1px solid var(--border);flex-shrink:0;
     }
     .fv-head-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
+    .fv-head-right{display:flex;align-items:center;gap:5px;flex-shrink:0}
     .fv-title{font-size:13.5px;font-weight:700;color:var(--fg-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
     .fv-ws-persistent-bar{
       display:flex;align-items:center;gap:6px;padding:6px 12px;border-bottom:1px solid var(--border);
@@ -12417,10 +13228,10 @@ function buildMobileAppHtml() {
     .fv-ws-persistent-bar[hidden]{display:none!important}
     .fv-tabs{display:flex;gap:6px;padding:7px 12px;border-bottom:1px solid var(--border);flex-shrink:0}
     .fv-tab{
-      appearance:none;flex:1;min-height:32px;padding:5px 8px;border-radius:8px;border:1px solid var(--border);
+      appearance:none;flex:1;min-height:32px;padding:5px 8px;border-radius:8px;border:1px solid transparent;
       background:var(--surface-subtle);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;
     }
-    .fv-tab.active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-strong-fg)}
+    .fv-tab.active{border-color:transparent;background:var(--accent-bg);color:var(--accent-strong-fg)}
     .fv-preview-toolbar{
       display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;
       border-bottom:1px solid var(--border);background:var(--surface-subtle);flex-shrink:0;flex-wrap:wrap;
@@ -12527,6 +13338,48 @@ function buildMobileAppHtml() {
     .fv-diff-add{color:var(--diff-add)}
     .fv-diff-del{color:var(--diff-del)}
     .fv-diff-hdr{color:var(--accent-strong-fg);font-weight:600}
+    .composer-card-wrap{position:relative;width:100%}
+    .composer-ac-menu{
+      position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:45;
+      background:var(--card);border:1px solid var(--border-strong);border-radius:14px;
+      box-shadow:var(--pop-shadow);display:flex;flex-direction:column;
+      max-height:min(280px,42dvh);overflow:hidden;
+    }
+    .composer-ac-menu[hidden]{display:none}
+    .composer-ac-head{
+      display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;
+      padding:6px 10px;border-bottom:1px solid var(--border-subtle);background:var(--surface-subtle);
+      font-size:11.5px;color:var(--muted);flex-shrink:0;
+    }
+    .composer-ac-cats{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+    .composer-ac-cat{
+      appearance:none;border:1px solid transparent;background:transparent;color:var(--muted);
+      border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600;cursor:pointer;
+    }
+    .composer-ac-cat.active{background:var(--accent-bg);color:var(--accent-strong-fg)}
+    .composer-ac-list{
+      overflow-y:auto;-webkit-overflow-scrolling:touch;padding:5px;
+      display:flex;flex-direction:column;gap:2px;
+    }
+    .composer-ac-item{
+      position:relative;appearance:none;width:100%;text-align:left;border:none;background:transparent;
+      color:var(--fg);border-radius:9px;padding:7px 10px 7px 12px;cursor:pointer;
+      display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;
+      transition:background-color .12s ease;
+    }
+    .composer-ac-item:hover,.composer-ac-item.active{background:var(--accent-bg);color:var(--fg-strong)}
+    .composer-ac-item.active::before{
+      content:'';position:absolute;left:3px;top:7px;bottom:7px;width:3px;border-radius:999px;background:var(--accent);pointer-events:none;
+    }
+    .composer-ac-main{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
+    .composer-ac-label{font-size:13px;font-weight:600;color:var(--fg-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .composer-ac-desc{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .composer-ac-tag{
+      font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px;flex-shrink:0;
+      background:var(--surface-soft);color:var(--muted);white-space:nowrap;
+    }
+    .composer-ac-item.active .composer-ac-tag{background:var(--accent-bg);color:var(--accent-strong-fg)}
+    .composer-ac-empty{padding:12px 10px;text-align:center;font-size:12px;color:var(--muted)}
     .composer-card{
       background:var(--composer-bg);border:1px solid var(--composer-border);border-radius:22px;
       padding:10px 10px 8px 12px;display:flex;flex-direction:column;gap:6px;
@@ -12660,24 +13513,24 @@ function buildMobileAppHtml() {
     .conv-toolbar{display:flex;align-items:center;gap:6px;flex-shrink:0}
     .conv-view-tabs{
       flex:1 1 auto;min-width:0;display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:10px;
-      background:var(--seg-track);border:1px solid var(--border-subtle);
+      background:var(--seg-track);border:1px solid transparent;
     }
     .conv-tab{
       appearance:none;border:none;background:transparent;color:var(--muted);border-radius:8px;
       padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;
       display:inline-flex;align-items:center;justify-content:center;gap:4px;
     }
-    .conv-tab.active{background:var(--accent-bg);color:var(--accent-strong-fg)}
+    .conv-tab.active{background:var(--seg-active-bg);color:var(--accent-strong-fg);box-shadow:var(--seg-active-shadow)}
     .tab-count{font-size:11px;opacity:.78;font-variant-numeric:tabular-nums}
     .new-proj-mini-btn{
       appearance:none;width:34px;height:34px;padding:0;border-radius:10px;flex-shrink:0;
-      border:1px solid var(--border-subtle);background:var(--surface-subtle);color:var(--muted);
+      border:1px solid transparent;background:var(--surface-subtle);color:var(--muted);
       display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
       transition:background-color .14s ease,border-color .14s ease,color .14s ease;
     }
-    .new-proj-mini-btn:active{background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+    .new-proj-mini-btn:active{background:var(--accent-bg);border-color:transparent;color:var(--accent-strong-fg)}
     .proj-sort-toggle-btn{width:auto;padding:0 9px;gap:4px;font-size:12px;font-weight:600;white-space:nowrap}
-    .proj-sort-toggle-btn.active{background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+    .proj-sort-toggle-btn.active{background:var(--accent-bg);border-color:transparent;color:var(--accent-strong-fg)}
     .proj-sort-toggle-btn:disabled{opacity:.45;cursor:default}
     .proj-sort-toggle-btn[hidden]{display:none}
     .proj-drag-handle{
@@ -12721,18 +13574,33 @@ function buildMobileAppHtml() {
     .conv-search-clear[hidden]{display:none}
     .conv-search-scopes{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
     .conv-search-scopes[hidden]{display:none}
+    .conv-search-projects{display:flex;align-items:center;gap:5px;overflow-x:auto;scrollbar-width:none;padding-bottom:1px}
+    .conv-search-projects::-webkit-scrollbar{display:none}
+    .conv-search-projects[hidden]{display:none}
+    .conv-search-proj-pill{
+      appearance:none;border:none;background:var(--surface-subtle);color:var(--muted);
+      border-radius:999px;padding:3px 9px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0;
+    }
+    .conv-search-proj-pill.active{background:var(--accent-bg);color:var(--accent-strong-fg)}
+    .conv-search-proj{font-size:10.5px;padding:1px 6px;border-radius:999px;background:var(--accent-bg);color:var(--accent-strong-fg);max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0}
+    .conv-search-arch{font-size:10px;padding:1px 5px;border-radius:999px;background:var(--warn-card-bg);color:var(--warn-card-fg);flex-shrink:0}
+    .conv-search-time{font-size:10.5px;color:var(--muted);flex-shrink:0;font-variant-numeric:tabular-nums}
     .conv-scope-btn{
-      appearance:none;border:1px solid var(--border-subtle);background:var(--surface-subtle);color:var(--muted);
+      appearance:none;border:1px solid transparent;background:var(--surface-subtle);color:var(--muted);
       border-radius:999px;min-height:30px;padding:4px 11px;font-size:12px;font-weight:600;cursor:pointer;
     }
-    .conv-scope-btn.active{background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+    .conv-scope-btn.active{background:var(--accent-bg);border-color:transparent;color:var(--accent-strong-fg)}
     .conv-search-meta{font-size:11.5px;color:var(--muted);padding:2px 2px 6px}
     .conv-search-item{
-      width:100%;text-align:left;appearance:none;border:1px solid var(--border-subtle);
-      background:var(--surface-subtle);color:var(--fg);border-radius:10px;padding:8px 10px;
-      cursor:pointer;display:flex;flex-direction:column;gap:4px;margin-bottom:6px;
+      position:relative;width:100%;text-align:left;appearance:none;border:1px solid transparent;
+      background:var(--surface-subtle);color:var(--fg);border-radius:9px;padding:8px 10px 8px 12px;
+      cursor:pointer;display:flex;flex-direction:column;gap:4px;margin-bottom:4px;
+      transition:background-color .14s ease;
     }
-    .conv-search-item:active{background:var(--accent-bg);border-color:var(--accent-border)}
+    .conv-search-item:active,.conv-search-item.is-kb-selected{background:var(--accent-bg);border-color:transparent}
+    .conv-search-item.is-kb-selected::before{
+      content:'';position:absolute;left:3px;top:7px;bottom:7px;width:3px;border-radius:999px;background:var(--accent);pointer-events:none;
+    }
     .conv-search-head{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
     .conv-search-title{font-size:12.5px;font-weight:600;color:var(--fg-strong);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 auto}
     .conv-search-kind{font-size:10.5px;padding:1px 6px;border-radius:999px;background:var(--surface-strong);color:var(--muted);flex-shrink:0}
@@ -12742,16 +13610,17 @@ function buildMobileAppHtml() {
     }
     .conv-search-mark{background:var(--accent-bg);color:var(--accent-strong-fg);border-radius:3px;padding:0 2px;font-weight:600}
     .proj-group.drag-over-after>.proj-head{box-shadow:inset 0 -2px 0 var(--accent);border-color:var(--accent-border)}
-    .proj-group{display:flex;flex-direction:column;gap:5px;margin-top:6px}
+    .proj-group{display:flex;flex-direction:column;gap:4px;margin-top:8px}
     .proj-group:first-child{margin-top:0}
     .proj-head{
-      display:flex;align-items:center;gap:4px;padding:3px 5px 3px 3px;border-radius:10px;
-      background:var(--proj-head-bg);border:1px solid var(--proj-head-border);
-      transition:background-color .14s ease,border-color .14s ease;
+      display:flex;align-items:center;gap:4px;padding:3px 5px 3px 4px;border-radius:9px;
+      background:var(--proj-head-bg);border:1px solid transparent;
+      transition:background-color .14s ease,color .14s ease;
     }
     .proj-group.is-current .proj-head{
-      background:var(--accent-bg);border-color:var(--accent-border);
+      background:var(--accent-bg);border-color:transparent;
     }
+    .proj-group.is-current .proj-toggle{color:var(--accent-strong-fg)}
     .proj-toggle{
       appearance:none;flex:1 1 auto;min-width:0;overflow:hidden;border:none;background:transparent;color:var(--fg-strong);
       padding:6px 7px;border-radius:8px;font-size:14.5px;font-weight:700;letter-spacing:-.01em;
@@ -12822,8 +13691,8 @@ function buildMobileAppHtml() {
     .proj-folder-rm-btn:hover:not(:disabled){background:var(--surface-hover);color:var(--red);border-color:var(--risk-border)}
     .proj-folder-rm-btn:disabled{opacity:.35;cursor:not-allowed}
     .proj-body{
-      display:flex;flex-direction:column;gap:4px;margin-left:11px;padding-left:9px;
-      border-left:1.5px solid var(--border);
+      display:flex;flex-direction:column;gap:2px;margin-left:12px;padding-left:8px;
+      border-left:1px solid var(--border-subtle);
     }
     .proj-group.is-empty .proj-chev{opacity:.4}
     /* 新建项目与电脑目录浏览器弹窗 */
@@ -12916,42 +13785,48 @@ function buildMobileAppHtml() {
     .drawer-back-btn:active{background:var(--accent-bg);border-color:var(--accent-border)}
     .drawer-proj-title{font-size:12.5px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 1 auto}
     .proj-item{
-      width:100%;text-align:left;padding:10px 11px;border-radius:10px;border:1px solid var(--border);
-      background:var(--surface-subtle);color:var(--fg);font-size:13.5px;display:flex;align-items:center;
-      justify-content:space-between;gap:8px;cursor:pointer;transition:background-color .14s ease,border-color .14s ease;
+      position:relative;width:100%;text-align:left;padding:10px 11px 10px 13px;border-radius:9px;border:1px solid transparent;
+      background:transparent;color:var(--fg);font-size:13.5px;display:flex;align-items:center;
+      justify-content:space-between;gap:8px;cursor:pointer;transition:background-color .14s ease,color .14s ease;
     }
-    .proj-item.active{border-color:var(--accent);background:var(--accent-bg);font-weight:600}
+    .proj-item.active{border-color:transparent;background:var(--accent-bg);color:var(--fg-strong);font-weight:600}
     .proj-item-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto}
     .proj-item-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .proj-item-right{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;color:var(--muted);font-size:13px}
     @keyframes agconvfade{from{opacity:0;transform:translateX(8px)}to{opacity:1;transform:translateX(0)}}
     .conv-list.anim-enter{animation:agconvfade .18s ease}
     .conv-row-wrap{
-      position:relative;display:flex;align-items:center;min-width:0;border-radius:8px;
-      border:1px solid transparent;background:var(--surface-subtle);
-      transition:background-color .14s ease,border-color .14s ease;
+      position:relative;display:flex;align-items:center;min-width:0;border-radius:9px;
+      border:1px solid transparent;background:transparent;
+      transition:background-color .14s ease,color .14s ease;
     }
-    .conv-row-wrap.active{border-color:var(--accent);background:var(--accent-bg)}
-    .conv-row-wrap.menu-open{border-color:var(--accent-border);background:var(--surface-hover)}
+    .conv-row-wrap.active{border-color:transparent;background:var(--accent-bg);color:var(--fg-strong)}
+    .conv-row-wrap.menu-open{border-color:transparent;background:var(--surface-hover)}
     .conv-item{
-      width:100%;text-align:left;padding:9px 11px;border-radius:8px;border:1px solid transparent;
-      background:var(--surface-subtle);color:var(--fg);font-size:13.5px;cursor:pointer;
+      position:relative;width:100%;text-align:left;padding:9px 11px 9px 13px;border-radius:9px;border:1px solid transparent;
+      background:transparent;color:var(--fg);font-size:13.5px;cursor:pointer;
       display:flex;flex-direction:column;gap:3px;user-select:none;-webkit-user-select:none;
+      transition:background-color .14s ease,color .14s ease;
     }
     .conv-row-wrap>.conv-item{
-      flex:1 1 auto;min-width:0;width:auto;padding:9px 4px 9px 10px;border:none;border-radius:0;background:transparent;
+      flex:1 1 auto;min-width:0;width:auto;padding:8px 4px 8px 12px;border:none;border-radius:0;background:transparent;
     }
-    .conv-item.active{border-color:var(--accent);background:var(--accent-bg);font-weight:600}
-    .conv-row-wrap>.conv-item.active{border:none;background:transparent;font-weight:600}
+    .conv-item.active{border-color:transparent;background:var(--accent-bg);color:var(--fg-strong);font-weight:600}
+    .conv-row-wrap>.conv-item.active{border:none;background:transparent;color:var(--fg-strong);font-weight:600}
+    .conv-row-wrap.active::before,
+    .conv-item.active:not(.in-row-wrap)::before,
+    .proj-item.active::before{
+      content:'';position:absolute;left:3px;top:7px;bottom:7px;width:3px;border-radius:999px;background:var(--accent);pointer-events:none;
+    }
     .conv-item.is-unread .c-title{font-weight:600;color:var(--fg-strong)}
     .conv-more-trigger{appearance:none;width:30px;height:30px;margin:0 5px 0 0;padding:0;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--muted);opacity:.78;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;transition:background-color .12s ease,border-color .12s ease,color .12s ease,opacity .12s ease}
     .conv-row-wrap:hover .conv-more-trigger,.conv-row-wrap.active .conv-more-trigger{opacity:1}
-    .conv-more-trigger:active,.conv-row-wrap.menu-open .conv-more-trigger{opacity:1;background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+    .conv-more-trigger:active,.conv-row-wrap.menu-open .conv-more-trigger{opacity:1;background:var(--accent-bg);border-color:transparent;color:var(--accent-strong-fg)}
     .c-pin-ico{display:inline-flex;align-items:center;justify-content:center;color:var(--accent);flex-shrink:0}
     .c-arch-meta{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);min-width:0}
     .c-proj-pill{padding:0 6px;border-radius:999px;background:var(--surface-soft);border:1px solid var(--border-subtle);color:var(--fg-sub);font-size:10.5px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .new-proj-mini-btn{position:relative}
-    .new-proj-mini-btn.active{background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+    .new-proj-mini-btn.active{background:var(--accent-bg);border-color:transparent;color:var(--accent-strong-fg)}
     .archive-nav-bar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:10px;flex-shrink:0;background:var(--accent-bg);border:1px solid var(--accent-border)}
     .archive-nav-bar[hidden]{display:none}
     .archive-back-btn,.archive-refresh-btn{appearance:none;height:28px;padding:0 9px;border-radius:8px;border:1px solid var(--border);background:var(--drawer-bg);color:var(--fg-strong);font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px;flex-shrink:0;white-space:nowrap}
@@ -13097,17 +13972,27 @@ function buildMobileAppHtml() {
     .perm-ico.request_review{color:var(--perm-review)}
     .perm-ico.unknown{color:var(--placeholder)}
     .drawer-brand{display:none}
-    .conv-list{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-right:2px;display:flex;flex-direction:column;gap:6px}
+    .drawer-brand-left{display:flex;align-items:center;gap:8px;min-width:0}
+    .sidebar-dock-btn{
+      appearance:none;border:1px solid var(--border);background:var(--surface-subtle);color:var(--fg-secondary);
+      border-radius:8px;height:26px;padding:0 7px;display:inline-flex;align-items:center;gap:4px;
+      font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0;
+    }
+    .sidebar-dock-btn:hover{background:var(--surface-hover);color:var(--fg-strong)}
+    .sidebar-dock-btn.is-pinned{border-color:var(--accent-border);background:var(--accent-bg);color:var(--accent-strong-fg)}
+    .sidebar-dock-btn:disabled{opacity:.5;cursor:not-allowed}
+    .sidebar-dock-btn[hidden]{display:none!important}
+    .conv-list{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-right:2px;display:flex;flex-direction:column;gap:3px}
     .drawer-footer{flex-shrink:0;padding-top:6px;border-top:1px solid var(--border-subtle);display:flex;align-items:center;gap:6px}
-    .theme-seg{flex:1 1 auto;display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:3px;border-radius:10px;background:var(--seg-track);border:1px solid var(--border-subtle)}
+    .theme-seg{flex:1 1 auto;display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:3px;border-radius:10px;background:var(--seg-track);border:1px solid transparent}
     .push-footer-btn{
       flex:0 0 auto;appearance:none;height:36px;min-width:36px;padding:0 10px;border-radius:10px;
-      background:var(--seg-track);border:1px solid var(--border-subtle);color:var(--muted);
+      background:var(--seg-track);border:1px solid transparent;color:var(--muted);
       display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:12px;cursor:pointer;
       transition:background-color .15s ease,color .15s ease,border-color .15s ease;
     }
     .push-footer-btn:hover{background:var(--surface-hover);color:var(--fg)}
-    .push-footer-btn.active{color:var(--accent-fg);border-color:var(--accent-border);background:var(--accent-bg)}
+    .push-footer-btn.active{color:var(--accent-fg);border-color:transparent;background:var(--accent-bg)}
     .theme-seg-btn{
       appearance:none;border:none;background:transparent;color:var(--muted);
       height:32px;padding:0;border-radius:8px;
@@ -13157,18 +14042,19 @@ function buildMobileAppHtml() {
       .follow-desk-btn:hover{background:var(--surface-hover);border-color:var(--border-strong);color:var(--fg)}
       .follow-desk-btn.is-isolated:hover{background:var(--accent-bg);border-color:var(--accent);color:var(--accent-strong-fg)}
       .conv-tab:hover{color:var(--fg-secondary)}
-      .new-proj-mini-btn:hover{background:var(--surface-hover);border-color:var(--border-strong);color:var(--fg-strong)}
-      .proj-head:hover{background:var(--surface-hover);border-color:var(--border-strong)}
+      .new-proj-mini-btn:hover{background:var(--surface-hover);border-color:transparent;color:var(--fg-strong)}
+      .proj-head:hover{background:var(--surface-subtle);border-color:transparent}
       .proj-group:not(.is-ungrouped) .proj-head:hover .proj-drag-handle{display:inline-flex}
-      .proj-sort-toggle-btn.active:hover{background:var(--accent-bg);border-color:var(--accent);color:var(--accent-strong-fg)}
+      .proj-sort-toggle-btn.active:hover{background:var(--accent-bg);border-color:transparent;color:var(--accent-strong-fg)}
       .proj-toggle:hover{color:var(--fg-strong)}
-      .proj-edit-btn:hover,.proj-new-btn:hover{background:var(--accent-bg);border-color:var(--accent-border);color:var(--fg-strong)}
+      .proj-edit-btn:hover,.proj-new-btn:hover{background:var(--accent-bg);border-color:transparent;color:var(--fg-strong)}
       .proj-root-pill:hover,.proj-act-btn:hover,.proj-dir-item:hover{background:var(--surface-hover);border-color:var(--border-strong)}
       .proj-primary-btn:hover{filter:brightness(1.08)}
       .conv-more-btn:hover{background:var(--surface-hover);color:var(--fg-secondary)}
-      .conv-row-wrap:hover,.proj-item:hover,.usage-src-btn:hover,.conv-search-item:hover{background:var(--surface-hover);border-color:var(--border-strong)}
-      .conv-item:not(.in-row-wrap):hover{background:var(--surface-hover);border-color:var(--border-strong)}
-      .conv-more-trigger:hover{opacity:1;background:var(--accent-bg);border-color:var(--accent-border);color:var(--accent-strong-fg)}
+      .conv-row-wrap:hover,.proj-item:hover,.conv-search-item:hover{background:var(--surface-hover);border-color:transparent}
+      .usage-src-btn:hover{background:var(--surface-hover);border-color:var(--border-strong)}
+      .conv-item:not(.in-row-wrap):hover{background:var(--surface-hover);border-color:transparent}
+      .conv-more-trigger:hover{opacity:1;background:var(--accent-bg);border-color:transparent;color:var(--accent-strong-fg)}
       .conv-menu-item:hover{background:var(--surface-hover)}
       .conv-menu-item.accent-item:hover{background:var(--accent-bg)}
       .conv-menu-item.danger-item:hover{background:var(--risk-bg)}
@@ -13186,6 +14072,7 @@ function buildMobileAppHtml() {
     /* 电脑端宽屏控制台适配（>= 860px 且具备精细鼠标指针与足够高度，避免横屏手机/平板误入双栏） */
     @media (min-width:860px) and (min-height:521px) and (hover:hover) and (pointer:fine){
       body{display:flex;flex-direction:row}
+      .pwa-top-cap{display:none!important}
       .app{
         flex:1 1 auto;min-width:0;width:auto;height:100%;position:relative;
         padding-top:0;padding-bottom:0;
@@ -13212,7 +14099,7 @@ function buildMobileAppHtml() {
         padding:14px 12px 14px;transform:none!important;transition:none;gap:10px;
       }
       .drawer-brand{
-        display:flex;align-items:center;gap:8px;padding:2px 4px 6px;
+        display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 6px;
         font-size:13.5px;font-weight:700;color:var(--fg-strong);letter-spacing:-.01em;flex-shrink:0;
       }
       .drawer-brand-dot{
@@ -13225,10 +14112,10 @@ function buildMobileAppHtml() {
       .conv-search-input{height:34px;font-size:12.5px}
       .proj-toggle{font-size:13.5px;padding:5px 7px}
       .conv-item{
-        padding:7px 10px;font-size:12.5px;border-radius:8px;
-        transition:background-color .14s ease,border-color .14s ease;
+        padding:7px 10px 7px 12px;font-size:12.5px;border-radius:9px;
+        transition:background-color .14s ease,color .14s ease;
       }
-      .conv-row-wrap>.conv-item{padding:7px 4px 7px 9px;font-size:12.5px}
+      .conv-row-wrap>.conv-item{padding:7px 4px 7px 11px;font-size:12.5px}
       .conv-more-trigger{width:24px;height:24px;margin:0 4px 0 0;opacity:.72}
       .conv-dialog-input{font-size:14px}
       .messages{
@@ -13328,9 +14215,9 @@ function buildMobileAppHtml() {
     .btw-tabs{display:flex;gap:6px;padding:7px 12px;border-bottom:1px solid var(--border);overflow-x:auto;scrollbar-width:none;flex-shrink:0}
     .btw-tabs::-webkit-scrollbar{display:none}
     .btw-tabs[hidden]{display:none!important}
-    .btw-tab{appearance:none;display:inline-flex;align-items:center;gap:5px;max-width:190px;padding:5px 9px;border-radius:999px;border:1px solid var(--border);background:var(--surface-subtle);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0}
+    .btw-tab{appearance:none;display:inline-flex;align-items:center;gap:5px;max-width:190px;padding:5px 9px;border-radius:999px;border:1px solid transparent;background:var(--surface-subtle);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0}
     .btw-tab-t{overflow:hidden;text-overflow:ellipsis}
-    .btw-tab.active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-strong-fg)}
+    .btw-tab.active{border-color:transparent;background:var(--accent-bg);color:var(--accent-strong-fg)}
     .btw-tab-dot{width:6px;height:6px;border-radius:99px;background:var(--accent);flex-shrink:0}
     .btw-meta-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border);background:var(--surface-subtle);flex-shrink:0}
     .btw-meta-bar[hidden]{display:none!important}
@@ -13340,8 +14227,46 @@ function buildMobileAppHtml() {
     .btw-composer{padding:8px 12px 10px;border-top:1px solid var(--border);background:var(--surface-subtle);display:flex;gap:8px;align-items:flex-end;flex-shrink:0}
     .btw-input{flex:1;min-height:38px;max-height:110px;resize:none;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--fg);padding:8px 10px;font:inherit;font-size:13.5px;outline:none}
     .btw-input:focus{border-color:var(--accent)}
-    @media (min-width:1180px){.btw-backdrop{position:relative;top:auto;left:auto;right:auto;bottom:auto;width:368px;min-width:300px;max-width:460px;height:100%;flex-shrink:0;z-index:12;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0}.btw-panel{width:100%;border-radius:0;border-left:1px solid var(--sidebar-border);background:var(--sidebar-bg);box-shadow:none;padding-top:0;padding-bottom:0}}
+    @media (min-width:1180px){.btw-backdrop,.agents-backdrop{position:relative;top:auto;left:auto;right:auto;bottom:auto;width:368px;min-width:300px;max-width:460px;height:100%;flex-shrink:0;z-index:12;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0}.btw-panel,.agents-panel{width:100%;border-radius:0;border-left:1px solid var(--sidebar-border);background:var(--sidebar-bg);box-shadow:none;padding-top:0;padding-bottom:0}}
+    .agents-top-count{padding:0 5px;border-radius:999px;background:var(--accent-bg);border:1px solid var(--accent-border);color:var(--accent-strong-fg);font-size:10.5px;line-height:1.4}
+    .agents-top-btn.is-running .agents-top-count{background:var(--accent);color:var(--send-ready-fg);border-color:transparent}
+    .agents-backdrop{position:fixed;top:0;left:0;right:0;height:var(--modal-h,100dvh);z-index:110;background:var(--backdrop-bg);display:flex;align-items:stretch;justify-content:flex-end;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+    .agents-backdrop[hidden]{display:none!important}
+    .agents-panel{position:relative;width:min(94vw,420px);max-width:100%;height:100%;max-height:100%;background:var(--card);border-left:1px solid var(--border-strong);padding-top:env(safe-area-inset-top,0px);padding-bottom:var(--safe-bottom);display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--sheet-shadow)}
+    .agents-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:8px 12px 0;padding:3px;border-radius:10px;background:var(--seg-track);flex-shrink:0}
+    .agents-tab{appearance:none;border:none;background:transparent;color:var(--muted);border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+    .agents-tab.active{background:var(--seg-active-bg);color:var(--accent-strong-fg);box-shadow:var(--seg-active-shadow)}
+    .agents-detail-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--surface-subtle);flex-shrink:0}
+    .agents-detail-bar[hidden]{display:none!important}
+    .agents-detail-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:700;color:var(--fg-strong)}
+    .agents-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+    .agent-card,.task-card{
+      position:relative;width:100%;text-align:left;appearance:none;border:none;border-radius:10px;
+      background:var(--surface-subtle);color:var(--fg);padding:10px 12px;display:flex;flex-direction:column;gap:6px;
+      transition:background-color .14s ease;
+    }
+    .agent-card{cursor:pointer}
+    .agent-card:hover{background:var(--surface-hover)}
+    .agent-card.is-running::before,.task-card.is-running::before{
+      content:'';position:absolute;left:3px;top:9px;bottom:9px;width:3px;border-radius:999px;background:var(--accent);pointer-events:none;
+    }
+    .agent-card-head,.task-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+    .agent-card-title,.task-card-title{font-size:13px;font-weight:600;color:var(--fg-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 auto;min-width:0}
+    .agent-card-meta,.task-card-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:11.5px;color:var(--muted)}
+    .task-kind-pill{font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--accent-bg);color:var(--accent-strong-fg);flex-shrink:0}
+    .task-countdown-val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:700;color:var(--accent-strong-fg);font-variant-numeric:tabular-nums}
+    .task-progress-bar{height:4px;width:100%;border-radius:999px;background:var(--surface-soft);overflow:hidden}
+    .task-progress-fill{height:100%;border-radius:999px;background:var(--accent);transition:width .4s linear}
+    .agent-msg-list{display:flex;flex-direction:column;gap:10px}
+    .topbar-metrics{display:flex;align-items:center;gap:5px;flex-shrink:0}
     .topbar-actions{display:flex;align-items:center;gap:5px;flex-shrink:0}
+    .quota-drawer-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px}
+    .quota-drawer-tabs{display:inline-grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:10px;background:var(--seg-track);flex-shrink:0}
+    .quota-drawer-tab{
+      appearance:none;border:none;background:transparent;color:var(--muted);
+      border-radius:7px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;
+    }
+    .quota-drawer-tab.active{background:var(--seg-active-bg);color:var(--accent-strong-fg);box-shadow:var(--seg-active-shadow)}
     .top-panel-btn{
       appearance:none;border:1px solid var(--border);background:var(--surface-subtle);color:var(--fg);
       border-radius:10px;height:32px;padding:0 8px;display:inline-flex;align-items:center;gap:4px;
@@ -13349,7 +14274,7 @@ function buildMobileAppHtml() {
       transition:border-color .15s ease,background-color .15s ease,color .15s ease;
     }
     .top-panel-btn:active{background:var(--surface-hover)}
-    .top-panel-btn.active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-strong-fg)}
+    .top-panel-btn.active{border-color:transparent;background:var(--accent-bg);color:var(--accent-strong-fg)}
     .top-panel-btn[hidden]{display:none!important}
     .ctx-drawer-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:8px}
     .ctx-stat-box{padding:7px 9px;border-radius:10px;background:var(--surface-subtle);border:1px solid var(--border)}
@@ -13387,42 +14312,164 @@ function buildMobileAppHtml() {
       .title-wrap{display:contents}
       .title-row{grid-column:2;grid-row:1;display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden}
       #btn-channel-pill{grid-column:3;grid-row:1;justify-self:end}
-      .sub-row{grid-column:2 / -1;grid-row:2}
+      .sub-row{grid-column:2;grid-row:2;min-width:0;overflow:hidden}
+      .conv-project-badge{max-width:100%}
+      .topbar-metrics{grid-column:3;grid-row:2;justify-self:end;display:flex;align-items:center;gap:4px}
+      .topbar-metrics .top-panel-btn{height:24px;padding:0 6px;gap:3px;font-size:11px;border-radius:7px}
+      .topbar-metrics .quota-pill{
+        height:24px;padding:0 7px;border-radius:7px;font-size:11px;
+        flex-direction:row;align-items:center;gap:4px;line-height:1;
+      }
+      .topbar-metrics .quota-pill span:last-child{font-size:10.5px;padding-left:4px;border-left:1px solid var(--border)}
       .topbar-actions{
         grid-column:1 / -1;grid-row:3;width:100%;gap:6px;
         padding-top:5px;border-top:1px solid var(--topbar-border);
         overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;
       }
       .topbar-actions::-webkit-scrollbar{display:none}
-      .topbar-actions .quota-pill{margin-left:auto}
       .quota-drawer{top:calc(env(safe-area-inset-top) + 92px)}
       .toast{top:calc(env(safe-area-inset-top) + 98px)}
-      .top-panel-btn{height:32px;border-radius:8px;padding:0 8px;gap:4px;font-size:11.5px}
+      .topbar-actions .top-panel-btn{height:30px;border-radius:8px;padding:0 9px;gap:4px;font-size:11.5px}
       .quota-pill{
-        height:32px;padding:0 8px;border-radius:8px;font-size:11.5px;
-        flex-direction:row;align-items:center;gap:5px;line-height:1;
+        height:24px;padding:0 7px;border-radius:7px;font-size:11px;
+        flex-direction:row;align-items:center;gap:4px;line-height:1;
       }
-      .quota-pill span:last-child{font-size:11px;padding-left:5px;border-left:1px solid var(--border)}
+      .quota-pill span:last-child{font-size:10.5px;padding-left:4px;border-left:1px solid var(--border)}
       body.has-ctx-btn .quota-pill #ctx-badge{display:none}
     }
     @media (max-width:430px){
       .icon-btn{height:36px;min-width:36px;padding:0 4px}
-      .conv-project-badge{max-width:46%;font-size:10.5px;padding:1px 6px}
+      .conv-project-badge{max-width:100%;font-size:10.5px;padding:1px 6px}
       .channel-pill{height:28px;padding:0 8px;gap:4px;font-size:11px}
-      .top-panel-btn{height:32px;padding:0 7px;gap:3px;font-size:11px}
-      .quota-pill{height:32px;padding:0 7px;font-size:11px}
+      .topbar-metrics .top-panel-btn{height:24px;padding:0 6px;gap:3px;font-size:10.5px}
+      .topbar-metrics .quota-pill{height:24px;padding:0 6px;font-size:10.5px}
+      .topbar-actions .top-panel-btn{height:30px;padding:0 8px;gap:4px;font-size:11.5px}
     }
     @media (max-width:360px){
-      .topbar{padding:6px 8px;column-gap:5px;row-gap:5px}
+      .topbar{padding:6px 8px;column-gap:5px;row-gap:4px}
       .icon-btn{height:36px;min-width:36px;padding:0 3px}
-      .channel-pill{height:30px;padding:0 7px;gap:4px;font-size:10.5px}
+      .channel-pill{height:26px;padding:0 7px;gap:4px;font-size:10.5px}
+      .topbar-metrics{gap:3px}
+      .topbar-metrics .top-panel-btn{height:22px;padding:0 5px;gap:2px;font-size:10px;border-radius:6px}
+      .topbar-metrics .quota-pill{height:22px;padding:0 5px;font-size:10px;border-radius:6px}
       .topbar-actions{gap:4px;padding-top:4px}
-      .top-panel-btn{height:32px;padding:0 6px;gap:2px;font-size:10.5px;border-radius:8px}
-      #btn-usage-panel{min-width:32px;padding:0 6px;justify-content:center}
-      #btn-usage-panel #usage-top-val{display:none}
-      #btn-files-panel{min-width:32px;padding:0 6px}
-      .quota-pill{height:32px;padding:0 6px;font-size:10.5px;border-radius:8px}
+      .topbar-actions .top-panel-btn{height:29px;padding:0 7px;gap:3px;font-size:11px;border-radius:8px}
     }
+    /* Pad 与桌面可开关左右边栏长驻 + 窄三栏自适应精简顶栏 */
+    body.left-dock-capable .drawer-brand{
+      display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 6px;
+      font-size:13.5px;font-weight:700;color:var(--fg-strong);letter-spacing:-.01em;flex-shrink:0;
+    }
+    body.left-dock-capable .drawer-brand-dot{
+      width:8px;height:8px;border-radius:99px;background:var(--accent);box-shadow:none;flex-shrink:0;
+    }
+    body.left-sidebar-docked,body.right-sidebar-docked{display:flex;flex-direction:row}
+    body.left-sidebar-docked .app,body.right-sidebar-docked .app{flex:1 1 auto;min-width:0;width:auto;height:100%;position:relative}
+    body.left-sidebar-docked .drawer-backdrop{
+      order:-1;position:relative;top:auto;left:auto;right:auto;bottom:auto;
+      width:268px;height:100%;flex-shrink:0;z-index:10;
+      opacity:1;visibility:visible;pointer-events:auto;background:transparent;
+      backdrop-filter:none;-webkit-backdrop-filter:none;
+      overflow:hidden;transition:width .2s cubic-bezier(.22,1,.36,1);
+    }
+    body.left-sidebar-docked.sidebar-collapsed .drawer-backdrop{width:0;pointer-events:none}
+    body.left-sidebar-docked .drawer{
+      width:268px;height:100%;min-height:0;overflow:hidden;
+      background:var(--sidebar-bg);border-right:1px solid var(--sidebar-border);
+      padding:calc(12px + env(safe-area-inset-top,0px)) 12px calc(12px + var(--safe-bottom,0px));
+      transform:none!important;transition:none;gap:10px;box-shadow:none;
+    }
+    body.left-sidebar-float .drawer-backdrop{
+      order:0;position:fixed;top:0;left:0;right:0;bottom:auto;
+      width:auto;height:var(--modal-h,100dvh);z-index:80;background:var(--backdrop-bg);
+      opacity:0;visibility:hidden;pointer-events:none;overflow:visible;
+      transition:opacity .2s ease,visibility .2s ease;
+    }
+    body.left-sidebar-float .drawer-backdrop.open{opacity:1;visibility:visible;pointer-events:auto}
+    body.left-sidebar-float .drawer-backdrop.dragging{visibility:visible;opacity:1;pointer-events:auto;transition:none}
+    body.left-sidebar-float .drawer{
+      width:min(82vw,320px);height:100%;background:var(--drawer-bg);border-right:1px solid var(--border);
+      padding:calc(14px + env(safe-area-inset-top,0px)) 12px calc(14px + var(--safe-bottom,0px));
+      transform:translateX(-100%)!important;transition:transform .24s var(--ease-out);box-shadow:var(--drawer-shadow);
+    }
+    body.left-sidebar-float .drawer-backdrop.open .drawer{transform:translateX(0)!important}
+    body.left-sidebar-float .drawer-backdrop.dragging .drawer{transition:none}
+    body.right-sidebar-docked .fv-backdrop{
+      position:relative;top:auto;left:auto;right:auto;bottom:auto;
+      width:min(var(--fv-sidebar-w,420px),calc(100vw - 380px));min-width:300px;max-width:680px;height:100%;
+      flex-shrink:0;z-index:12;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0;
+    }
+    body.left-sidebar-docked:not(.sidebar-collapsed).right-sidebar-docked .fv-backdrop{
+      width:min(var(--fv-sidebar-w,420px),calc(100vw - 268px - 360px));
+    }
+    body.right-sidebar-docked .fv-modal{
+      width:100%;max-width:none;height:100%;max-height:none;border-radius:0;
+      border:none;border-left:1px solid var(--sidebar-border);background:var(--sidebar-bg);
+      box-shadow:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:var(--safe-bottom,0px);
+    }
+    body.right-sidebar-docked .fv-resize-handle{
+      display:block;position:absolute;left:-3px;top:0;bottom:0;width:6px;z-index:8;
+      cursor:col-resize;background:transparent;transition:background-color .14s ease;
+    }
+    body.right-sidebar-docked .fv-resize-handle:hover,body.right-sidebar-docked .fv-resize-handle.is-resizing{background:var(--accent)}
+    body.right-sidebar-docked .btw-backdrop,body.right-sidebar-docked .agents-backdrop{
+      position:relative;top:auto;left:auto;right:auto;bottom:auto;
+      width:min(clamp(300px,34vw,380px),calc(100vw - 360px));min-width:300px;max-width:460px;height:100%;
+      flex-shrink:0;z-index:12;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0;
+    }
+    body.left-sidebar-docked:not(.sidebar-collapsed).right-sidebar-docked .btw-backdrop,
+    body.left-sidebar-docked:not(.sidebar-collapsed).right-sidebar-docked .agents-backdrop{
+      width:min(clamp(300px,34vw,380px),calc(100vw - 268px - 360px));
+    }
+    body.right-sidebar-docked .btw-panel,body.right-sidebar-docked .agents-panel{
+      width:100%;border-radius:0;border-left:1px solid var(--sidebar-border);background:var(--sidebar-bg);
+      box-shadow:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:var(--safe-bottom,0px);
+    }
+    body.right-sidebar-float .fv-backdrop{
+      position:fixed;top:0;left:0;right:0;bottom:auto;width:auto;min-width:0;max-width:none;
+      height:var(--modal-h,100dvh);z-index:96;background:var(--backdrop-bg);
+      backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);justify-content:flex-end;align-items:stretch;padding:0;
+    }
+    body.right-sidebar-float .fv-modal{
+      width:min(94vw,520px);max-height:100%;height:100%;border-radius:16px 0 0 16px;
+      border:1px solid var(--border-strong);border-right:none;background:var(--card);box-shadow:var(--sheet-shadow);
+      padding-top:env(safe-area-inset-top,0px);padding-bottom:var(--safe-bottom,0px);
+    }
+    body.right-sidebar-float .fv-resize-handle{display:none}
+    body.right-sidebar-float .btw-backdrop,body.right-sidebar-float .agents-backdrop{
+      position:fixed;top:0;left:0;right:0;bottom:auto;width:auto;min-width:0;max-width:none;
+      height:var(--modal-h,100dvh);z-index:110;background:var(--backdrop-bg);
+      backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);padding:0;
+    }
+    body.right-sidebar-float .btw-panel,body.right-sidebar-float .agents-panel{
+      width:min(94vw,420px);border-radius:0;border-left:1px solid var(--border-strong);background:var(--card);
+      box-shadow:var(--sheet-shadow);padding-top:env(safe-area-inset-top,0px);padding-bottom:var(--safe-bottom,0px);
+    }
+    body.compact-topbar .topbar{
+      display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:auto auto auto;
+      align-items:center;height:auto;padding:6px 10px 7px;column-gap:6px;row-gap:4px;
+    }
+    body.compact-topbar #btn-drawer{grid-column:1;grid-row:1 / span 2;align-self:center}
+    body.compact-topbar .title-wrap{display:contents}
+    body.compact-topbar .title-row{grid-column:2;grid-row:1;display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden}
+    body.compact-topbar #btn-channel-pill{grid-column:3;grid-row:1;justify-self:end}
+    body.compact-topbar .sub-row{grid-column:2;grid-row:2;min-width:0;overflow:hidden}
+    body.compact-topbar .conv-project-badge{max-width:100%}
+    body.compact-topbar .topbar-metrics{grid-column:3;grid-row:2;justify-self:end;display:flex;align-items:center;gap:4px}
+    body.compact-topbar .topbar-metrics .top-panel-btn{height:24px;padding:0 6px;gap:3px;font-size:11px;border-radius:7px}
+    body.compact-topbar .topbar-metrics .quota-pill{
+      height:24px;padding:0 7px;border-radius:7px;font-size:11px;
+      flex-direction:row;align-items:center;gap:4px;line-height:1;
+    }
+    body.compact-topbar .topbar-metrics .quota-pill span:last-child{font-size:10.5px;padding-left:4px;border-left:1px solid var(--border)}
+    body.compact-topbar .topbar-actions{
+      grid-column:1 / -1;grid-row:3;width:100%;gap:6px;
+      padding-top:5px;border-top:1px solid var(--topbar-border);
+      overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;
+    }
+    body.compact-topbar .topbar-actions::-webkit-scrollbar{display:none}
+    body.compact-topbar .topbar-actions .top-panel-btn{height:30px;border-radius:8px;padding:0 9px;gap:4px;font-size:11.5px}
+    body.compact-topbar.has-ctx-btn .quota-pill #ctx-badge{display:none}
     @supports (corner-shape:superellipse(1.25)){
       .composer-card,.quota-drawer,.sheet,.fv-modal,.mode-entry-card,.approval-card,.prompt-card,.queue-card,.msg.user,.qcard,.ctx-stat-box,.sheet-opt,.conv-item,.proj-head,.proj-item,.ap-btn,.proj-primary-btn,.empty-state-card{corner-shape:superellipse(1.25)}
     }
@@ -13432,6 +14479,7 @@ function buildMobileAppHtml() {
   </style>
 </head>
 <body>
+  <div id="pwa-top-cap" class="pwa-top-cap" aria-hidden="true"></div>
   <div class="app">
     <header class="topbar">
       <button id="btn-drawer" class="icon-btn" type="button" aria-label="会话与窗口">
@@ -13453,26 +14501,30 @@ function buildMobileAppHtml() {
         <span id="channel-pill-dot" class="ch-dot"></span>
         <span id="channel-pill-label">连接中</span>
       </button>
-      <div class="topbar-actions">
+      <div class="topbar-metrics">
         <button id="btn-context-panel" class="top-panel-btn" type="button" aria-label="上下文窗口面板" title="上下文窗口面板">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="9" opacity=".35"/><path d="M12 3a9 9 0 1 1-6.36 2.64" stroke-linecap="round"/></svg>
           <span id="ctx-top-val">--%</span>
         </button>
+        <button id="btn-quota" class="quota-pill" type="button" aria-label="配额与用量面板" title="配额与用量面板">
+          <span id="quota-main">G4 -- · C --</span>
+          <span id="ctx-badge">--%</span>
+        </button>
+      </div>
+      <div class="topbar-actions">
         <button id="btn-files-panel" class="top-panel-btn" type="button" aria-label="项目文件与变更验收" title="项目文件与变更验收">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span id="files-top-label">文件</span>
         </button>
         <button id="btn-btw-panel" class="top-panel-btn btw-top-btn" type="button" aria-label="副问题 BTW" title="副问题 (BTW)" hidden>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>
           <span id="btw-top-label">BTW</span>
           <span id="btw-top-count" class="btw-top-count" hidden>0</span>
         </button>
-        <button id="btn-usage-panel" class="top-panel-btn" type="button" aria-label="本机已记录用量面板" title="本机已记录用量面板">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-          <span id="usage-top-val">用量</span>
-        </button>
-        <button id="btn-quota" class="quota-pill" type="button">
-          <span id="quota-main">G4 -- · C --</span>
-          <span id="ctx-badge">--%</span>
+        <button id="btn-agents-panel" class="top-panel-btn agents-top-btn" type="button" aria-label="子代理与后台任务" title="子代理与后台任务" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="8.5" y="14" width="7" height="7" rx="1.5"/><path d="M6.5 11v1.5a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5V11"/></svg>
+          <span id="agents-top-label">代理</span>
+          <span id="agents-top-count" class="agents-top-count" hidden>0</span>
         </button>
       </div>
     </header>
@@ -13486,7 +14538,6 @@ function buildMobileAppHtml() {
     </div>
 
     <div id="context-drawer" class="quota-drawer top-drawer context-drawer" hidden></div>
-    <div id="usage-drawer" class="quota-drawer top-drawer usage-drawer" hidden></div>
     <div id="quota-drawer" class="quota-drawer" hidden></div>
 
     <main id="messages" class="messages">
@@ -13501,7 +14552,12 @@ function buildMobileAppHtml() {
     <footer class="composer-dock">
       <div id="attach-hint" class="attach-hint" hidden></div>
       <div id="chips" class="chips"></div>
-      <div class="composer-card">
+      <div class="composer-card-wrap">
+        <div id="composer-ac-menu" class="composer-ac-menu" role="listbox" aria-label="快捷补全菜单" hidden>
+          <div id="composer-ac-head" class="composer-ac-head"></div>
+          <div id="composer-ac-list" class="composer-ac-list"></div>
+        </div>
+        <div class="composer-card">
         <textarea id="input" rows="1" enterkeyhint="enter" placeholder="发消息… (Cmd/Ctrl + Enter 发送)"></textarea>
         <input id="img-input" type="file" multiple hidden>
         <div class="composer-toolbar">
@@ -13524,6 +14580,7 @@ function buildMobileAppHtml() {
             </button>
           </div>
         </div>
+      </div>
       </div>
     </footer>
   </div>
@@ -13584,8 +14641,11 @@ function buildMobileAppHtml() {
   <div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true">
     <div id="drawer-panel" class="drawer">
       <div class="drawer-brand">
-        <span class="drawer-brand-dot"></span>
-        <span>Antigravity Remote</span>
+        <div class="drawer-brand-left">
+          <span class="drawer-brand-dot"></span>
+          <span>Antigravity Remote</span>
+        </div>
+        <button id="btn-left-dock-toggle" class="sidebar-dock-btn" type="button" hidden aria-pressed="false" title="固定左边栏为常驻分栏"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>常驻</span></button>
       </div>
       <div class="new-chat-group">
         <button id="btn-new-chat" class="new-chat-btn" type="button" title="新建空白默认对话" aria-label="新建空白默认对话">
@@ -13629,6 +14689,7 @@ function buildMobileAppHtml() {
           <button class="conv-scope-btn" type="button" data-search-scope="text" aria-pressed="false">正文</button>
           <button class="conv-scope-btn" type="button" data-search-scope="code" aria-pressed="false">代码块</button>
         </div>
+        <div id="conv-search-projects" class="conv-search-projects" hidden></div>
       </div>
       <div id="drawer-nav-bar" class="drawer-nav-bar" hidden><span class="drawer-sub">历史项目</span></div>
       <div id="conv-list" class="conv-list"></div>
@@ -13669,7 +14730,10 @@ function buildMobileAppHtml() {
           <button id="fv-back-btn" class="fv-up-btn" type="button" hidden>← 返回</button>
           <span id="fv-title" class="fv-title">项目文件与预览</span>
         </div>
-        <button id="fv-close-btn" class="fv-up-btn" type="button">✕ 关闭</button>
+        <div class="fv-head-right">
+          <button id="fv-dock-btn" class="fv-up-btn sidebar-dock-btn" type="button" data-right-dock-toggle="1" hidden aria-pressed="false" title="固定右边栏为常驻分栏"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>常驻</span></button>
+          <button id="fv-close-btn" class="fv-up-btn" type="button">✕ 关闭</button>
+        </div>
       </div>
       <div id="fv-ws-persistent-bar" class="fv-ws-persistent-bar" hidden></div>
       <div id="fv-tabs" class="fv-tabs" role="tablist">
@@ -13689,6 +14753,7 @@ function buildMobileAppHtml() {
         </div>
         <div class="btw-meta-acts">
           <button id="btw-new-btn" class="fv-up-btn" type="button">＋ 新建</button>
+          <button id="btw-dock-btn" class="fv-up-btn sidebar-dock-btn" type="button" data-right-dock-toggle="1" hidden aria-pressed="false" title="固定右边栏为常驻分栏"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>常驻</span></button>
           <button id="btw-close-btn" class="fv-up-btn" type="button">✕ 关闭</button>
         </div>
       </div>
@@ -13710,6 +14775,30 @@ function buildMobileAppHtml() {
       </div>
     </aside>
   </div>
+  <div id="agents-backdrop" class="agents-backdrop" hidden>
+    <aside id="agents-panel" class="agents-panel" role="complementary" aria-label="子代理与后台任务面板">
+      <div class="btw-head">
+        <div class="fv-head-left">
+          <span class="fv-title">子代理与后台任务</span>
+        </div>
+        <div class="btw-meta-acts">
+          <button id="agents-refresh-btn" class="fv-up-btn" type="button" title="刷新状态">↻</button>
+          <button id="agents-dock-btn" class="fv-up-btn sidebar-dock-btn" type="button" data-right-dock-toggle="1" hidden aria-pressed="false" title="固定右边栏为常驻分栏"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>常驻</span></button>
+          <button id="agents-close-btn" class="fv-up-btn" type="button">✕ 关闭</button>
+        </div>
+      </div>
+      <div id="agents-tabs" class="agents-tabs" role="tablist">
+        <button id="agents-tab-subagents" class="agents-tab active" data-agents-tab="subagents" type="button" role="tab" aria-selected="true">子代理 <span id="agents-sub-count">(0)</span></button>
+        <button id="agents-tab-tasks" class="agents-tab" data-agents-tab="tasks" type="button" role="tab" aria-selected="false">后台任务 <span id="agents-task-count">(0)</span></button>
+      </div>
+      <div id="agents-detail-bar" class="agents-detail-bar" hidden>
+        <button id="agents-detail-back" class="fv-up-btn" type="button">‹ 返回列表</button>
+        <span id="agents-detail-title" class="agents-detail-title">子代理详情</span>
+        <span id="agents-detail-status" class="isolated-badge">空闲</span>
+      </div>
+      <div id="agents-body" class="agents-body"></div>
+    </aside>
+  </div>
 
   <script>
   (function(){
@@ -13717,6 +14806,7 @@ function buildMobileAppHtml() {
     const DEVICE_ID_STORAGE_KEY = 'ag_remote_device_id_v1';
     const CLIENT_ID_SESSION_KEY = 'ag_remote_client_id_v1';
     const CONV_ID_SESSION_KEY = 'ag_remote_conv_id_v1';
+    const CONV_ID_LOCAL_KEY = 'ag_remote_last_conv_v1';
     const TARGET_ID_SESSION_KEY = 'ag_remote_target_id_v1';
     const USAGE_SRC_SESSION_KEY = 'ag_remote_usage_src_v1';
     const DRAFT_SESSION_PREFIX = 'ag_remote_draft_v1:';
@@ -14319,7 +15409,7 @@ function buildMobileAppHtml() {
     }
 
     async function openPushSettingsSheet() {
-      if (!isDesktopLayout()) closeDrawer();
+      if (!isLeftSidebarDocked()) closeDrawer();
       const isSecure = isTrustedSecureOrigin(location.origin);
       const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
       const hasNotifApi = typeof window !== 'undefined' && 'Notification' in window;
@@ -14537,9 +15627,25 @@ function buildMobileAppHtml() {
     let currentTargetId = (() => {
       try { return sessionStorage.getItem(TARGET_ID_SESSION_KEY) || ''; } catch { return ''; }
     })();
+    function isPersistableConversationId(id) {
+      const s = String(id || '').trim();
+      return Boolean(s && s !== '__new__' && s !== 'new' && s !== 'follow-desktop');
+    }
     let selectedConversationId = (() => {
-      try { return sessionStorage.getItem(CONV_ID_SESSION_KEY) || ''; } catch { return ''; }
+      try {
+        const sessId = String(sessionStorage.getItem(CONV_ID_SESSION_KEY) || '').trim();
+        if (sessId) return sessId;
+        const savedId = String(localStorage.getItem(CONV_ID_LOCAL_KEY) || '').trim();
+        if (isPersistableConversationId(savedId)) {
+          try { sessionStorage.setItem(CONV_ID_SESSION_KEY, savedId); } catch {}
+          return savedId;
+        }
+        return '';
+      } catch {
+        return '';
+      }
     })();
+    let missingFallbackAttemptedId = '';
     let usageSourceFilter = (() => {
       try {
         const s = sessionStorage.getItem(USAGE_SRC_SESSION_KEY) || 'all';
@@ -14557,6 +15663,8 @@ function buildMobileAppHtml() {
     })();
     let lastQuickSendAt = 0;
     const promptDraftState = new Map();
+    const promptDockExpandState = new Map();
+    let recentModelSwitchLock = null;
     let promptSubmittingSig = '';
     let optimisticAskFeedback = null;
     const submittedPromptSuppressMap = new Map();
@@ -15433,7 +16541,7 @@ function buildMobileAppHtml() {
     }
     if ($('btn-mode-switcher')) {
       $('btn-mode-switcher').addEventListener('click', () => {
-        if (!isDesktopLayout()) closeDrawer();
+        if (!isLeftSidebarDocked()) closeDrawer();
         openModeSwitcherSheet();
       });
     }
@@ -15505,11 +16613,198 @@ function buildMobileAppHtml() {
     const desktopMq = typeof window.matchMedia === 'function'
       ? window.matchMedia('(min-width:860px) and (min-height:521px) and (hover:hover) and (pointer:fine)')
       : null;
+    const wideWorkbenchMq = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1180px)')
+      : null;
     const isDesktopLayout = () => {
       if (desktopMq) return desktopMq.matches;
       const fine = typeof window.matchMedia === 'function' && window.matchMedia('(pointer:fine)').matches;
       return window.innerWidth >= 860 && window.innerHeight > 520 && (fine || Number(navigator.maxTouchPoints || 0) <= 1);
     };
+
+    const LEFT_DOCK_STORAGE_KEY = 'ag_remote_left_dock_v1';
+    const RIGHT_DOCK_STORAGE_KEY = 'ag_remote_right_dock_v1';
+    function readStoredDockPref(key) {
+      try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+        if (raw === '1') return true;
+        if (raw === '0') return false;
+        return null;
+      } catch {
+        return null;
+      }
+    }
+    function writeStoredDockPref(key, val) {
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(key, val ? '1' : '0');
+      } catch {}
+    }
+    let leftDockPref = readStoredDockPref(LEFT_DOCK_STORAGE_KEY);
+    let rightDockPref = readStoredDockPref(RIGHT_DOCK_STORAGE_KEY);
+
+    function getViewportDims() {
+      const w = Number(window.innerWidth || document.documentElement?.clientWidth || 0) || 0;
+      const h = Number(window.innerHeight || document.documentElement?.clientHeight || 0) || 0;
+      return { w, h };
+    }
+
+    function canDockLeftSidebar() {
+      const { w, h } = getViewportDims();
+      if (w > 0) return w >= 768 && (h <= 0 || h >= 520);
+      return isDesktopLayout();
+    }
+
+    function isLeftSidebarDocked() {
+      if (!canDockLeftSidebar()) return false;
+      if (leftDockPref !== null) return leftDockPref;
+      return isDesktopLayout();
+    }
+
+    function isWideDesktopWorkbench() {
+      const { w } = getViewportDims();
+      if (w > 0) return w >= 1180;
+      return Boolean(wideWorkbenchMq?.matches);
+    }
+
+    function canDockRightSidebar() {
+      const { w, h } = getViewportDims();
+      if (w > 0) {
+        const leftW = (isLeftSidebarDocked() && !document.body?.classList?.contains?.('sidebar-collapsed')) ? 268 : 0;
+        if (w >= 1180) return (w - leftW) >= 660;
+        if (w < 768 || (h > 0 && h < 520)) return false;
+        return (w - leftW) >= 660;
+      }
+      return Boolean(wideWorkbenchMq?.matches);
+    }
+
+    function isRightSidebarDocked() {
+      if (!canDockRightSidebar()) return false;
+      if (rightDockPref !== null) return rightDockPref;
+      return isWideDesktopWorkbench();
+    }
+
+    const DOCK_PIN_ICON_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+
+    function syncDockToggleButtonsUi() {
+      const leftCap = canDockLeftSidebar();
+      const leftDocked = isLeftSidebarDocked();
+      const leftBtn = $('btn-left-dock-toggle');
+      if (leftBtn) {
+        leftBtn.hidden = !leftCap;
+        leftBtn.classList?.toggle?.('is-pinned', leftDocked);
+        leftBtn.setAttribute?.('aria-pressed', leftDocked ? 'true' : 'false');
+        leftBtn.innerHTML = DOCK_PIN_ICON_SVG + '<span>' + (leftDocked ? '已常驻' : '常驻') + '</span>';
+        leftBtn.title = leftDocked ? '取消左边栏常驻（切为悬浮抽屉）' : '固定左边栏为常驻分栏';
+      }
+
+      const rightCanShow = canDockLeftSidebar() || isWideDesktopWorkbench();
+      const rightCap = canDockRightSidebar();
+      const rightDocked = isRightSidebarDocked();
+      for (const btnId of ['fv-dock-btn', 'btw-dock-btn', 'agents-dock-btn']) {
+        const rb = $(btnId);
+        if (!rb) continue;
+        rb.hidden = !rightCanShow;
+        rb.classList?.toggle?.('is-pinned', rightDocked);
+        rb.setAttribute?.('aria-pressed', rightDocked ? 'true' : 'false');
+        rb.setAttribute?.('aria-disabled', rightCap ? 'false' : 'true');
+        rb.innerHTML = DOCK_PIN_ICON_SVG + '<span>' + (rightDocked ? '已常驻' : '常驻') + '</span>';
+        rb.title = !rightCap
+          ? '当前宽度不足三栏，收起左边栏或横屏后可常驻'
+          : (rightDocked ? '取消右边栏常驻（切为悬浮抽屉）' : '固定右边栏为常驻分栏');
+      }
+    }
+
+    let btwPanelOpen = false;
+    let agentsPanelOpen = false;
+
+    function computeEffectiveDockedRightWidth(vw, leftW, kind) {
+      const w = Number(vw) || 0;
+      const lw = Number(leftW) || 0;
+      const safeMaxWithLeft = w > 0 ? Math.max(300, w - lw - 360) : 680;
+      if (kind === 'fv') {
+        const rawFv = (typeof fvState !== 'undefined' && fvState?.sidebarWidth) ? Number(fvState.sidebarWidth) : 420;
+        const desiredFv = Number.isFinite(rawFv) ? Math.max(300, Math.min(680, Math.round(rawFv))) : 420;
+        const cssCap = w > 0 ? (lw > 0 ? safeMaxWithLeft : Math.max(300, w - 380)) : 680;
+        return Math.min(desiredFv, cssCap);
+      }
+      const desiredSide = w > 0 ? Math.max(300, Math.min(380, w * 0.34)) : 340;
+      return Math.min(desiredSide, safeMaxWithLeft);
+    }
+
+    function syncSidebarDockLayout() {
+      const leftCap = canDockLeftSidebar();
+      const leftDocked = isLeftSidebarDocked();
+      const rightCap = canDockRightSidebar();
+      const rightDocked = isRightSidebarDocked();
+      const desktopFine = isDesktopLayout();
+      const wideBench = isWideDesktopWorkbench();
+
+      const fvOpen = Boolean($('file-viewer-backdrop') && !$('file-viewer-backdrop').hidden);
+      const btwOpen = Boolean(btwPanelOpen && $('btw-backdrop') && !$('btw-backdrop').hidden);
+      const agentsOpen = Boolean(agentsPanelOpen && $('agents-backdrop') && !$('agents-backdrop').hidden);
+      const anyRightOpen = fvOpen || btwOpen || agentsOpen;
+
+      const { w } = getViewportDims();
+      const leftW = (leftDocked && !document.body?.classList?.contains?.('sidebar-collapsed')) ? 268 : 0;
+      const rightW = (rightDocked && anyRightOpen)
+        ? computeEffectiveDockedRightWidth(w, leftW, fvOpen ? 'fv' : 'side')
+        : 0;
+      const compactTopbar = Boolean(w > 0 && (w - leftW - rightW) < 680);
+
+      if (document.body?.classList) {
+        document.body.classList.toggle('left-dock-capable', leftCap);
+        document.body.classList.toggle('left-sidebar-docked', leftDocked);
+        document.body.classList.toggle('left-sidebar-float', desktopFine && !leftDocked);
+        document.body.classList.toggle('right-dock-capable', rightCap);
+        document.body.classList.toggle('right-sidebar-docked', rightDocked);
+        document.body.classList.toggle('right-sidebar-float', wideBench && !rightDocked);
+        document.body.classList.toggle('compact-topbar', compactTopbar);
+      }
+
+      if (leftDocked && $('drawer-backdrop')?.classList?.contains?.('open') && typeof closeDrawer === 'function') {
+        closeDrawer();
+      }
+      syncDockToggleButtonsUi();
+      if (typeof syncSidebarA11y === 'function') syncSidebarA11y();
+      if (typeof syncFvSidebarButtonsAndA11y === 'function') syncFvSidebarButtonsAndA11y();
+    }
+
+    function toggleLeftSidebarDock() {
+      if (!canDockLeftSidebar()) return;
+      const next = !isLeftSidebarDocked();
+      leftDockPref = next;
+      writeStoredDockPref(LEFT_DOCK_STORAGE_KEY, next);
+      if (next) {
+        document.body?.classList?.remove?.('sidebar-collapsed');
+      } else if ($('drawer-backdrop')?.classList?.contains?.('open') && typeof closeDrawer === 'function') {
+        closeDrawer();
+      }
+      syncSidebarDockLayout();
+      if (typeof showToast === 'function') {
+        showToast(next ? '已开启左边栏常驻分栏' : '左边栏已切换为悬浮抽屉');
+      }
+    }
+
+    function toggleRightSidebarDock() {
+      if (!canDockRightSidebar()) {
+        if (typeof showToast === 'function') {
+          showToast('当前宽度不足三栏，收起左边栏或旋转横屏后可常驻');
+        }
+        return;
+      }
+      const next = !isRightSidebarDocked();
+      rightDockPref = next;
+      writeStoredDockPref(RIGHT_DOCK_STORAGE_KEY, next);
+      if (typeof fvState !== 'undefined') {
+        const fvOpenNow = Boolean($('file-viewer-backdrop') && !$('file-viewer-backdrop').hidden);
+        if (fvOpenNow) fvState.openedExplicitly = true;
+        fvState.userClosedDesktop = !next && !fvOpenNow;
+      }
+      syncSidebarDockLayout();
+      if (typeof showToast === 'function') {
+        showToast(next ? '已开启右边栏常驻分栏' : '右边栏已切换为悬浮抽屉');
+      }
+    }
 
     function isTextEntryElement(el) {
       if (!el || el === document.body || el === document.documentElement) return false;
@@ -16039,12 +17334,13 @@ function buildMobileAppHtml() {
             invalidateInflightSnapshotPolls();
           }
         }
+        const isStateMutAct = isNavAction || act === 'select-model' || act === 'select-permission';
         if (data?.snapshot && !opts?.skipAutoRender && (!isNavAction || myNavSeq === lastNavActionSeq)) {
           const snapApplied = renderSnapshot(data.snapshot, {
             reqStartEpoch: actionStartEpoch,
-            advanceFloorOnApply: isNavAction
+            advanceFloorOnApply: isStateMutAct
           });
-          if (snapApplied && isNavAction) invalidateInflightSnapshotPolls({ skipReschedule: true });
+          if (snapApplied && isStateMutAct) invalidateInflightSnapshotPolls({ skipReschedule: true });
         }
         return data;
       } catch (err) {
@@ -16884,7 +18180,7 @@ function buildMobileAppHtml() {
       try { return sessionStorage.getItem(key) || ''; } catch { return ''; }
     }
 
-    function applySelectedConversation(nextId) {
+    function applySelectedConversation(nextId, opts) {
       const oldId = selectedConversationId;
       if (oldId !== nextId && typeof ta !== 'undefined' && ta) {
         saveDraftForConv(oldId, ta.value || '');
@@ -16893,8 +18189,14 @@ function buildMobileAppHtml() {
       try {
         if (selectedConversationId) sessionStorage.setItem(CONV_ID_SESSION_KEY, selectedConversationId);
         else sessionStorage.removeItem(CONV_ID_SESSION_KEY);
+        if (isPersistableConversationId(selectedConversationId)) {
+          localStorage.setItem(CONV_ID_LOCAL_KEY, selectedConversationId);
+        } else if (opts?.clearPersisted === true) {
+          localStorage.removeItem(CONV_ID_LOCAL_KEY);
+        }
       } catch {}
       if (oldId !== selectedConversationId) {
+        if (typeof closeComposerAcMenu === 'function') closeComposerAcMenu();
         if (typeof bumpFvRequestEpoch === 'function') {
           bumpFvRequestEpoch();
         }
@@ -16942,6 +18244,15 @@ function buildMobileAppHtml() {
       };
     }
 
+    let quotaDrawerTab = 'quota';
+
+    function resolveEffectiveQuotaTab(cfg) {
+      const c = cfg || getEffectiveDisplayConfig(latestSnap);
+      if (c.showQuotaPill && !c.showUsagePanel) return 'quota';
+      if (!c.showQuotaPill && c.showUsagePanel) return 'usage';
+      return quotaDrawerTab === 'usage' ? 'usage' : 'quota';
+    }
+
     function applyRemoteDisplayConfig(snap) {
       if (snap?.displayConfig) latestDisplayConfig = snap.displayConfig;
       if (typeof snap?.showApiReferenceCost === 'boolean') {
@@ -16952,7 +18263,6 @@ function buildMobileAppHtml() {
       }
       const cfg = getEffectiveDisplayConfig(snap);
       const ctxBtn = $('btn-context-panel');
-      const usageBtn = $('btn-usage-panel');
       const quotaBtn = $('btn-quota');
       const subMeta = $('sub-meta');
       const drawerBtn = $('btn-drawer');
@@ -16964,15 +18274,23 @@ function buildMobileAppHtml() {
         $('context-drawer').hidden = true;
         ctxBtn?.classList.remove('active');
       }
-      if (usageBtn) usageBtn.hidden = !cfg.showUsagePanel;
-      if (!cfg.showUsagePanel && $('usage-drawer') && !$('usage-drawer').hidden) {
-        $('usage-drawer').hidden = true;
-        usageBtn?.classList.remove('active');
-      }
-      if (quotaBtn) quotaBtn.hidden = !cfg.showQuotaPill;
-      if (!cfg.showQuotaPill && $('quota-drawer') && !$('quota-drawer').hidden) {
+      const showQuotaEntry = Boolean(cfg.showQuotaPill || cfg.showUsagePanel);
+      if (quotaBtn) quotaBtn.hidden = !showQuotaEntry;
+      const prevQuotaTab = quotaDrawerTab;
+      quotaDrawerTab = resolveEffectiveQuotaTab(cfg);
+      if (!showQuotaEntry && $('quota-drawer') && !$('quota-drawer').hidden) {
         $('quota-drawer').hidden = true;
         quotaBtn?.classList.remove('active');
+      }
+      if ($('quota-main') && !cfg.showQuotaPill && cfg.showUsagePanel) {
+        const totTok = Number(cachedUsageData?.summary?.totalTokens || latestSnap?.usageSummary?.totalTokens || 0);
+        $('quota-main').textContent = totTok > 0 ? ('用量 ' + fmtNumShort(totTok)) : '用量';
+      }
+      if ($('quota-drawer') && !$('quota-drawer').hidden) {
+        renderQuotaDrawer(latestSnap);
+        if (quotaDrawerTab === 'usage' && prevQuotaTab !== 'usage' && !cachedUsageData) {
+          void fetchUsageData(false);
+        }
       }
       if (subMeta) subMeta.hidden = !(subMetaNoticeActive && cfg.showChannelMeta);
       if (drawerBtn) drawerBtn.hidden = !cfg.showSidebar;
@@ -16997,7 +18315,6 @@ function buildMobileAppHtml() {
 
     function syncTopbarDrawerButtons() {
       $('btn-context-panel')?.classList.toggle('active', Boolean($('context-drawer') && !$('context-drawer').hidden));
-      $('btn-usage-panel')?.classList.toggle('active', Boolean($('usage-drawer') && !$('usage-drawer').hidden));
       $('btn-quota')?.classList.toggle('active', Boolean($('quota-drawer') && !$('quota-drawer').hidden));
     }
 
@@ -17048,8 +18365,9 @@ function buildMobileAppHtml() {
         const json = await res.json().catch(() => null);
         if (json?.ok && json.data) {
           cachedUsageData = json.data;
-          if ($('usage-top-val') && cachedUsageData.summary?.totalTokens) {
-            $('usage-top-val').textContent = fmtNumShort(cachedUsageData.summary.totalTokens);
+          const cfg = getEffectiveDisplayConfig(latestSnap);
+          if ($('quota-main') && !cfg.showQuotaPill && cfg.showUsagePanel && cachedUsageData.summary?.totalTokens) {
+            $('quota-main').textContent = '用量 ' + fmtNumShort(cachedUsageData.summary.totalTokens);
           }
         }
         return json;
@@ -17063,10 +18381,8 @@ function buildMobileAppHtml() {
 
     function closeTopDrawers() {
       const ctxBox = $('context-drawer');
-      const usageBox = $('usage-drawer');
       const quotaBox = $('quota-drawer');
       if (ctxBox) ctxBox.hidden = true;
-      if (usageBox) usageBox.hidden = true;
       if (quotaBox) quotaBox.hidden = true;
       syncTopbarDrawerButtons();
     }
@@ -17095,19 +18411,21 @@ function buildMobileAppHtml() {
 
     function openTopDrawer(kind) {
       const ctxBox = $('context-drawer');
-      const usageBox = $('usage-drawer');
       const quotaBox = $('quota-drawer');
-      const targetBox = kind === 'context' ? ctxBox : (kind === 'usage' ? usageBox : (kind === 'quota' ? quotaBox : null));
+      const cfg = getEffectiveDisplayConfig(latestSnap);
+      const isQuotaLike = kind === 'quota' || kind === 'usage';
+      const targetBox = kind === 'context' ? ctxBox : (isQuotaLike ? quotaBox : null);
+      if (kind === 'usage') quotaDrawerTab = 'usage';
+      else if (kind === 'quota') quotaDrawerTab = resolveEffectiveQuotaTab(cfg);
       const willOpen = Boolean(targetBox && targetBox.hidden);
 
-      if (kind === 'quota' && willOpen && !latestSnap) {
+      if (isQuotaLike && willOpen && quotaDrawerTab === 'quota' && !latestSnap) {
         closeTopDrawers();
         showToast('正在连接电脑端，暂未获取配额');
         return;
       }
 
       if (ctxBox) ctxBox.hidden = true;
-      if (usageBox) usageBox.hidden = true;
       if (quotaBox) quotaBox.hidden = true;
 
       if (willOpen && targetBox) {
@@ -17116,11 +18434,11 @@ function buildMobileAppHtml() {
         if (kind === 'context') {
           renderContextDrawer(latestSnap, cachedContextResp);
           void fetchContextPanelData();
-        } else if (kind === 'usage') {
-          renderUsageDrawer(cachedUsageData);
-          void fetchUsageData(false);
-        } else if (kind === 'quota' && latestSnap) {
+        } else if (isQuotaLike) {
           renderQuotaDrawer(latestSnap);
+          if (quotaDrawerTab === 'usage') {
+            void fetchUsageData(false);
+          }
         }
       }
       syncTopbarDrawerButtons();
@@ -17176,9 +18494,7 @@ function buildMobileAppHtml() {
       if (refBtn) refBtn.onclick = () => { void fetchContextPanelData(); };
     }
 
-    function renderUsageDrawer(usageData) {
-      const box = $('usage-drawer');
-      if (!box || box.hidden) return;
+    function renderUsageBodyHtml(usageData) {
       const summary = usageData?.summary || latestSnap?.usageSummary || {};
       const bySrc = usageData?.dailyMapBySource || null;
       const allMap = usageData?.dailyMap || {};
@@ -17211,12 +18527,7 @@ function buildMobileAppHtml() {
           : remoteShowApiRefCost
       );
 
-      box.innerHTML =
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">' +
-          '<strong style="font-size:13.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">本机已记录用量面板</strong>' +
-          '<button id="btn-refresh-usage" class="icon-btn drawer-refresh-btn' + (usageRefreshing ? ' is-spinning' : '') + '" type="button"' + (usageRefreshing ? ' disabled' : '') + '>' + REFRESH_ICON_SVG + '<span>' + (usageRefreshing ? '刷新中' : '刷新') + '</span></button>' +
-        '</div>' +
-        '<div class="usage-src-tabs">' +
+      return '<div class="usage-src-tabs">' +
           [['all', '全部'], ['desktop', '桌面端'], ['cli', 'CLI']].map(([k, lbl]) =>
             '<button class="usage-src-btn' + (usageSourceFilter === k ? ' active' : '') + '" data-src="' + k + '" type="button">' + lbl + '</button>'
           ).join('') +
@@ -17228,63 +18539,122 @@ function buildMobileAppHtml() {
           (showRefCost ? '<div class="ctx-stat-box" data-usage-cost-box="1"><div class="ctx-stat-lbl">API 参考等值</div><div class="ctx-stat-val">' + esc(costStr) + '</div></div>' : '') +
         '</div>' +
         barsHtml;
-
-      box.querySelectorAll('.usage-src-btn').forEach((btn) => {
-        btn.onclick = () => {
-          usageSourceFilter = btn.getAttribute('data-src') || 'all';
-          try { sessionStorage.setItem(USAGE_SRC_SESSION_KEY, usageSourceFilter); } catch {}
-          renderUsageDrawer(cachedUsageData);
-        };
-      });
-      const refUsage = $('btn-refresh-usage');
-      if (refUsage) refUsage.onclick = () => { void fetchUsageData(true); };
     }
 
-    function renderQuotaDrawer(snap) {
+    function renderUsageDrawer(usageData) {
       const box = $('quota-drawer');
-      if (box.hidden) return;
-      const renderPool = (title, pool) => {
-        const rows = [];
-        if (pool?.fiveHour) {
-          rows.push(['5 小时限额', pool.fiveHour]);
-        }
-        if (pool?.weekly) {
-          rows.push(['每周限额', pool.weekly]);
-        }
-        if (!rows.length && pool) {
-          rows.push(['当前额度', pool]);
-        }
-        return '<div class="qcard"><div class="qhead"><span>' + esc(title) + '</span><span style="color:' + qColor(pool?.remainingFraction) + '">' + fmtPctOne(pool?.remainingFraction) + '</span></div>' +
-          rows.map(([label, b]) => {
-            const pct = typeof b.remainingFraction === 'number' ? Math.max(0, Math.min(100, b.remainingFraction * 100)) : 0;
-            const col = qColor(b.remainingFraction);
-            return '<div class="qsub"><div class="qsub-row"><span>' + esc(label) + '</span><strong style="color:' + col + '">' + fmtPctOne(b.remainingFraction) + '</strong></div>' +
-              '<div class="qbar"><div class="qfill" style="width:' + pct.toFixed(1) + '%;background:' + col + '"></div></div>' +
-              '<div class="qreset">' + esc(fmtReset(b.resetTime)) + '</div></div>';
-          }).join('') + '</div>';
-      };
+      if (!box || box.hidden) return;
+      if (resolveEffectiveQuotaTab(getEffectiveDisplayConfig(latestSnap)) === 'usage') {
+        renderQuotaDrawer(latestSnap, usageData);
+      }
+    }
+
+    function renderQuotaDrawer(snap, explicitUsageData) {
+      const box = $('quota-drawer');
+      if (!box || box.hidden) return;
+      const cfg = getEffectiveDisplayConfig(snap || latestSnap);
+      const activeTab = resolveEffectiveQuotaTab(cfg);
+      quotaDrawerTab = activeTab;
+      const showTabs = Boolean(cfg.showQuotaPill && cfg.showUsagePanel);
+
+      const headerLeftHtml = showTabs
+        ? '<div class="quota-drawer-tabs" role="tablist" aria-label="配额与用量切换">' +
+            '<button class="quota-drawer-tab' + (activeTab === 'quota' ? ' active' : '') + '" data-quota-tab="quota" type="button" role="tab" aria-selected="' + (activeTab === 'quota' ? 'true' : 'false') + '">配额</button>' +
+            '<button class="quota-drawer-tab' + (activeTab === 'usage' ? ' active' : '') + '" data-quota-tab="usage" type="button" role="tab" aria-selected="' + (activeTab === 'usage' ? 'true' : 'false') + '">用量</button>' +
+          '</div>'
+        : '<strong style="font-size:13.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + (activeTab === 'usage' ? '本机已记录用量' : '双窗口剩余配额') + '</strong>';
+
+      const refreshBtnId = activeTab === 'usage' ? 'btn-refresh-usage' : 'btn-refresh-quota';
+      const isSpin = activeTab === 'usage' ? usageRefreshing : quotaRefreshing;
+      const refreshBtnHtml = '<button id="' + refreshBtnId + '" class="icon-btn drawer-refresh-btn' + (isSpin ? ' is-spinning' : '') + '" type="button"' + (isSpin ? ' disabled' : '') + '>' + REFRESH_ICON_SVG + '<span>' + (isSpin ? '刷新中' : '刷新') + '</span></button>';
+
+      let bodyHtml = '';
+      if (activeTab === 'usage') {
+        bodyHtml = renderUsageBodyHtml(explicitUsageData !== undefined ? explicitUsageData : cachedUsageData);
+      } else {
+        const renderPool = (title, pool) => {
+          const rows = [];
+          if (pool?.fiveHour) {
+            rows.push(['5 小时限额', pool.fiveHour]);
+          }
+          if (pool?.weekly) {
+            rows.push(['每周限额', pool.weekly]);
+          }
+          if (!rows.length && pool) {
+            rows.push(['当前额度', pool]);
+          }
+          return '<div class="qcard"><div class="qhead"><span>' + esc(title) + '</span><span style="color:' + qColor(pool?.remainingFraction) + '">' + fmtPctOne(pool?.remainingFraction) + '</span></div>' +
+            rows.map(([label, b]) => {
+              const pct = typeof b.remainingFraction === 'number' ? Math.max(0, Math.min(100, b.remainingFraction * 100)) : 0;
+              const col = qColor(b.remainingFraction);
+              return '<div class="qsub"><div class="qsub-row"><span>' + esc(label) + '</span><strong style="color:' + col + '">' + fmtPctOne(b.remainingFraction) + '</strong></div>' +
+                '<div class="qbar"><div class="qfill" style="width:' + pct.toFixed(1) + '%;background:' + col + '"></div></div>' +
+                '<div class="qreset">' + esc(fmtReset(b.resetTime)) + '</div></div>';
+            }).join('') + '</div>';
+        };
+        const effSnap = snap || latestSnap;
+        bodyHtml = effSnap
+          ? (renderPool('Gemini 4 / 3.8', effSnap?.quota?.gemini) + renderPool('Claude 5.5 / GPT', effSnap?.quota?.claude))
+          : '<div class="qreset">正在连接电脑端获取配额…</div>';
+      }
+
       box.innerHTML =
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">' +
-          '<strong style="font-size:13.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">双窗口剩余配额</strong>' +
-          '<button id="btn-refresh-quota" class="icon-btn drawer-refresh-btn' + (quotaRefreshing ? ' is-spinning' : '') + '" type="button"' + (quotaRefreshing ? ' disabled' : '') + '>' + REFRESH_ICON_SVG + '<span>' + (quotaRefreshing ? '刷新中' : '刷新') + '</span></button>' +
+        '<div class="quota-drawer-head">' +
+          headerLeftHtml +
+          refreshBtnHtml +
         '</div>' +
-        renderPool('Gemini 4 / 3.8', snap?.quota?.gemini) +
-        renderPool('Claude 5.5 / GPT', snap?.quota?.claude);
-      $('btn-refresh-quota').onclick = async () => {
-        if (quotaRefreshing) return;
-        quotaRefreshing = true;
-        renderQuotaDrawer(latestSnap);
-        try {
-          const r = await apiAction({ action: 'refresh-quota' });
-          if (r?.ok) showToast('已刷新配额');
-          else showToast(r?.error || r?.actionResult?.error || '刷新额度失败，请检查网络或稍后重试');
-        } catch (e) {
-          showToast(humanizeRemoteError(e?.message, '刷新额度失败，请检查网络或稍后重试'));
-        } finally {
-          quotaRefreshing = false;
+        bodyHtml;
+
+      box.querySelectorAll?.('[data-quota-tab]')?.forEach?.((tabBtn) => {
+        tabBtn.onclick = (e) => {
+          e?.stopPropagation?.();
+          const nextTab = tabBtn.getAttribute('data-quota-tab') === 'usage' ? 'usage' : 'quota';
+          if (nextTab === quotaDrawerTab) return;
+          quotaDrawerTab = nextTab;
           renderQuotaDrawer(latestSnap);
+          if (nextTab === 'usage' && !cachedUsageData) {
+            void fetchUsageData(false);
+          }
+        };
+      });
+
+      if (activeTab === 'usage') {
+        box.querySelectorAll?.('.usage-src-btn')?.forEach?.((btn) => {
+          btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            usageSourceFilter = btn.getAttribute('data-src') || 'all';
+            try { sessionStorage.setItem(USAGE_SRC_SESSION_KEY, usageSourceFilter); } catch {}
+            renderQuotaDrawer(latestSnap, cachedUsageData);
+          };
+        });
+        const refUsage = $('btn-refresh-usage');
+        if (refUsage) {
+          refUsage.onclick = (e) => {
+            e?.stopPropagation?.();
+            void fetchUsageData(true);
+          };
         }
-      };
+      } else {
+        const refQuota = $('btn-refresh-quota');
+        if (refQuota) {
+          refQuota.onclick = async (e) => {
+            e?.stopPropagation?.();
+            if (quotaRefreshing) return;
+            quotaRefreshing = true;
+            renderQuotaDrawer(latestSnap);
+            try {
+              const r = await apiAction({ action: 'refresh-quota' });
+              if (r?.ok) showToast('已刷新配额');
+              else showToast(r?.error || r?.actionResult?.error || '刷新额度失败，请检查网络或稍后重试');
+            } catch (err) {
+              showToast(humanizeRemoteError(err?.message, '刷新额度失败，请检查网络或稍后重试'));
+            } finally {
+              quotaRefreshing = false;
+              renderQuotaDrawer(latestSnap);
+            }
+          };
+        }
+      }
     }
 
     let selectedProjectId = null;
@@ -17484,6 +18854,13 @@ function buildMobileAppHtml() {
           lastRenderedServerSnapSeq = snapSeqNum;
         }
       }
+      if (!isClientCacheRestore && recentModelSwitchLock && typeof snap === 'object') {
+        if (Date.now() >= recentModelSwitchLock.until || (snap.model && snap.model === recentModelSwitchLock.model)) {
+          recentModelSwitchLock = null;
+        } else {
+          snap = applyModelSwitchLockToSnap(snap, recentModelSwitchLock);
+        }
+      }
       latestSnap = snap;
       setConnBannerVisible(false);
       syncChannelPillUi('online');
@@ -17523,6 +18900,7 @@ function buildMobileAppHtml() {
       if ($('btn-restore-archived')) $('btn-restore-archived').hidden = !activeIsArchived;
       if (typeof syncArchiveBadgeUi === 'function') syncArchiveBadgeUi(snap);
       if (typeof syncBtwStateFromSnapshot === 'function') syncBtwStateFromSnapshot(snap);
+      if (typeof syncAgentsStateFromSnapshot === 'function') syncAgentsStateFromSnapshot(snap);
       syncTopbarProjectBadge(resolveConversationProjectName(snap));
       const fvCtxChanged = typeof ensureFvContextFresh === 'function' && ensureFvContextFresh();
       if (typeof maybeAutoDockWidePreviewSidebar === 'function' && maybeAutoDockWidePreviewSidebar()) {
@@ -17539,16 +18917,41 @@ function buildMobileAppHtml() {
 
       const gStr = fmtPct(snap.quota?.gemini?.remainingFraction);
       const cStr = fmtPct(snap.quota?.claude?.remainingFraction);
-      $('quota-main').textContent = 'G4 ' + gStr + ' · C ' + cStr;
+      const dispCfg = getEffectiveDisplayConfig(snap);
+      if (!dispCfg.showQuotaPill && dispCfg.showUsagePanel) {
+        const totTok = Number(cachedUsageData?.summary?.totalTokens || snap.usageSummary?.totalTokens || 0);
+        $('quota-main').textContent = totTok > 0 ? ('用量 ' + fmtNumShort(totTok)) : '用量';
+      } else {
+        $('quota-main').textContent = 'G4 ' + gStr + ' · C ' + cStr;
+      }
       if (snap.isNewConversation) {
         cachedContextResp = null;
-      } else if (
-        !isClientCacheRestore &&
-        selectedConversationId === '__new__' &&
-        snap.sessionId &&
-        snap.sessionId !== '__new__'
-      ) {
-        applySelectedConversation(String(snap.activeConversationId || snap.sessionId));
+      } else if (!isClientCacheRestore) {
+        const resolvedSnapId = String(snap.activeConversationId || snap.sessionId || '').trim();
+        if (snap.isolatedError && snap.conversationMissing === true && isPersistableConversationId(selectedConversationId)) {
+          if (missingFallbackAttemptedId !== selectedConversationId) {
+            const missingId = selectedConversationId;
+            missingFallbackAttemptedId = missingId;
+            const convPool = Array.isArray(snap.conversations) ? snap.conversations : [];
+            const fallbackConv = convPool.find((c) => c && isPersistableConversationId(c.id) && c.id !== missingId && !c.archived) || null;
+            if (fallbackConv) {
+              applySelectedConversation(fallbackConv.id);
+              showToast('原对话已不存在，已切换至最近对话');
+            } else {
+              applySelectedConversation('', { clearPersisted: true });
+            }
+            setTimeout(() => { void fetchSnapshot(); }, 0);
+          }
+        } else if (!snap.isolatedError) {
+          if (selectedConversationId === '__new__' && snap.sessionId && snap.sessionId !== '__new__') {
+            applySelectedConversation(resolvedSnapId);
+          } else if (!selectedConversationId && isPersistableConversationId(resolvedSnapId)) {
+            applySelectedConversation(resolvedSnapId);
+          }
+          if (resolvedSnapId && resolvedSnapId === selectedConversationId) {
+            missingFallbackAttemptedId = '';
+          }
+        }
       }
       const effCtxBadge = snap.isNewConversation ? '--%' : (snap.contextBadge || '--%');
       $('ctx-badge').textContent = effCtxBadge;
@@ -17560,17 +18963,12 @@ function buildMobileAppHtml() {
           ? Math.round(cp.usagePercent) + '%'
           : (ctxPctMatch ? ctxPctMatch[1] + '%' : '--%'));
       if ($('ctx-top-val')) $('ctx-top-val').textContent = ctxPctNum;
-      if ($('usage-top-val')) {
-        const totTok = Number(cachedUsageData?.summary?.totalTokens || snap.usageSummary?.totalTokens || 0);
-        $('usage-top-val').textContent = totTok > 0 ? fmtNumShort(totTok) : '用量';
-      }
       $('model-inline-label').textContent = snap.model || '切换模型';
       syncPermInlineUi(snap.permissionKey, snap.permissionLabel);
       syncNewChatButtonUi(snap);
 
       renderQuotaDrawer(snap);
       if ($('context-drawer') && !$('context-drawer').hidden) renderContextDrawer(snap, cachedContextResp);
-      if ($('usage-drawer') && !$('usage-drawer').hidden) renderUsageDrawer(cachedUsageData);
       syncSendButtonUI();
 
       // Messages (full history + upward pagination + gap backfill + scroll anchor)
@@ -17588,6 +18986,7 @@ function buildMobileAppHtml() {
         sessionMsgsByIndex.clear();
         openThoughtIdxSet.clear();
         promptDraftState.clear();
+        promptDockExpandState.clear();
         if (optimisticAskFeedback && optimisticAskFeedback.sessionId !== activeMsgSessionId) {
           optimisticAskFeedback = null;
         }
@@ -17687,6 +19086,7 @@ function buildMobileAppHtml() {
         dock.dataset.promptSig = '';
         promptSubmittingSig = '';
         promptDraftState.clear();
+        promptDockExpandState.clear();
       } else if (effectivePrompts.length > 0) {
         dock.hidden = false;
         const activePrompt = effectivePrompts[0];
@@ -17724,6 +19124,30 @@ function buildMobileAppHtml() {
           draft.activeQIdx = qIdx;
           const curQ = qs[qIdx];
           const curAns = draft.qAnswers[qIdx] || (draft.qAnswers[qIdx] = { selectedIds: new Set(), otherText: '', skipped: false });
+          const hasExpandStore = typeof promptDockExpandState !== 'undefined' && promptDockExpandState && typeof promptDockExpandState.has === 'function';
+          const isExpanded = (!hasExpandStore || !promptDockExpandState.has(promptSig)) ? true : Boolean(promptDockExpandState.get(promptSig));
+          if (!isExpanded) {
+            let answeredCnt = 0;
+            for (let qi = 0; qi < qs.length; qi++) {
+              const qa = draft.qAnswers[qi];
+              if (qa && ((qa.selectedIds && qa.selectedIds.size > 0) || String(qa.otherText || '').trim())) answeredCnt++;
+            }
+            const progressLabel = answeredCnt > 0 ? ('已答 ' + answeredCnt + '/' + qs.length) : (qs.length + ' 题待答');
+            dock.innerHTML = '<button class="prompt-collapsed-bar" type="button" aria-expanded="false">'
+              + '<span class="prompt-collapsed-dot" aria-hidden="true"></span>'
+              + '<span class="prompt-collapsed-text">' + esc(curQ.question || activePrompt.title || '需要你的确认') + '</span>'
+              + '<span class="prompt-collapsed-meta">' + esc(progressLabel) + '</span>'
+              + '<span class="prompt-expand-pill">展开 ▴</span>'
+              + '</button>';
+            const expandBtn = dock.querySelector('.prompt-collapsed-bar');
+            if (expandBtn) {
+              expandBtn.onclick = () => {
+                promptDockExpandState.set(promptSig, true);
+                renderTrajAskPrompt();
+              };
+            }
+            return;
+          }
           const modeLabel = curQ.isMultiSelect ? '多选确认' : '单选确认';
           const tabsHtml = qs.length > 1
             ? ('<div class="prompt-q-tabs">' + qs.map((q, qi) => {
@@ -17756,10 +19180,19 @@ function buildMobileAppHtml() {
             + '</div>';
           dock.innerHTML = '<div class="prompt-card">'
             + '<div class="prompt-head"><span class="prompt-title">' + esc(curQ.question || activePrompt.title || '需要你的确认') + '</span>'
-            + '<span class="prompt-badge">' + esc(modeLabel) + '</span></div>'
+            + '<span class="prompt-badges"><span class="prompt-badge">' + esc(modeLabel) + '</span>'
+            + '<button class="prompt-collapse-btn" type="button" aria-expanded="true">收起 ▾</button></span></div>'
             + tabsHtml
             + '<div class="prompt-body">' + optsHtml + otherHtml + '</div>'
             + actsHtml + '</div>';
+
+          const collapseBtn = dock.querySelector('.prompt-collapse-btn');
+          if (collapseBtn && hasExpandStore) {
+            collapseBtn.onclick = () => {
+              promptDockExpandState.set(promptSig, false);
+              renderTrajAskPrompt();
+            };
+          }
 
           dock.querySelectorAll('.prompt-q-tab').forEach((tb) => {
             tb.onclick = () => {
@@ -17938,62 +19371,98 @@ function buildMobileAppHtml() {
           dock.dataset.promptSig = promptSig;
           promptSubmittingSig = '';
           if (isTrajAsk) {
+            if (!promptDockExpandState.has(promptSig)) {
+              promptDockExpandState.set(promptSig, Boolean(isPromptRisk));
+            }
             renderTrajAskPrompt();
           } else {
-            const modeLabel = activePrompt.options?.length
-              ? (activePrompt.multiSelect ? '多选确认' : '单选确认')
-              : '系统确认';
-            const progressBadgeHtml = activePrompt.progressText
-              ? '<span class="prompt-badge prompt-progress-badge">' + esc(activePrompt.progressText) + '</span>'
-              : '';
-            const optsHtml = (activePrompt.options || []).length
-              ? ('<div class="prompt-opts">' + activePrompt.options.map((opt) => {
-                  const isSel = draft.selected.has(Number(opt.index));
-                  const mark = activePrompt.multiSelect ? (isSel ? '☑' : '☐') : (isSel ? '●' : '○');
-                  const rawLabel = String(opt.label || '');
-                  const isRec = Boolean(opt.recommended) || /[\\(\\uFF08]\\s*(?:Recommended|推荐)\\s*[\\)\\uFF09]/i.test(rawLabel);
-                  const cleanLabel = rawLabel.replace(/\\s*[\\(\\uFF08]\\s*(?:Recommended|推荐)\\s*[\\)\\uFF09]\\s*/gi, ' ').replace(/\\s{2,}/g, ' ').trim() || rawLabel;
-                  const recHtml = isRec ? '<span class="prompt-rec-pill">推荐</span>' : '';
-                  return '<button class="prompt-opt' + (isSel ? ' selected' : '') + '" data-opt-idx="' + opt.index + '" type="button">'
-                    + '<span class="prompt-opt-mark">' + mark + '</span>'
-                    + '<span class="prompt-opt-label">' + esc(cleanLabel) + '</span>'
-                    + recHtml + '</button>';
-                }).join('') + '</div>')
-              : '';
-            const otherHtml = activePrompt.hasOtherInput
-              ? '<input class="prompt-other-input" type="text" placeholder="' + esc(activePrompt.otherPlaceholder || '输入自定义说明或选项…') + '" value="' + esc(draft.otherText) + '" />'
-              : '';
-            const actionsList = Array.isArray(activePrompt.actions) ? activePrompt.actions : [];
-            const actsHtml = actionsList.length
-              ? ('<div class="approval-btns">' + actionsList.map((act) => {
-                  const isPersistRisk = Boolean(act.isPersistentAllow && isPromptRisk);
-                  const cls = (act.isSkip ? 'skip' : (act.kind === 'reject' ? 'reject' : (act.kind === 'primary' ? 'approve' : 'secondary'))) + (isPersistRisk ? ' is-persistent-risk' : '');
-                  return '<button class="ap-btn ' + cls + ' prompt-act-btn" data-act-idx="' + act.index + '" data-act-label="' + esc(act.label) + '" data-orig-label="' + esc(act.label) + '" data-act-kind="' + esc(act.kind || '') + '" data-act-skip="' + (act.isSkip ? '1' : '') + '" data-init-disabled="' + (act.disabled ? '1' : '') + '"'
-                    + (isPersistRisk ? ' data-persistent-risk="1"' : '') + ' type="button">'
-                    + esc(act.label) + '</button>';
-                }).join('') + '</div>')
-              : '';
-            const riskTagHtml = isPromptRisk
-              ? ('<div class="risk-tag">' + esc(activePrompt.riskText || '🛡️ 检测到高危操作，请人工核对') + '</div>')
-              : '';
-            const coexistRiskHtml = highRiskApprovals.length
-              ? ('<div class="approval-card is-risk" style="margin-top:6px">'
-                + '<div style="font-size:12px;font-weight:700;color:var(--risk-fg)">' + esc(highRiskApprovals[0].riskText || '🛡️ 高危操作确认') + '</div>'
-                + '<div class="approval-ctx">' + esc(highRiskApprovals[0].contextText || '桌面端存在高危操作等待你的确认') + '</div>'
-                + '<div class="approval-btns">' + approvals.map((a) =>
-                    '<button class="ap-btn ' + (a.kind === 'reject' ? 'reject' : 'approve') + ' ap-coexist-btn" data-idx="' + a.index + '" data-label="' + esc(a.label) + '" type="button">'
-                    + (a.kind === 'reject' ? '❌ ' : '✅ ') + esc(a.label) + '</button>'
-                  ).join('') + '</div></div>')
-              : '';
-            dock.innerHTML = (isPromptRisk ? '<div class="prompt-card is-risk">' : '<div class="prompt-card">')
-              + '<div class="prompt-head"><span class="prompt-title">' + esc(activePrompt.title || '需要你的确认') + '</span>'
-              + '<span class="prompt-badges">' + progressBadgeHtml + '<span class="prompt-badge">' + esc(modeLabel) + '</span></span></div>'
-              + '<div class="prompt-body">'
-              + riskTagHtml
-              + (activePrompt.description ? '<div class="prompt-desc">' + esc(activePrompt.description) + '</div>' : '')
-              + optsHtml + otherHtml
-              + '</div>'
-              + actsHtml + '</div>' + coexistRiskHtml;
+            if (!promptDockExpandState.has(promptSig)) {
+              promptDockExpandState.set(promptSig, Boolean(isPromptRisk || highRiskApprovals.length > 0));
+            }
+            const renderDomPrompt = () => {
+              const isDomExpanded = Boolean(promptDockExpandState.get(promptSig));
+              const domIsRisk = Boolean(isPromptRisk || highRiskApprovals.length > 0);
+              if (!isDomExpanded) {
+                const hasDraftAns = draft.selected.size > 0 || Boolean(String(draft.otherText || '').trim());
+                const metaLbl = domIsRisk ? '高危待确认' : (hasDraftAns ? '已选待提交' : '待确认');
+                dock.innerHTML = '<button class="prompt-collapsed-bar' + (domIsRisk ? ' is-risk' : '') + '" type="button" aria-expanded="false">'
+                  + (domIsRisk ? '<span class="prompt-collapsed-icon" aria-hidden="true">🛡️</span>' : '<span class="prompt-collapsed-dot" aria-hidden="true"></span>')
+                  + '<span class="prompt-collapsed-text">' + esc(activePrompt.title || '需要你的确认') + '</span>'
+                  + '<span class="prompt-collapsed-meta">' + esc(metaLbl) + '</span>'
+                  + '<span class="prompt-expand-pill">展开 ▴</span>'
+                  + '</button>';
+                const expBtn = dock.querySelector('.prompt-collapsed-bar');
+                if (expBtn) {
+                  expBtn.onclick = () => {
+                    promptDockExpandState.set(promptSig, true);
+                    renderDomPrompt();
+                  };
+                }
+                return;
+              }
+              const modeLabel = activePrompt.options?.length
+                ? (activePrompt.multiSelect ? '多选确认' : '单选确认')
+                : '系统确认';
+              const progressBadgeHtml = activePrompt.progressText
+                ? '<span class="prompt-badge prompt-progress-badge">' + esc(activePrompt.progressText) + '</span>'
+                : '';
+              const optsHtml = (activePrompt.options || []).length
+                ? ('<div class="prompt-opts">' + activePrompt.options.map((opt) => {
+                    const isSel = draft.selected.has(Number(opt.index));
+                    const mark = activePrompt.multiSelect ? (isSel ? '☑' : '☐') : (isSel ? '●' : '○');
+                    const rawLabel = String(opt.label || '');
+                    const isRec = Boolean(opt.recommended) || /[\\(\\uFF08]\\s*(?:Recommended|推荐)\\s*[\\)\\uFF09]/i.test(rawLabel);
+                    const cleanLabel = rawLabel.replace(/\\s*[\\(\\uFF08]\\s*(?:Recommended|推荐)\\s*[\\)\\uFF09]\\s*/gi, ' ').replace(/\\s{2,}/g, ' ').trim() || rawLabel;
+                    const recHtml = isRec ? '<span class="prompt-rec-pill">推荐</span>' : '';
+                    return '<button class="prompt-opt' + (isSel ? ' selected' : '') + '" data-opt-idx="' + opt.index + '" type="button">'
+                      + '<span class="prompt-opt-mark">' + mark + '</span>'
+                      + '<span class="prompt-opt-label">' + esc(cleanLabel) + '</span>'
+                      + recHtml + '</button>';
+                  }).join('') + '</div>')
+                : '';
+              const otherHtml = activePrompt.hasOtherInput
+                ? '<input class="prompt-other-input" type="text" placeholder="' + esc(activePrompt.otherPlaceholder || '输入自定义说明或选项…') + '" value="' + esc(draft.otherText) + '" />'
+                : '';
+              const actionsList = Array.isArray(activePrompt.actions) ? activePrompt.actions : [];
+              const actsHtml = actionsList.length
+                ? ('<div class="approval-btns">' + actionsList.map((act) => {
+                    const isPersistRisk = Boolean(act.isPersistentAllow && isPromptRisk);
+                    const cls = (act.isSkip ? 'skip' : (act.kind === 'reject' ? 'reject' : (act.kind === 'primary' ? 'approve' : 'secondary'))) + (isPersistRisk ? ' is-persistent-risk' : '');
+                    return '<button class="ap-btn ' + cls + ' prompt-act-btn" data-act-idx="' + act.index + '" data-act-label="' + esc(act.label) + '" data-orig-label="' + esc(act.label) + '" data-act-kind="' + esc(act.kind || '') + '" data-act-skip="' + (act.isSkip ? '1' : '') + '" data-init-disabled="' + (act.disabled ? '1' : '') + '"'
+                      + (isPersistRisk ? ' data-persistent-risk="1"' : '') + ' type="button">'
+                      + esc(act.label) + '</button>';
+                  }).join('') + '</div>')
+                : '';
+              const riskTagHtml = isPromptRisk
+                ? ('<div class="risk-tag">' + esc(activePrompt.riskText || '🛡️ 检测到高危操作，请人工核对') + '</div>')
+                : '';
+              const coexistRiskHtml = highRiskApprovals.length
+                ? ('<div class="approval-card is-risk" style="margin-top:6px">'
+                  + '<div style="font-size:12px;font-weight:700;color:var(--risk-fg)">' + esc(highRiskApprovals[0].riskText || '🛡️ 高危操作确认') + '</div>'
+                  + '<div class="approval-ctx">' + esc(highRiskApprovals[0].contextText || '桌面端存在高危操作等待你的确认') + '</div>'
+                  + '<div class="approval-btns">' + approvals.map((a) =>
+                      '<button class="ap-btn ' + (a.kind === 'reject' ? 'reject' : 'approve') + ' ap-coexist-btn" data-idx="' + a.index + '" data-label="' + esc(a.label) + '" type="button">'
+                      + (a.kind === 'reject' ? '❌ ' : '✅ ') + esc(a.label) + '</button>'
+                    ).join('') + '</div></div>')
+                : '';
+              dock.innerHTML = (isPromptRisk ? '<div class="prompt-card is-risk">' : '<div class="prompt-card">')
+                + '<div class="prompt-head"><span class="prompt-title">' + esc(activePrompt.title || '需要你的确认') + '</span>'
+                + '<span class="prompt-badges">' + progressBadgeHtml + '<span class="prompt-badge">' + esc(modeLabel) + '</span>'
+                + '<button class="prompt-collapse-btn" type="button" aria-expanded="true">收起 ▾</button></span></div>'
+                + '<div class="prompt-body">'
+                + riskTagHtml
+                + (activePrompt.description ? '<div class="prompt-desc">' + esc(activePrompt.description) + '</div>' : '')
+                + optsHtml + otherHtml
+                + '</div>'
+                + actsHtml + '</div>' + coexistRiskHtml;
+
+              const domCollapseBtn = dock.querySelector('.prompt-collapse-btn');
+              if (domCollapseBtn) {
+                domCollapseBtn.onclick = () => {
+                  promptDockExpandState.set(promptSig, false);
+                  renderDomPrompt();
+                };
+              }
 
             const otherInp = dock.querySelector('.prompt-other-input');
             const syncPromptOptDom = () => {
@@ -18159,53 +19628,91 @@ function buildMobileAppHtml() {
                 }
               };
             });
+            };
+            renderDomPrompt();
           }
         }
       } else {
         dock.hidden = false;
-        dock.dataset.promptSig = '';
         promptDraftState.clear();
         const firstRisk = approvals.some((a) => a.highRisk);
         const ctx = approvals[0]?.contextText || '桌面端正在等待你的操作确认';
-        dock.innerHTML = '<div class="approval-card' + (firstRisk ? ' is-risk' : '') + '">' +
-          (firstRisk ? '<div style="font-size:12px;font-weight:700;color:var(--risk-fg)">' + esc(approvals[0].riskText || '🛡️ 高危操作确认') + '</div>' : '') +
-          '<div class="approval-ctx">' + esc(ctx) + '</div>' +
-          '<div class="approval-btns">' + approvals.map((a) =>
-            '<button class="ap-btn ' + (a.kind === 'reject' ? 'reject' : 'approve') + '" data-idx="' + a.index + '" data-label="' + esc(a.label) + '" type="button">' +
-            (a.kind === 'reject' ? '❌ ' : '✅ ') + esc(a.label) + '</button>'
-          ).join('') + '</div></div>';
-        dock.querySelectorAll('.ap-btn').forEach((btn) => {
-          btn.onclick = async () => {
-            btn.disabled = true;
-            try {
-              const idxNum = Number(btn.dataset.idx);
-              const matchedAp = approvals.find((a) => Number(a.index) === idxNum) || null;
-              const res = await apiAction({
-                action: 'click-approval',
-                index: idxNum,
-                label: btn.dataset.label,
-                ...(matchedAp?.source === 'trajectory' ? {
-                  source: 'trajectory',
-                  interactionType: matchedAp.interactionType || 'permission',
-                  isolated: Boolean(snap?.isolated),
-                  cascadeId: matchedAp.cascadeId || snapSid,
-                  trajectoryId: matchedAp.trajectoryId || '',
-                  stepIndex: matchedAp.stepIndex,
-                  allow: matchedAp.allow,
-                  scope: matchedAp.scope || 1
-                } : {})
-              });
-              if (res?.ok) showToast('已触发: ' + btn.dataset.label);
-              else {
-                btn.disabled = false;
-                showToast(res?.error || res?.actionResult?.error || '操作未生效，请检查电脑端状态后重试');
+        const approvalSig = String(snapSid || '__default__') + '::ap::' + (firstRisk ? '1' : '0') + '|' + String(ctx) + '|'
+          + approvals.map((a) => String(a.index) + ':' + String(a.label || '')).join(',');
+        if (dock.dataset.promptSig !== approvalSig) {
+          dock.dataset.promptSig = approvalSig;
+          if (!promptDockExpandState.has(approvalSig)) {
+            promptDockExpandState.set(approvalSig, Boolean(firstRisk));
+          }
+          const renderApprovalCard = () => {
+            const isApExpanded = Boolean(promptDockExpandState.get(approvalSig));
+            if (!isApExpanded) {
+              dock.innerHTML = '<button class="prompt-collapsed-bar' + (firstRisk ? ' is-risk' : '') + '" type="button" aria-expanded="false">'
+                + (firstRisk ? '<span class="prompt-collapsed-icon" aria-hidden="true">🛡️</span>' : '<span class="prompt-collapsed-dot" aria-hidden="true"></span>')
+                + '<span class="prompt-collapsed-text">' + esc(ctx) + '</span>'
+                + '<span class="prompt-collapsed-meta">' + (firstRisk ? '高危待确认' : '待审批') + '</span>'
+                + '<span class="prompt-expand-pill">展开 ▴</span>'
+                + '</button>';
+              const expBtn = dock.querySelector('.prompt-collapsed-bar');
+              if (expBtn) {
+                expBtn.onclick = () => {
+                  promptDockExpandState.set(approvalSig, true);
+                  renderApprovalCard();
+                };
               }
-            } catch (e) {
-              btn.disabled = false;
-              showToast(humanizeRemoteError(e?.message, '操作未生效，请检查电脑端状态后重试'));
+              return;
             }
+            dock.innerHTML = '<div class="approval-card' + (firstRisk ? ' is-risk' : '') + '">'
+              + '<div class="prompt-head"><span class="prompt-title">' + (firstRisk ? esc(approvals[0].riskText || '🛡️ 高危操作确认') : '权限操作确认') + '</span>'
+              + '<span class="prompt-badges"><span class="prompt-badge">' + (firstRisk ? '高危审批' : '权限审批') + '</span>'
+              + '<button class="prompt-collapse-btn" type="button" aria-expanded="true">收起 ▾</button></span></div>'
+              + '<div class="approval-ctx">' + esc(ctx) + '</div>'
+              + '<div class="approval-btns">' + approvals.map((a) =>
+                '<button class="ap-btn ' + (a.kind === 'reject' ? 'reject' : 'approve') + '" data-idx="' + a.index + '" data-label="' + esc(a.label) + '" type="button">'
+                + (a.kind === 'reject' ? '❌ ' : '✅ ') + esc(a.label) + '</button>'
+              ).join('') + '</div></div>';
+            const apCollapseBtn = dock.querySelector('.prompt-collapse-btn');
+            if (apCollapseBtn) {
+              apCollapseBtn.onclick = () => {
+                promptDockExpandState.set(approvalSig, false);
+                renderApprovalCard();
+              };
+            }
+            dock.querySelectorAll('.ap-btn').forEach((btn) => {
+              btn.onclick = async () => {
+                btn.disabled = true;
+                try {
+                  const idxNum = Number(btn.dataset.idx);
+                  const matchedAp = approvals.find((a) => Number(a.index) === idxNum) || null;
+                  const res = await apiAction({
+                    action: 'click-approval',
+                    index: idxNum,
+                    label: btn.dataset.label,
+                    ...(matchedAp?.source === 'trajectory' ? {
+                      source: 'trajectory',
+                      interactionType: matchedAp.interactionType || 'permission',
+                      isolated: Boolean(snap?.isolated),
+                      cascadeId: matchedAp.cascadeId || snapSid,
+                      trajectoryId: matchedAp.trajectoryId || '',
+                      stepIndex: matchedAp.stepIndex,
+                      allow: matchedAp.allow,
+                      scope: matchedAp.scope || 1
+                    } : {})
+                  });
+                  if (res?.ok) showToast('已触发: ' + btn.dataset.label);
+                  else {
+                    btn.disabled = false;
+                    showToast(res?.error || res?.actionResult?.error || '操作未生效，请检查电脑端状态后重试');
+                  }
+                } catch (e) {
+                  btn.disabled = false;
+                  showToast(humanizeRemoteError(e?.message, '操作未生效，请检查电脑端状态后重试'));
+                }
+              };
+            });
           };
-        });
+          renderApprovalCard();
+        }
       }
 
       // Queued Messages (排队中消息展示、立即发送、编辑回填与撤回删除)
@@ -20071,6 +21578,47 @@ function buildMobileAppHtml() {
       return regularGroups;
     }
 
+    function applyModelSwitchLockToSnap(snapObj, lock) {
+      if (!snapObj || typeof snapObj !== 'object' || !lock || !lock.model) return snapObj;
+      const patched = { ...snapObj, model: lock.model };
+      if (Array.isArray(snapObj.modelOptions)) {
+        patched.modelOptions = snapObj.modelOptions.map((mo) => {
+          if (!mo || typeof mo !== 'object') return mo;
+          return {
+            ...mo,
+            selected: Boolean(
+              (lock.selectedModelId && mo.modelId === lock.selectedModelId) ||
+              (!lock.orchestrator && lock.model && mo.label === lock.model)
+            )
+          };
+        });
+      }
+      if (snapObj.orchestratorConfig && typeof snapObj.orchestratorConfig === 'object') {
+        const nextOrch = { ...snapObj.orchestratorConfig, active: Boolean(lock.orchestrator) };
+        if (lock.orchestrator) {
+          if (lock.plannerModelId) nextOrch.pickedModelId = lock.plannerModelId;
+          if (lock.plannerValue > 0) nextOrch.pickedValue = lock.plannerValue;
+          if (lock.selectedModelId) nextOrch.orchestratorModelId = lock.selectedModelId;
+          if (Array.isArray(snapObj.orchestratorConfig.planners)) {
+            nextOrch.planners = snapObj.orchestratorConfig.planners.map((pl) => {
+              if (!pl || typeof pl !== 'object') return pl;
+              return {
+                ...pl,
+                selected: Boolean(
+                  (lock.plannerModelId && pl.modelId === lock.plannerModelId) ||
+                  (lock.plannerValue > 0 && Number(pl.value) === lock.plannerValue)
+                )
+              };
+            });
+          }
+        } else if (Array.isArray(snapObj.orchestratorConfig.planners)) {
+          nextOrch.planners = snapObj.orchestratorConfig.planners.map((pl) => (pl && typeof pl === 'object' ? { ...pl, selected: false } : pl));
+        }
+        patched.orchestratorConfig = nextOrch;
+      }
+      return patched;
+    }
+
     async function applyModelSelection(opt) {
       if (!opt) return;
       showToast('正在切换至 ' + opt.label + '…');
@@ -20087,48 +21635,36 @@ function buildMobileAppHtml() {
           if (opt.plannerValue) reqBody.plannerValue = opt.plannerValue;
           if (opt.effortKey) reqBody.effortKey = opt.effortKey;
         }
-        const r = await apiAction(reqBody);
+        const r = await apiAction(reqBody, { skipAutoRender: true });
         if (r?.ok) {
           const nextModelTitle = String(r.actionResult?.model || opt.label || '').trim();
-          if (latestSnap && typeof latestSnap === 'object') {
-            if (nextModelTitle) latestSnap.model = nextModelTitle;
-            const selId = String(r.actionResult?.selectedModelId || opt.modelId || '').trim();
-            if (Array.isArray(latestSnap.modelOptions)) {
-              for (const mo of latestSnap.modelOptions) {
-                if (!mo) continue;
-                mo.selected = Boolean(
-                  (selId && mo.modelId === selId) ||
-                  (!opt.orchestrator && nextModelTitle && mo.label === nextModelTitle)
-                );
+          const selId = String(r.actionResult?.selectedModelId || opt.modelId || '').trim();
+          const pId = String(r.actionResult?.plannerModelId || opt.plannerModelId || '').trim();
+          const pVal = Number(r.actionResult?.plannerValue || opt.plannerValue || 0);
+          recentModelSwitchLock = nextModelTitle
+            ? {
+                model: nextModelTitle,
+                selectedModelId: selId,
+                orchestrator: Boolean(opt.orchestrator),
+                plannerModelId: pId,
+                plannerValue: pVal,
+                until: Date.now() + 2500
               }
+            : null;
+          invalidateInflightSnapshotPolls({ skipReschedule: true });
+          minAcceptableReqStartEpoch = Math.max(minAcceptableReqStartEpoch, ++clientSyncEpoch);
+          if (r.snapshot && typeof renderSnapshot === 'function') {
+            renderSnapshot(r.snapshot, { advanceFloorOnApply: true });
+          } else {
+            if (latestSnap && typeof latestSnap === 'object' && recentModelSwitchLock) {
+              latestSnap = applyModelSwitchLockToSnap(latestSnap, recentModelSwitchLock);
             }
-            if (latestSnap.orchestratorConfig && typeof latestSnap.orchestratorConfig === 'object') {
-              const nextIsOrch = Boolean(opt.orchestrator);
-              latestSnap.orchestratorConfig.active = nextIsOrch;
-              if (nextIsOrch) {
-                const pId = String(r.actionResult?.plannerModelId || opt.plannerModelId || '').trim();
-                const pVal = Number(r.actionResult?.plannerValue || opt.plannerValue || 0);
-                if (pId) latestSnap.orchestratorConfig.pickedModelId = pId;
-                if (pVal > 0) latestSnap.orchestratorConfig.pickedValue = pVal;
-                if (selId) latestSnap.orchestratorConfig.orchestratorModelId = selId;
-                if (Array.isArray(latestSnap.orchestratorConfig.planners)) {
-                  for (const pl of latestSnap.orchestratorConfig.planners) {
-                    if (!pl) continue;
-                    pl.selected = Boolean((pId && pl.modelId === pId) || (pVal > 0 && Number(pl.value) === pVal));
-                  }
-                }
-              } else if (Array.isArray(latestSnap.orchestratorConfig.planners)) {
-                for (const pl of latestSnap.orchestratorConfig.planners) {
-                  if (pl) pl.selected = false;
-                }
-              }
+            if ($('model-inline-label') && nextModelTitle) {
+              $('model-inline-label').textContent = nextModelTitle;
             }
           }
           if ($('model-inline-label') && nextModelTitle) {
             $('model-inline-label').textContent = nextModelTitle;
-          }
-          if (r.snapshot && typeof renderSnapshot === 'function') {
-            renderSnapshot(r.snapshot);
           }
           showToast('已切换到 ' + (nextModelTitle || opt.label));
         } else {
@@ -21148,13 +22684,13 @@ function buildMobileAppHtml() {
       const msgs = getOrderedSessionMessages();
       if (!msgs.length && !snap?.busy) {
         const isNewProj = Boolean(snap?.isNewConversation && snap?.currentProjectName);
-        const canOpenDrawer = !isDesktopLayout() || document.body.classList.contains('sidebar-collapsed');
+        const canOpenDrawer = !isLeftSidebarDocked() || document.body.classList.contains('sidebar-collapsed');
         const emptyHtml = renderPanelStateHtml({
           icon: EMPTY_CHAT_ICON_SVG,
           title: isNewProj ? ('在「' + snap.currentProjectName + '」开始新对话') : '暂无对话消息',
           desc: isNewProj
             ? '在下方输入问题、上传图片或文件，或点选快捷提示词即可开始'
-            : ('在下方输入消息即可开始' + (isDesktopLayout() ? '，或在左侧列表切换历史会话' : '，或右滑切换历史会话')),
+            : ('在下方输入消息即可开始' + (isLeftSidebarDocked() ? '，或在左侧列表切换历史会话' : '，或右滑切换历史会话')),
           actionId: (!isNewProj && canOpenDrawer) ? 'empty-open-drawer-btn' : '',
           actionLabel: (!isNewProj && canOpenDrawer) ? '浏览历史会话' : ''
         });
@@ -21609,9 +23145,6 @@ function buildMobileAppHtml() {
     const FV_MAX_WIDTH = 680;
     const fvWinRef = typeof window !== 'undefined' ? window : null;
     const fvDocRef = typeof document !== 'undefined' ? document : null;
-    const wideWorkbenchMq = (fvWinRef && typeof fvWinRef.matchMedia === 'function')
-      ? fvWinRef.matchMedia('(min-width: 1180px)')
-      : null;
 
     function clampFvSidebarWidth(raw) {
       if (raw === null || raw === undefined || typeof raw === 'boolean') return FV_DEFAULT_WIDTH;
@@ -21639,13 +23172,6 @@ function buildMobileAppHtml() {
       } catch {
         return null;
       }
-    }
-
-    function isWideDesktopWorkbench() {
-      if (!fvWinRef) return false;
-      const w = Number(fvWinRef.innerWidth);
-      if (Number.isFinite(w) && w > 0) return w >= 1180;
-      return Boolean(wideWorkbenchMq?.matches);
     }
 
     const fvState = {
@@ -21676,6 +23202,7 @@ function buildMobileAppHtml() {
       if (persist) {
         try { if (typeof localStorage !== 'undefined') localStorage.setItem(FV_WIDTH_STORAGE_KEY, String(w)); } catch {}
       }
+      if (typeof syncSidebarDockLayout === 'function') syncSidebarDockLayout();
       return w;
     }
     applyFvSidebarWidth(fvState.sidebarWidth, false);
@@ -21688,15 +23215,16 @@ function buildMobileAppHtml() {
     function syncFvSidebarButtonsAndA11y() {
       const bd = $('file-viewer-backdrop');
       const isOpen = Boolean(bd && !bd.hidden);
-      const isWide = isWideDesktopWorkbench();
+      const isDocked = isRightSidebarDocked();
       $('btn-files-panel')?.classList?.toggle?.('active', isOpen);
       $('btn-files-panel')?.setAttribute?.('aria-expanded', isOpen ? 'true' : 'false');
       const closeBtn = $('fv-close-btn');
       if (closeBtn) {
-        closeBtn.textContent = isWide ? '⇥ 收起' : '✕ 关闭';
-        closeBtn.title = isWide ? '收起右侧常驻预览边栏' : '关闭预览抽屉';
+        closeBtn.textContent = isDocked ? '⇥ 收起' : '✕ 关闭';
+        closeBtn.title = isDocked ? '收起右侧常驻预览边栏' : '关闭预览抽屉';
       }
-      fvDocRef?.body?.classList?.toggle?.('fv-docked-open', Boolean(isOpen && isWide));
+      fvDocRef?.body?.classList?.toggle?.('fv-docked-open', Boolean(isOpen && isDocked));
+      syncDockToggleButtonsUi();
     }
 
     function destroyFvSandboxIframes() {
@@ -21722,11 +23250,11 @@ function buildMobileAppHtml() {
       const bd = $('file-viewer-backdrop');
       if (bd) bd.hidden = true;
       fvState.openedExplicitly = false;
-      if (isWideDesktopWorkbench()) {
+      if (isRightSidebarDocked()) {
         fvState.userClosedDesktop = true;
         try { if (typeof localStorage !== 'undefined') localStorage.setItem(FV_OPEN_STORAGE_KEY, '0'); } catch {}
       }
-      syncFvSidebarButtonsAndA11y();
+      syncSidebarDockLayout();
     }
 
     function openFvWorkbenchContainer() {
@@ -21734,14 +23262,16 @@ function buildMobileAppHtml() {
       if (!bd) return false;
       const btwBd = $('btw-backdrop');
       if (btwBd && !btwBd.hidden && typeof closeBtwPanel === 'function') closeBtwPanel();
+      const agentsBd = $('agents-backdrop');
+      if (agentsBd && !agentsBd.hidden && typeof closeAgentsPanel === 'function') closeAgentsPanel();
       bd.hidden = false;
       fvState.openedExplicitly = true;
-      if (isWideDesktopWorkbench()) {
+      if (isRightSidebarDocked()) {
         fvState.userClosedDesktop = false;
         try { if (typeof localStorage !== 'undefined') localStorage.setItem(FV_OPEN_STORAGE_KEY, '1'); } catch {}
       }
       applyFvSidebarWidth(fvState.sidebarWidth, false);
-      syncFvSidebarButtonsAndA11y();
+      syncSidebarDockLayout();
       if (fvState.tab === 'preview' && fvState.previewItem && fvState.previewMode !== 'source' && !$('fv-body')?.querySelector?.('iframe')) {
         if (fvState.previewItem.kind === 'html' || fvState.previewItem.kind === 'svg') {
           renderFvPreviewCurrentItem();
@@ -21751,21 +23281,27 @@ function buildMobileAppHtml() {
     }
 
     function maybeAutoDockWidePreviewSidebar() {
-      if (!isWideDesktopWorkbench()) {
+      if (!isWideDesktopWorkbench() || !isRightSidebarDocked()) {
         const bd = $('file-viewer-backdrop');
         if (bd && !bd.hidden && !fvState.openedExplicitly) {
           bumpFvRequestEpoch();
           destroyFvSandboxIframes();
           bd.hidden = true;
           fvState.autoDockInitialized = false;
-          syncFvSidebarButtonsAndA11y();
+          syncSidebarDockLayout();
         }
         return false;
       }
       if (fvState.autoDockInitialized) return false;
       fvState.autoDockInitialized = true;
       if (fvState.userClosedDesktop) {
-        syncFvSidebarButtonsAndA11y();
+        syncSidebarDockLayout();
+        return false;
+      }
+      const btwOpen = Boolean(btwPanelOpen && $('btw-backdrop') && !$('btw-backdrop').hidden);
+      const agentsOpen = Boolean(agentsPanelOpen && $('agents-backdrop') && !$('agents-backdrop').hidden);
+      if (btwOpen || agentsOpen) {
+        syncSidebarDockLayout();
         return false;
       }
       const bd = $('file-viewer-backdrop');
@@ -21774,12 +23310,12 @@ function buildMobileAppHtml() {
         bd.hidden = false;
         fvState.openedExplicitly = false;
         applyFvSidebarWidth(fvState.sidebarWidth, false);
-        syncFvSidebarButtonsAndA11y();
+        syncSidebarDockLayout();
         ensureFvContextFresh();
         void loadProjectTreeView('');
         return true;
       }
-      syncFvSidebarButtonsAndA11y();
+      syncSidebarDockLayout();
       return false;
     }
 
@@ -22877,8 +24413,12 @@ function buildMobileAppHtml() {
       void loadProjectTreeView('');
     });
     $('fv-close-btn')?.addEventListener('click', closeFileViewerModal);
+    $('fv-dock-btn')?.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
+      toggleRightSidebarDock();
+    });
     $('file-viewer-backdrop')?.addEventListener('click', (e) => {
-      if (!isWideDesktopWorkbench() && e.target === $('file-viewer-backdrop')) closeFileViewerModal();
+      if (!isRightSidebarDocked() && e.target === $('file-viewer-backdrop')) closeFileViewerModal();
     });
     $('fv-back-btn')?.addEventListener('click', () => {
       if (fvState.returnTab === 'changes') void loadSessionChangesView();
@@ -22903,7 +24443,7 @@ function buildMobileAppHtml() {
     const fvResizeHandleEl = $('fv-resize-handle');
     if (fvResizeHandleEl) {
       fvResizeHandleEl.addEventListener('pointerdown', (e) => {
-        if (!isWideDesktopWorkbench()) return;
+        if (!isRightSidebarDocked()) return;
         e.preventDefault?.();
         e.stopPropagation?.();
         try { fvResizeHandleEl.setPointerCapture?.(e.pointerId); } catch {}
@@ -22919,7 +24459,11 @@ function buildMobileAppHtml() {
     fvWinRef?.addEventListener?.('pointermove', (e) => {
       if (!fvResizeDragState || (e?.pointerId !== undefined && e.pointerId !== fvResizeDragState.pointerId)) return;
       const dx = (Number(e.clientX) || 0) - fvResizeDragState.startX;
-      applyFvSidebarWidth(fvResizeDragState.startWidth - dx, false);
+      const { w } = getViewportDims();
+      const leftW = (isLeftSidebarDocked() && !document.body?.classList?.contains?.('sidebar-collapsed')) ? 268 : 0;
+      const maxAllow = w > 0 ? Math.min(FV_MAX_WIDTH, Math.max(FV_MIN_WIDTH, w - leftW - 360)) : FV_MAX_WIDTH;
+      const targetW = Math.min(maxAllow, fvResizeDragState.startWidth - dx);
+      applyFvSidebarWidth(targetW, false);
     });
     const finishFvResizeDrag = (e) => {
       if (!fvResizeDragState || (e?.pointerId !== undefined && e.pointerId !== fvResizeDragState.pointerId)) return;
@@ -22927,6 +24471,7 @@ function buildMobileAppHtml() {
       fvResizeHandleEl?.classList?.remove?.('is-resizing');
       fvDocRef?.body?.classList?.remove?.('fv-resizing');
       applyFvSidebarWidth(fvState.sidebarWidth, true);
+      syncSidebarDockLayout();
     };
     fvWinRef?.addEventListener?.('pointerup', finishFvResizeDrag);
     fvWinRef?.addEventListener?.('pointercancel', finishFvResizeDrag);
@@ -22936,6 +24481,14 @@ function buildMobileAppHtml() {
         fvWinRef.__fvWorkbenchHooks = {
           getState: () => fvState,
           isWideDesktopWorkbench,
+          canDockLeftSidebar,
+          isLeftSidebarDocked,
+          canDockRightSidebar,
+          isRightSidebarDocked,
+          computeEffectiveDockedRightWidth,
+          syncSidebarDockLayout,
+          toggleLeftSidebarDock,
+          toggleRightSidebarDock,
           clampFvSidebarWidth,
           applyFvSidebarWidth,
           openFilePreviewModal,
@@ -23190,12 +24743,6 @@ function buildMobileAppHtml() {
         openTopDrawer('context');
       };
     }
-    if ($('btn-usage-panel')) {
-      $('btn-usage-panel').onclick = (e) => {
-        e.stopPropagation();
-        openTopDrawer('usage');
-      };
-    }
     $('btn-quota').onclick = (e) => {
       e.stopPropagation();
       openTopDrawer('quota');
@@ -23204,7 +24751,6 @@ function buildMobileAppHtml() {
       const t = e.target;
       const pairs = [
         ['context-drawer', 'btn-context-panel'],
-        ['usage-drawer', 'btn-usage-panel'],
         ['quota-drawer', 'btn-quota']
       ];
       for (const [drawerId, btnId] of pairs) {
@@ -23220,28 +24766,36 @@ function buildMobileAppHtml() {
     const backdropEl = $('drawer-backdrop');
     const drawerEl = $('drawer-panel');
     function syncSidebarA11y() {
+      const bdEl = $('drawer-backdrop');
+      if (!bdEl) return;
       const btnDrawer = $('btn-drawer');
-      const visible = isDesktopLayout()
+      const visible = isLeftSidebarDocked()
         ? !document.body.classList.contains('sidebar-collapsed')
-        : backdropEl.classList.contains('open');
-      if (!visible && backdropEl.contains(document.activeElement)) {
+        : bdEl.classList.contains('open');
+      if (!visible && bdEl.contains(document.activeElement)) {
         try { document.activeElement.blur(); } catch {}
       }
-      backdropEl.setAttribute('aria-hidden', visible ? 'false' : 'true');
-      if ('inert' in backdropEl) backdropEl.inert = !visible;
+      bdEl.setAttribute('aria-hidden', visible ? 'false' : 'true');
+      if ('inert' in bdEl) bdEl.inert = !visible;
       if (btnDrawer) btnDrawer.setAttribute('aria-expanded', visible ? 'true' : 'false');
     }
     function openDrawer() {
-      backdropEl.classList.remove('dragging');
-      drawerEl.style.transform = '';
-      backdropEl.style.backgroundColor = '';
-      backdropEl.classList.add('open');
+      const bdEl = $('drawer-backdrop');
+      const drEl = $('drawer-panel');
+      if (!bdEl || !drEl) return;
+      bdEl.classList.remove('dragging');
+      drEl.style.transform = '';
+      bdEl.style.backgroundColor = '';
+      bdEl.classList.add('open');
       syncSidebarA11y();
     }
     function closeDrawer() {
-      backdropEl.classList.remove('dragging', 'open');
-      drawerEl.style.transform = '';
-      backdropEl.style.backgroundColor = '';
+      const bdEl = $('drawer-backdrop');
+      const drEl = $('drawer-panel');
+      if (!bdEl || !drEl) return;
+      bdEl.classList.remove('dragging', 'open');
+      drEl.style.transform = '';
+      bdEl.style.backgroundColor = '';
       syncSidebarA11y();
     }
 
@@ -23250,7 +24804,7 @@ function buildMobileAppHtml() {
       const pid = selectedProjectId;
       syncNewChatButtonUi(latestSnap);
       if (latestSnap) renderConversationList(latestSnap);
-      if (!isDesktopLayout()) closeDrawer();
+      if (!isLeftSidebarDocked()) closeDrawer();
       stickBottom = true;
       const myNavSeqSnapshot = lastNavActionSeq;
       try {
@@ -24021,7 +25575,7 @@ function buildMobileAppHtml() {
         projBrowserState.navFailedError = '';
         projBrowserState.justCreatedButNavFailed = false;
         closeCreateProjectModal();
-        if (!isDesktopLayout()) closeDrawer();
+        if (!isLeftSidebarDocked()) closeDrawer();
         stickBottom = true;
         showToast(data.alreadyExists ? ('已进入项目「' + createdName + '」') : ('已创建并进入项目「' + createdName + '」'));
       } catch (err) {
@@ -24488,6 +26042,11 @@ function buildMobileAppHtml() {
     async function switchAwayFromRemovedConv(removedId, fallbackSnap) {
       clientConvSnapCache.delete(removedId);
       extraConvMap.delete(removedId);
+      try {
+        if (localStorage.getItem(CONV_ID_LOCAL_KEY) === removedId) {
+          localStorage.removeItem(CONV_ID_LOCAL_KEY);
+        }
+      } catch {}
       if (activeMsgSessionId === removedId) {
         activeMsgSessionId = '';
       }
@@ -24536,6 +26095,11 @@ function buildMobileAppHtml() {
       const draftRes = await startNewConversationInProject(eff.id, eff.name);
       if (!draftRes || draftRes.ok === false) {
         applySelectedConversation('__new__');
+        try {
+          if (localStorage.getItem(CONV_ID_LOCAL_KEY) === removedId) {
+            localStorage.removeItem(CONV_ID_LOCAL_KEY);
+          }
+        } catch {}
         const draftSnap = buildClearedDraftSnap(safeFallbackSnap || latestSnap, removedId, true);
         if (draftSnap && draftSnap.ok !== false) {
           renderSnapshot(draftSnap, { advanceFloorOnApply: true });
@@ -25362,7 +26926,7 @@ function buildMobileAppHtml() {
         }
         hideMessageRail();
       }
-      if (!isDesktopLayout()) closeDrawer();
+      if (!isLeftSidebarDocked()) closeDrawer();
       stickBottom = true;
       if (!cacheHit) showToast('正在切换会话…');
       try {
@@ -25429,6 +26993,9 @@ function buildMobileAppHtml() {
 
     let convSearchQuery = '';
     let convSearchScope = 'all';
+    let convSearchProjectId = '';
+    let convSearchFacets = [];
+    let convSearchKbIdx = -1;
     let convSearchTimer = 0;
     let convSearchAbort = null;
     let convSearchResults = [];
@@ -25439,13 +27006,36 @@ function buildMobileAppHtml() {
       const hasQ = Boolean(convSearchQuery.trim());
       const clr = $('conv-search-clear');
       const scopesEl = $('conv-search-scopes');
+      const projsEl = $('conv-search-projects');
       if (clr) clr.hidden = !hasQ;
       if (scopesEl) scopesEl.hidden = !hasQ;
+      if (projsEl) {
+        if (!hasQ || (!convSearchFacets.length && !convSearchProjectId)) {
+          projsEl.hidden = true;
+          projsEl.innerHTML = '';
+        } else {
+          projsEl.hidden = false;
+          const pills = [{ projectId: '', projectName: '全部项目', count: 0 }, ...convSearchFacets];
+          if (convSearchProjectId && !pills.some((p) => p.projectId === convSearchProjectId)) {
+            const matchedProj = (Array.isArray(latestSnap?.projects) ? latestSnap.projects : []).find((p) => p && p.id === convSearchProjectId);
+            pills.push({ projectId: convSearchProjectId, projectName: matchedProj?.name || convSearchProjectId, count: 0 });
+          }
+          projsEl.innerHTML = pills.map((p) => {
+            const act = p.projectId === convSearchProjectId;
+            return '<button type="button" class="conv-search-proj-pill' + (act ? ' active' : '') + '" data-search-proj="' + esc(p.projectId) + '">' +
+              esc(p.projectName || p.projectId) + (p.count > 0 ? ' (' + p.count + ')' : '') +
+            '</button>';
+          }).join('');
+        }
+      }
     }
 
     function resetConvSearchAndRestoreList(shouldRender = true) {
       const hadQuery = Boolean(convSearchQuery.trim());
       convSearchQuery = '';
+      convSearchProjectId = '';
+      convSearchFacets = [];
+      convSearchKbIdx = -1;
       convSearchResults = [];
       clearTimeout(convSearchTimer);
       if (convSearchAbort) {
@@ -25489,25 +27079,31 @@ function buildMobileAppHtml() {
         const merged = getMergedConversations(latestSnap);
         for (const c of merged) {
           if (!c || !c.id) continue;
+          if (convSearchProjectId && String(c.projectId || '') !== convSearchProjectId) continue;
           const t = String(c.title || '');
           const pos = t.toLowerCase().indexOf(qLower);
           if (pos >= 0 && titleHits.length < 8) {
             titleHits.push({
               conversationId: c.id,
               title: t,
+              projectId: String(c.projectId || ''),
+              projectName: String(c.projectName || ''),
+              archived: Boolean(c.archived),
               titleMatchIndex: pos,
               titleMatchLength: qLower.length,
               kind: 'title',
               snippet: '匹配对话标题 · 点击打开',
               matchIndex: -1,
               matchLength: 0,
-              turnIndex: -1
+              turnIndex: -1,
+              timestampMs: Number(c.updatedAt) || 0
             });
           }
         }
       }
       const combined = meta?.error ? [] : [...titleHits, ...(Array.isArray(results) ? results : [])];
       convSearchResults = combined;
+      if (convSearchKbIdx >= combined.length) convSearchKbIdx = combined.length ? 0 : -1;
       if (meta?.error) {
         convList.innerHTML = renderPanelStateHtml({
           icon: EMPTY_CHAT_ICON_SVG,
@@ -25548,10 +27144,14 @@ function buildMobileAppHtml() {
         const titleHtml = (hit.kind === 'title' && Number.isInteger(hit.titleMatchIndex))
           ? formatInlineTextMatchHtml(titleStr, hit.titleMatchIndex, hit.titleMatchLength)
           : esc(titleStr);
-        return '<button class="conv-search-item" type="button" data-search-hit-idx="' + idx + '">' +
+        const rel = hit.timestampMs ? formatRelTime(hit.timestampMs) : '';
+        return '<button class="conv-search-item' + (idx === convSearchKbIdx ? ' is-kb-selected' : '') + '" type="button" data-search-hit-idx="' + idx + '">' +
           '<div class="conv-search-head">' +
             '<span class="conv-search-title">' + titleHtml + '</span>' +
+            (hit.projectName ? '<span class="conv-search-proj">' + esc(hit.projectName) + '</span>' : '') +
+            (hit.archived ? '<span class="conv-search-arch">已归档</span>' : '') +
             '<span class="conv-search-kind">' + esc(kLabel) + '</span>' +
+            (rel ? '<span class="conv-search-time">' + esc(rel) + '</span>' : '') +
           '</div>' +
           '<div class="conv-search-snippet">' + formatSearchSnippetHtml(hit) + '</div>' +
         '</button>';
@@ -25587,7 +27187,7 @@ function buildMobileAppHtml() {
     async function jumpToSearchHit(hit) {
       if (!hit || !hit.conversationId) return;
       try { $('conv-search-input')?.blur?.(); } catch {}
-      if (!isDesktopLayout()) closeDrawer();
+      if (!isLeftSidebarDocked()) closeDrawer();
       await switchConversationById(hit.conversationId);
       if (hit.kind === 'title') return;
       let targetEl = findMessageDomForSearchHit(hit);
@@ -25644,7 +27244,8 @@ function buildMobileAppHtml() {
       convSearchAbort = ctrl;
       renderSearchResultsList(q, [], { loading: true });
       try {
-        const url = (apiBase || '') + '/api/search/transcripts?q=' + encodeURIComponent(q) + '&scope=' + encodeURIComponent(convSearchScope) + '&limit=30';
+        let url = (apiBase || '') + '/api/search/transcripts?q=' + encodeURIComponent(q) + '&scope=' + encodeURIComponent(convSearchScope) + '&limit=30';
+        if (convSearchProjectId) url += '&projectId=' + encodeURIComponent(convSearchProjectId);
         const res = await fetchWithTimeout(url, { headers: authHeaders(), cache: 'no-store' }, 8000, ctrl);
         if (ctrl && convSearchAbort !== ctrl) return;
         if (res.status === 401) {
@@ -25662,6 +27263,10 @@ function buildMobileAppHtml() {
           });
           return;
         }
+        if (!convSearchProjectId && Array.isArray(data?.projectFacets)) {
+          convSearchFacets = data.projectFacets;
+          syncConvSearchUiControls();
+        }
         renderSearchResultsList(q, Array.isArray(data?.results) ? data.results : [], {
           loading: false,
           truncated: Boolean(data?.truncated)
@@ -25678,10 +27283,12 @@ function buildMobileAppHtml() {
       const inp = $('conv-search-input');
       const clr = $('conv-search-clear');
       const scopesEl = $('conv-search-scopes');
+      const projsEl = $('conv-search-projects');
       const convList = $('conv-list');
       if (!inp) return;
       inp.addEventListener('input', () => {
         convSearchQuery = String(inp.value || '');
+        convSearchKbIdx = -1;
         syncConvSearchUiControls();
         clearTimeout(convSearchTimer);
         if (!convSearchQuery.trim()) {
@@ -25690,8 +27297,59 @@ function buildMobileAppHtml() {
         }
         convSearchTimer = setTimeout(() => { void executeTranscriptSearchNow(); }, 260);
       });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          if (convSearchQuery.trim()) {
+            e.preventDefault();
+            e.stopPropagation();
+            resetConvSearchAndRestoreList(true);
+          }
+          return;
+        }
+        if (!convSearchResults.length) return;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          convSearchKbIdx = (convSearchKbIdx + 1) % convSearchResults.length;
+          convList?.querySelectorAll('.conv-search-item').forEach((el, i) => {
+            el.classList.toggle('is-kb-selected', i === convSearchKbIdx);
+            if (i === convSearchKbIdx) try { el.scrollIntoView({ block: 'nearest' }); } catch {}
+          });
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          convSearchKbIdx = (convSearchKbIdx - 1 + convSearchResults.length) % convSearchResults.length;
+          convList?.querySelectorAll('.conv-search-item').forEach((el, i) => {
+            el.classList.toggle('is-kb-selected', i === convSearchKbIdx);
+            if (i === convSearchKbIdx) try { el.scrollIntoView({ block: 'nearest' }); } catch {}
+          });
+        } else if (e.key === 'Enter' && !e.isComposing) {
+          const hit = convSearchResults[convSearchKbIdx >= 0 ? convSearchKbIdx : 0];
+          if (hit) {
+            e.preventDefault();
+            void jumpToSearchHit(hit);
+          }
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && String(e.key || '').toLowerCase() === 'k' && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          if (!isLeftSidebarDocked() && !backdropEl.classList.contains('open')) openDrawer();
+          else if (isLeftSidebarDocked() && document.body.classList.contains('sidebar-collapsed')) {
+            document.body.classList.remove('sidebar-collapsed');
+            syncSidebarDockLayout();
+          }
+          setTimeout(() => { try { inp.focus(); inp.select?.(); } catch {} }, 20);
+        }
+      });
       clr?.addEventListener('click', () => {
         resetConvSearchAndRestoreList(true);
+      });
+      projsEl?.addEventListener('click', (e) => {
+        const pb = e.target?.closest?.('[data-search-proj]');
+        if (!pb) return;
+        convSearchProjectId = pb.getAttribute('data-search-proj') || '';
+        convSearchKbIdx = -1;
+        syncConvSearchUiControls();
+        if (convSearchQuery.trim()) void executeTranscriptSearchNow();
       });
       scopesEl?.addEventListener('click', (e) => {
         const btn = e.target?.closest?.('[data-search-scope]');
@@ -25726,38 +27384,47 @@ function buildMobileAppHtml() {
 
     if ($('btn-follow-desktop')) {
       $('btn-follow-desktop').onclick = async () => {
-        if (!isDesktopLayout()) closeDrawer();
+        if (!isLeftSidebarDocked()) closeDrawer();
         stickBottom = true;
         showToast('正在同步桌面端当前会话…');
+        const prevConvId = selectedConversationId;
         try {
           applySelectedConversation('');
           const r = await apiAction({ action: 'switch-conversation', id: 'follow-desktop' });
-          if (r?.ok) showToast('已同步桌面当前会话');
-          else showToast(r?.error || r?.actionResult?.error || '同步桌面会话失败，请检查连接状态后重试');
+          if (r?.ok) {
+            const deskId = String(r?.snapshot?.activeConversationId || r?.snapshot?.sessionId || '').trim();
+            if (isPersistableConversationId(deskId)) {
+              applySelectedConversation(deskId);
+            }
+            showToast('已同步桌面当前会话');
+          } else {
+            if (isPersistableConversationId(prevConvId)) applySelectedConversation(prevConvId);
+            showToast(r?.error || r?.actionResult?.error || '同步桌面会话失败，请检查连接状态后重试');
+          }
         } catch (err) {
+          if (isPersistableConversationId(prevConvId)) applySelectedConversation(prevConvId);
           showToast(humanizeRemoteError(err?.message, '同步桌面会话失败，请检查连接状态后重试'));
         }
       };
     }
+    $('btn-left-dock-toggle')?.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
+      toggleLeftSidebarDock();
+    });
     $('btn-drawer').addEventListener('click', () => {
-      if (isDesktopLayout()) {
+      if (isLeftSidebarDocked()) {
         document.body.classList.toggle('sidebar-collapsed');
-        syncSidebarA11y();
+        syncSidebarDockLayout();
       } else {
         openDrawer();
       }
     });
-    backdropEl.addEventListener('click', (e) => { if (!isDesktopLayout() && e.target === backdropEl) closeDrawer(); });
+    backdropEl.addEventListener('click', (e) => { if (!isLeftSidebarDocked() && e.target === backdropEl) closeDrawer(); });
     $('btn-new-chat').addEventListener('click', async () => {
       await startNewConversationInProject('', '');
     });
     const handleLayoutChange = () => {
-      if (isDesktopLayout() && backdropEl.classList.contains('open')) {
-        closeDrawer();
-      } else {
-        syncSidebarA11y();
-      }
-      if (typeof syncFvSidebarButtonsAndA11y === 'function') syncFvSidebarButtonsAndA11y();
+      syncSidebarDockLayout();
       if (latestSnap && typeof maybeAutoDockWidePreviewSidebar === 'function') {
         maybeAutoDockWidePreviewSidebar();
       }
@@ -25772,12 +27439,12 @@ function buildMobileAppHtml() {
       if (typeof wideWorkbenchMq.addEventListener === 'function') wideWorkbenchMq.addEventListener('change', handleLayoutChange);
       else if (typeof wideWorkbenchMq.addListener === 'function') wideWorkbenchMq.addListener(handleLayoutChange);
     }
-    syncSidebarA11y();
+    syncSidebarDockLayout();
 
-    // 全屏随手右滑打开左侧抽屉 & 左滑关闭抽屉（仅移动端启用）
+    // 全屏随手右滑打开左侧抽屉 & 左滑关闭抽屉（仅左侧抽屉非长驻模式启用）
     let swipeState = null;
     document.addEventListener('touchstart', (e) => {
-      if (isDesktopLayout() || e.touches.length !== 1) { swipeState = null; return; }
+      if (isLeftSidebarDocked() || e.touches.length !== 1) { swipeState = null; return; }
       const t = e.touches[0];
       const isOpen = backdropEl.classList.contains('open');
       const target = e.target;
@@ -25786,8 +27453,8 @@ function buildMobileAppHtml() {
         return;
       }
       if (!isOpen) {
-        if (!$('quota-drawer').hidden || !$('sheet-backdrop').hidden || !$('proj-modal-backdrop').hidden || (!isWideDesktopWorkbench() && $('file-viewer-backdrop') && !$('file-viewer-backdrop').hidden)) return;
-        if (target?.closest?.('pre, .md-table-wrap, .chips, textarea, select, #msg-rail, .fv-ws-bar, .fv-ws-persistent-bar, .fv-preview-toolbar, .fv-resize-handle')) return;
+        if (!$('quota-drawer').hidden || !$('sheet-backdrop').hidden || !$('proj-modal-backdrop').hidden || (!isRightSidebarDocked() && $('file-viewer-backdrop') && !$('file-viewer-backdrop').hidden)) return;
+        if (target?.closest?.('.topbar, .topbar-actions, .topbar-metrics, .btw-tabs, .conv-search-projects, pre, .md-table-wrap, .chips, textarea, select, #msg-rail, .fv-ws-bar, .fv-ws-persistent-bar, .fv-preview-toolbar, .fv-resize-handle')) return;
         if (t.clientX > window.innerWidth * 0.85) return;
       }
       swipeState = {
@@ -25802,7 +27469,7 @@ function buildMobileAppHtml() {
 
     document.addEventListener('touchmove', (e) => {
       if (touchDragState || activeDragProjectId) { swipeState = null; return; }
-      if (!swipeState || isDesktopLayout() || e.touches.length !== 1) return;
+      if (!swipeState || isLeftSidebarDocked() || e.touches.length !== 1) return;
       const t = e.touches[0];
       const dx = t.clientX - swipeState.startX;
       const dy = t.clientY - swipeState.startY;
@@ -25900,7 +27567,217 @@ function buildMobileAppHtml() {
       }
     }
     let mainInputEditRev = 0;
-    ta.addEventListener('input', () => { mainInputEditRev += 1; autoGrow(); });
+
+    let acOpen = false;
+    let acTrigger = null;
+    let acCategory = 'all';
+    let acItems = [];
+    let acActiveIdx = 0;
+    let acFetchSeq = 0;
+    let acDebounceTimer = 0;
+    let acAbort = null;
+    const CLIENT_BUILTIN_SLASH = ${JSON.stringify(BUILTIN_SLASH_COMMANDS).replace(/</g, '\\u003c')};
+
+    function detectComposerTrigger(text, cursorPos) {
+      const val = String(text || '');
+      const pos = Number.isFinite(cursorPos) ? Math.max(0, Math.min(val.length, cursorPos)) : val.length;
+      const before = val.slice(0, pos);
+      const m = before.match(/(?:^|[\\s\\n])([\\/@])([^\\s]*)$/);
+      if (!m) return null;
+      const trigger = m[1];
+      const query = m[2] || '';
+      const start = pos - query.length - 1;
+      return { trigger, mode: trigger === '/' ? 'slash' : 'mention', query, start, end: pos };
+    }
+
+    function closeComposerAcMenu() {
+      acOpen = false;
+      acTrigger = null;
+      acItems = [];
+      acActiveIdx = 0;
+      clearTimeout(acDebounceTimer);
+      if (acAbort) { try { acAbort.abort(); } catch {} acAbort = null; }
+      const menu = $('composer-ac-menu');
+      if (menu) menu.hidden = true;
+    }
+
+    function renderComposerAcMenu(loading = false) {
+      const menu = $('composer-ac-menu');
+      const head = $('composer-ac-head');
+      const list = $('composer-ac-list');
+      if (!menu || !head || !list) return;
+      if (!acOpen || !acTrigger) {
+        menu.hidden = true;
+        return;
+      }
+      menu.hidden = false;
+      if (acTrigger.mode === 'slash') {
+        head.innerHTML = '<span>斜杠指令与技能（↑↓ 选择，Enter / Tab 填入）</span>';
+      } else {
+        const cats = [
+          ['all', '全部'],
+          ['file', '文件'],
+          ['conversation', '会话'],
+          ['rule', '规则']
+        ];
+        head.innerHTML = '<span>@ 引用上下文</span><div class="composer-ac-cats">' + cats.map(([k, lbl]) => (
+          '<button type="button" class="composer-ac-cat' + (acCategory === k ? ' active' : '') + '" data-ac-cat="' + k + '">' + lbl + '</button>'
+        )).join('') + '</div>';
+      }
+      if (!acItems.length) {
+        list.innerHTML = '<div class="composer-ac-empty">' + (loading ? '正在检索可用项…' : '暂无匹配项，可继续输入关键词') + '</div>';
+        return;
+      }
+      const catTagMap = {
+        command: '指令',
+        skill: '技能',
+        workflow: '工作流',
+        file: '文件',
+        conversation: '会话',
+        rule: '规则'
+      };
+      if (acActiveIdx < 0 || acActiveIdx >= acItems.length) acActiveIdx = 0;
+      list.innerHTML = acItems.map((it, idx) => {
+        const tag = it.detail || catTagMap[it.category] || '';
+        return '<button type="button" class="composer-ac-item' + (idx === acActiveIdx ? ' active' : '') + '" role="option" aria-selected="' + (idx === acActiveIdx ? 'true' : 'false') + '" data-ac-idx="' + idx + '">' +
+          '<div class="composer-ac-main">' +
+            '<span class="composer-ac-label">' + esc(it.label || '') + '</span>' +
+            (it.description ? '<span class="composer-ac-desc">' + esc(it.description) + '</span>' : '') +
+          '</div>' +
+          (tag ? '<span class="composer-ac-tag">' + esc(tag) + '</span>' : '') +
+        '</button>';
+      }).join('');
+      const actEl = list.querySelector('.composer-ac-item.active');
+      if (actEl && typeof actEl.scrollIntoView === 'function') {
+        try { actEl.scrollIntoView({ block: 'nearest' }); } catch {}
+      }
+    }
+
+    function acceptComposerCompletion(idx) {
+      const item = acItems[idx];
+      if (!item || !acTrigger || !ta) return false;
+      const val = String(ta.value || '');
+      const insertText = String(item.insertText || item.label || '');
+      const nextVal = val.slice(0, acTrigger.start) + insertText + val.slice(acTrigger.end);
+      const nextPos = acTrigger.start + insertText.length;
+      ta.value = nextVal;
+      mainInputEditRev += 1;
+      closeComposerAcMenu();
+      try {
+        ta.focus();
+        ta.setSelectionRange(nextPos, nextPos);
+      } catch {}
+      autoGrow();
+      return true;
+    }
+
+    async function fetchComposerCompletionsNow(trig) {
+      if (!trig) return;
+      const seq = ++acFetchSeq;
+      if (acAbort) { try { acAbort.abort(); } catch {} }
+      acAbort = typeof AbortController === 'function' ? new AbortController() : null;
+      const qs = [
+        'mode=' + encodeURIComponent(trig.mode),
+        'q=' + encodeURIComponent(trig.query || '')
+      ];
+      if (trig.mode === 'mention') qs.push('category=' + encodeURIComponent(acCategory || 'all'));
+      const curConv = String(selectedConversationId || latestSnap?.sessionId || '').trim();
+      if (curConv) qs.push('conversationId=' + encodeURIComponent(curConv));
+      const effProj = typeof getEffectiveSelectedProject === 'function' ? getEffectiveSelectedProject(latestSnap) : { id: '' };
+      if (effProj?.id) qs.push('projectId=' + encodeURIComponent(effProj.id));
+      try {
+        const res = await fetchWithTimeout((apiBase || '') + '/api/composer-completions?' + qs.join('&'), { headers: authHeaders(), cache: 'no-store' }, 4500, acAbort);
+        if (seq !== acFetchSeq || !acOpen) return;
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (seq !== acFetchSeq || !acOpen || !data || data.ok === false) return;
+        acItems = Array.isArray(data.items) ? data.items : [];
+        acActiveIdx = 0;
+        renderComposerAcMenu(false);
+      } catch {}
+    }
+
+    function updateComposerAutocompleteFromInput() {
+      if (!ta) return;
+      const trig = detectComposerTrigger(ta.value, ta.selectionStart);
+      if (!trig) {
+        if (acOpen) closeComposerAcMenu();
+        return;
+      }
+      const modeChanged = !acTrigger || acTrigger.mode !== trig.mode;
+      if (modeChanged) acCategory = 'all';
+      acTrigger = trig;
+      acOpen = true;
+      if (trig.mode === 'slash' && modeChanged) {
+        const ql = trig.query.toLowerCase();
+        acItems = CLIENT_BUILTIN_SLASH.filter((c) => !ql || c.label.toLowerCase().includes(ql) || (c.description || '').toLowerCase().includes(ql));
+        acActiveIdx = 0;
+      }
+      renderComposerAcMenu(true);
+      clearTimeout(acDebounceTimer);
+      acDebounceTimer = setTimeout(() => { void fetchComposerCompletionsNow(trig); }, 75);
+    }
+
+    $('composer-ac-menu')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+    $('composer-ac-head')?.addEventListener('pointerdown', (e) => {
+      if (e.target?.closest?.('[data-ac-cat]')) e.preventDefault();
+    });
+    $('composer-ac-head')?.addEventListener('click', (e) => {
+      const catBtn = e.target?.closest?.('[data-ac-cat]');
+      if (!catBtn || !acTrigger) return;
+      e.stopPropagation();
+      acCategory = catBtn.getAttribute('data-ac-cat') || 'all';
+      acActiveIdx = 0;
+      renderComposerAcMenu(true);
+      void fetchComposerCompletionsNow(acTrigger);
+    });
+    $('composer-ac-list')?.addEventListener('pointerdown', (e) => {
+      if (e.target?.closest?.('[data-ac-idx]')) e.preventDefault();
+    });
+    $('composer-ac-list')?.addEventListener('click', (e) => {
+      const itemBtn = e.target?.closest?.('[data-ac-idx]');
+      if (!itemBtn) return;
+      e.stopPropagation();
+      const idx = Number(itemBtn.getAttribute('data-ac-idx'));
+      if (Number.isInteger(idx)) acceptComposerCompletion(idx);
+    });
+    document.addEventListener('click', (e) => {
+      if (!acOpen) return;
+      if (!e.target?.closest?.('.composer-card-wrap')) closeComposerAcMenu();
+    });
+    ta.addEventListener('keydown', (e) => {
+      if (!acOpen) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeComposerAcMenu();
+        return;
+      }
+      if (!acItems.length) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        acActiveIdx = (acActiveIdx + 1) % acItems.length;
+        renderComposerAcMenu(false);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        acActiveIdx = (acActiveIdx - 1 + acItems.length) % acItems.length;
+        renderComposerAcMenu(false);
+      } else if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey)) && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        acceptComposerCompletion(acActiveIdx);
+      }
+    });
+    ta.addEventListener('input', () => {
+      mainInputEditRev += 1;
+      autoGrow();
+      updateComposerAutocompleteFromInput();
+    });
+    ta.addEventListener('click', () => { updateComposerAutocompleteFromInput(); });
     ta.addEventListener('focus', () => { setTimeout(syncViewportHeight, 120); });
     ta.addEventListener('blur', () => { setTimeout(syncViewportHeight, 80); });
     ta.addEventListener('paste', (e) => {
@@ -25926,14 +27803,14 @@ function buildMobileAppHtml() {
       if (!$('proj-modal-backdrop').hidden) { closeCreateProjectModal(); return; }
       if (!$('sheet-backdrop').hidden) { closeSheet(); return; }
       if ($('btw-backdrop') && !$('btw-backdrop').hidden) { closeBtwPanel(); return; }
-      if (!$('quota-drawer').hidden || ($('context-drawer') && !$('context-drawer').hidden) || ($('usage-drawer') && !$('usage-drawer').hidden)) {
+      if ($('agents-backdrop') && !$('agents-backdrop').hidden) { closeAgentsPanel(); return; }
+      if (!$('quota-drawer').hidden || ($('context-drawer') && !$('context-drawer').hidden)) {
         openTopDrawer(null);
         return;
       }
-      if (!isDesktopLayout() && backdropEl.classList.contains('open')) closeDrawer();
+      if (!isLeftSidebarDocked() && backdropEl.classList.contains('open')) closeDrawer();
     });
 
-    let btwPanelOpen = false;
     let btwParentId = '';
     let btwList = [];
     let activeBtwId = '';
@@ -26133,6 +28010,9 @@ function buildMobileAppHtml() {
       if ($('file-viewer-backdrop') && !$('file-viewer-backdrop').hidden && typeof closeFileViewerModal === 'function') {
         closeFileViewerModal();
       }
+      if ($('agents-backdrop') && !$('agents-backdrop').hidden && typeof closeAgentsPanel === 'function') {
+        closeAgentsPanel();
+      }
       if (btwParentId !== curSid) {
         btwFetchSeq += 1;
         btwSendSeq += 1;
@@ -26144,6 +28024,7 @@ function buildMobileAppHtml() {
       btwPanelOpen = true;
       const bd = $('btw-backdrop');
       if (bd) bd.hidden = false;
+      syncSidebarDockLayout();
       if (opts?.composeNew || !btwList.length) {
         btwComposeNew = true;
         activeBtwId = '';
@@ -26170,6 +28051,7 @@ function buildMobileAppHtml() {
       const bd = $('btw-backdrop');
       if (bd) bd.hidden = true;
       updateBtwTopbarButton();
+      syncSidebarDockLayout();
     }
 
     function syncBtwStateFromSnapshot(snap) {
@@ -26357,6 +28239,10 @@ function buildMobileAppHtml() {
       else openBtwPanel();
     });
     $('btw-close-btn')?.addEventListener('click', () => { closeBtwPanel(); });
+    $('btw-dock-btn')?.addEventListener('click', (e) => { e?.stopPropagation?.(); toggleRightSidebarDock(); });
+    $('btw-backdrop')?.addEventListener('click', (e) => {
+      if (!isRightSidebarDocked() && e.target === $('btw-backdrop')) closeBtwPanel();
+    });
     $('btw-new-btn')?.addEventListener('click', () => { openBtwPanel({ composeNew: true }); });
     $('btw-refresh-btn')?.addEventListener('click', () => { if (activeBtwId) void loadBtwMessages(activeBtwId); });
     $('btw-delete-btn')?.addEventListener('click', () => {
@@ -26383,8 +28269,443 @@ function buildMobileAppHtml() {
     bindSafeImeEnter($('btw-input'), () => { void sendBtwPrompt(); }, { requireMod: true });
     $('btw-send-btn')?.addEventListener('click', () => { void sendBtwPrompt(); });
 
+    let agentsParentId = '';
+    let agentsTab = 'subagents';
+    let agentsSubList = [];
+    let agentsTaskList = [];
+    let activeSubagentId = '';
+    let activeSubagentDetail = null;
+    let agentsFetchSeq = 0;
+    let agentsSubPollTimer = 0;
+    let agentsTickTimer = 0;
+    let agentsServerDeltaMs = 0;
+
+    function clearAgentsTimers() {
+      if (agentsSubPollTimer) { clearTimeout(agentsSubPollTimer); agentsSubPollTimer = 0; }
+      if (agentsTickTimer) { clearInterval(agentsTickTimer); agentsTickTimer = 0; }
+    }
+
+    function parseCronFieldValues(fieldStr, minVal, maxVal) {
+      const raw = String(fieldStr || '').trim();
+      if (!raw) return null;
+      const set = new Set();
+      const parts = raw.split(',');
+      for (const part of parts) {
+        const seg = part.trim();
+        if (!seg) continue;
+        const slashIdx = seg.indexOf('/');
+        const base = slashIdx >= 0 ? seg.slice(0, slashIdx) : seg;
+        const step = slashIdx >= 0 ? Math.max(1, parseInt(seg.slice(slashIdx + 1), 10) || 1) : 1;
+        let lo = minVal;
+        let hi = maxVal;
+        if (base !== '*') {
+          const dashIdx = base.indexOf('-');
+          if (dashIdx >= 0) {
+            lo = parseInt(base.slice(0, dashIdx), 10);
+            hi = parseInt(base.slice(dashIdx + 1), 10);
+          } else {
+            lo = parseInt(base, 10);
+            hi = slashIdx >= 0 ? maxVal : lo;
+          }
+          if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < minVal || hi > maxVal || lo > hi) return null;
+        }
+        for (let v = lo; v <= hi; v += step) set.add(v);
+      }
+      return set.size ? set : null;
+    }
+
+    function computeNextCronMs(cronExpr, fromMs) {
+      const fields = String(cronExpr || '').trim().split(/\\s+/);
+      if (fields.length !== 5) return 0;
+      const mins = parseCronFieldValues(fields[0], 0, 59);
+      const hrs = parseCronFieldValues(fields[1], 0, 23);
+      const doms = parseCronFieldValues(fields[2], 1, 31);
+      const mons = parseCronFieldValues(fields[3], 1, 12);
+      const dows = parseCronFieldValues(fields[4], 0, 7);
+      if (!mins || !hrs || !doms || !mons || !dows) return 0;
+      const domWild = fields[2].trim() === '*';
+      const dowWild = fields[4].trim() === '*';
+      const base = new Date(Math.floor((Number(fromMs) || Date.now()) / 60000) * 60000 + 60000);
+      for (let i = 0; i < 60 * 24 * 32; i++) {
+        const d = new Date(base.getTime() + i * 60000);
+        if (!mons.has(d.getMonth() + 1) || !hrs.has(d.getHours()) || !mins.has(d.getMinutes())) continue;
+        const dowVal = d.getDay();
+        const dowHit = dows.has(dowVal) || (dowVal === 0 && dows.has(7));
+        const domHit = doms.has(d.getDate());
+        const dayOk = (domWild && dowWild) ? true : (domWild ? dowHit : (dowWild ? domHit : (domHit || dowHit)));
+        if (dayOk) return d.getTime();
+      }
+      return 0;
+    }
+
+    function formatCountdownClock(ms) {
+      const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      const pad = (n) => (n < 10 ? '0' + n : String(n));
+      return h > 0 ? (h + ':' + pad(m) + ':' + pad(s)) : (pad(m) + ':' + pad(s));
+    }
+
+    function updateAgentsTopbarButton() {
+      const btn = $('btn-agents-panel');
+      const cntEl = $('agents-top-count');
+      if (!btn) return;
+      const curSid = String(selectedConversationId || latestSnap?.sessionId || '').trim();
+      const total = agentsSubList.length + agentsTaskList.length;
+      const canShow = Boolean(curSid && curSid !== '__new__' && !latestSnap?.isNewConversation && (total > 0 || agentsPanelOpen));
+      btn.hidden = !canShow;
+      if (!canShow) return;
+      const activeCnt = agentsSubList.filter((x) => x && (x.status === 'running' || x.status === 'waiting')).length
+        + agentsTaskList.filter((t) => t && t.status === 'running').length;
+      btn.classList.toggle('active', agentsPanelOpen);
+      btn.classList.toggle('is-running', activeCnt > 0);
+      if (cntEl) {
+        cntEl.textContent = String(activeCnt > 0 ? activeCnt : total);
+        cntEl.hidden = total <= 0;
+      }
+    }
+
+    function renderAgentsTaskLiveTick() {
+      if (!agentsPanelOpen || agentsTab !== 'tasks' || activeSubagentId) return;
+      const body = $('agents-body');
+      if (!body) return;
+      const nowMs = Date.now() + agentsServerDeltaMs;
+      body.querySelectorAll('[data-task-idx]').forEach((card) => {
+        const idx = Number(card.getAttribute('data-task-idx'));
+        const task = agentsTaskList[idx];
+        if (!task) return;
+        const clockEl = card.querySelector('.task-countdown-val');
+        const fillEl = card.querySelector('.task-progress-fill');
+        if (!clockEl) return;
+        if (task.status === 'killed') {
+          clockEl.textContent = '已终止';
+          if (fillEl) fillEl.style.width = '0%';
+          return;
+        }
+        if (task.kind === 'timer' && task.expiresAtMs > 0) {
+          const rem = Math.max(0, task.expiresAtMs - nowMs);
+          clockEl.textContent = rem > 0 ? ('剩余 ' + formatCountdownClock(rem)) : '即将触发 / 已到期';
+          if (fillEl && task.durationSeconds > 0) {
+            const pct = Math.max(0, Math.min(100, (rem / (task.durationSeconds * 1000)) * 100));
+            fillEl.style.width = pct.toFixed(1) + '%';
+          }
+        } else if (task.kind === 'cron' && task.cronExpression) {
+          const nextMs = computeNextCronMs(task.cronExpression, nowMs);
+          clockEl.textContent = nextMs > nowMs ? ('下次 ' + formatCountdownClock(nextMs - nowMs)) : '调度中';
+        } else if (task.startedAtMs > 0 && task.status === 'running') {
+          const elapsed = Math.max(0, nowMs - task.startedAtMs);
+          const rem = task.expiresAtMs > 0 ? Math.max(0, task.expiresAtMs - nowMs) : 0;
+          clockEl.textContent = rem > 0
+            ? ('已运行 ' + formatCountdownClock(elapsed) + ' · 超时 ' + formatCountdownClock(rem))
+            : ('已运行 ' + formatCountdownClock(elapsed));
+        } else {
+          clockEl.textContent = task.status === 'error' ? '异常' : '已完成';
+        }
+      });
+    }
+
+    function ensureAgentsTickRunning() {
+      if (agentsTickTimer) { clearInterval(agentsTickTimer); agentsTickTimer = 0; }
+      if (!agentsPanelOpen) return;
+      if (agentsTab === 'tasks' && !activeSubagentId && agentsTaskList.some((t) => t && t.status === 'running')) {
+        agentsTickTimer = setInterval(renderAgentsTaskLiveTick, 1000);
+      }
+    }
+
+    function scheduleAgentsSubPoll() {
+      if (agentsSubPollTimer) { clearTimeout(agentsSubPollTimer); agentsSubPollTimer = 0; }
+      if (!agentsPanelOpen || !activeSubagentId) return;
+      const sa = agentsSubList.find((x) => x && x.id === activeSubagentId);
+      const isRun = Boolean(activeSubagentDetail?.subagent?.status === 'running' || activeSubagentDetail?.subagent?.status === 'waiting' || sa?.status === 'running' || sa?.status === 'waiting');
+      if (!isRun) return;
+      agentsSubPollTimer = setTimeout(() => {
+        if (agentsPanelOpen && activeSubagentId) {
+          void loadSubagentDetail(activeSubagentId, { quiet: true });
+        }
+      }, 3000);
+    }
+
+    function renderAgentsPanel() {
+      const subTab = $('agents-tab-subagents');
+      const taskTab = $('agents-tab-tasks');
+      const subCnt = $('agents-sub-count');
+      const taskCnt = $('agents-task-count');
+      const detailBar = $('agents-detail-bar');
+      const detailTitle = $('agents-detail-title');
+      const detailStatus = $('agents-detail-status');
+      const body = $('agents-body');
+      if (!body) return;
+      if (subCnt) subCnt.textContent = '(' + agentsSubList.length + ')';
+      if (taskCnt) taskCnt.textContent = '(' + agentsTaskList.length + ')';
+      if (subTab) {
+        subTab.classList.toggle('active', agentsTab === 'subagents');
+        subTab.setAttribute('aria-selected', agentsTab === 'subagents' ? 'true' : 'false');
+      }
+      if (taskTab) {
+        taskTab.classList.toggle('active', agentsTab === 'tasks');
+        taskTab.setAttribute('aria-selected', agentsTab === 'tasks' ? 'true' : 'false');
+      }
+
+      if (agentsTab === 'subagents' && activeSubagentId) {
+        const subMeta = activeSubagentDetail?.subagent || agentsSubList.find((x) => x.id === activeSubagentId) || { id: activeSubagentId };
+        if (detailBar) detailBar.hidden = false;
+        if (detailTitle) detailTitle.textContent = subMeta.role || subMeta.title || ('子代理 ' + activeSubagentId.slice(0, 8));
+        if (detailStatus) detailStatus.textContent = subMeta.statusLabel || (subMeta.status === 'running' ? '运行中' : (subMeta.status === 'waiting' ? '待确认' : '空闲'));
+        if (!activeSubagentDetail || activeSubagentDetail.subagent?.id !== activeSubagentId) {
+          body.innerHTML = renderSkeletonRowsHtml(4);
+          return;
+        }
+        const msgs = Array.isArray(activeSubagentDetail.messages) ? activeSubagentDetail.messages : [];
+        const earlierBtn = activeSubagentDetail.hasEarlier
+          ? '<button id="agents-load-earlier" class="load-earlier-btn" type="button">加载更早消息</button>'
+          : '';
+        if (!msgs.length) {
+          body.innerHTML = renderPanelStateHtml({
+            icon: EMPTY_CHAT_ICON_SVG,
+            compact: true,
+            title: '子代理暂无可展示消息',
+            desc: subMeta.prompt ? ('任务：' + subMeta.prompt) : '正在同步子代理轨迹输出…'
+          });
+          return;
+        }
+        const msgsHtml = msgs.map((m) => {
+          if (m.role === 'user') return '<div class="msg user"><div class="bubble">' + esc(m.text || '') + '</div></div>';
+          if (m.role === 'system-notice') return '<div class="empty-tip">' + esc(m.text || '') + '</div>';
+          const bodyHtml = m.html || (typeof renderMarkdownSafe === 'function' ? renderMarkdownSafe(m.text || '') : esc(m.text || ''));
+          return '<div class="msg assistant"><div class="md-body">' + bodyHtml + '</div></div>';
+        }).join('');
+        body.innerHTML = earlierBtn + '<div class="agent-msg-list">' + msgsHtml + '</div>';
+        return;
+      }
+
+      if (detailBar) detailBar.hidden = true;
+      if (agentsTab === 'subagents') {
+        if (!agentsSubList.length) {
+          body.innerHTML = renderPanelStateHtml({
+            icon: EMPTY_CHAT_ICON_SVG,
+            compact: true,
+            title: '当前对话暂无子代理',
+            desc: '当主对话委派子代理执行并行任务时，可在此查看各自独立对话流。'
+          });
+          return;
+        }
+        body.innerHTML = agentsSubList.map((sa) => {
+          const isRun = sa.status === 'running' || sa.status === 'waiting';
+          const rel = sa.updatedAt ? formatRelTime(sa.updatedAt) : '';
+          return '<button type="button" class="agent-card' + (isRun ? ' is-running' : '') + '" data-subagent-id="' + esc(sa.id) + '">' +
+            '<div class="agent-card-head">' +
+              '<span class="agent-card-title">' + esc(sa.role || sa.title || sa.id) + '</span>' +
+              '<span class="c-badge ' + esc(sa.status || 'unknown') + '">' + esc(sa.statusLabel || '空闲') + '</span>' +
+            '</div>' +
+            (sa.prompt ? '<div class="conv-search-snippet">' + esc(sa.prompt) + '</div>' : '') +
+            '<div class="agent-card-meta">' +
+              (sa.stepCount > 0 ? '<span>' + sa.stepCount + ' 步</span>' : '') +
+              (rel ? '<span>' + esc(rel) + '</span>' : '') +
+              '<span>点击查看对话 ›</span>' +
+            '</div>' +
+          '</button>';
+        }).join('');
+        return;
+      }
+
+      if (!agentsTaskList.length) {
+        body.innerHTML = renderPanelStateHtml({
+          icon: EMPTY_CHAT_ICON_SVG,
+          compact: true,
+          title: '当前对话暂无后台任务',
+          desc: '定时调度（schedule）或异步后台命令运行后，将在此实时显示剩余倒计时。'
+        });
+        return;
+      }
+      const kindLabels = { timer: '定时器', cron: '周期任务', daemon: '常驻服务', command: '后台命令' };
+      body.innerHTML = agentsTaskList.map((task, idx) => {
+        const isRun = task.status === 'running';
+        const hasBar = Boolean(task.kind === 'timer' && task.durationSeconds > 0 && task.expiresAtMs > 0);
+        return '<div class="task-card' + (isRun ? ' is-running' : '') + '" data-task-idx="' + idx + '">' +
+          '<div class="task-card-head">' +
+            '<span class="task-card-title">' + esc(task.title || task.taskId || '后台任务') + '</span>' +
+            '<span class="task-kind-pill">' + esc(kindLabels[task.kind] || '任务') + '</span>' +
+          '</div>' +
+          '<div class="task-card-meta">' +
+            '<span class="task-countdown-val">--:--</span>' +
+            (task.cronExpression ? '<span>cron: ' + esc(task.cronExpression) + '</span>' : '') +
+          '</div>' +
+          (hasBar ? '<div class="task-progress-bar"><div class="task-progress-fill" style="width:100%"></div></div>' : '') +
+        '</div>';
+      }).join('');
+      renderAgentsTaskLiveTick();
+    }
+
+    async function refreshAgentsPanelData(opts) {
+      const parentId = String(agentsParentId || selectedConversationId || latestSnap?.sessionId || '').trim();
+      if (!parentId || parentId === '__new__') return;
+      const seq = ++agentsFetchSeq;
+      try {
+        const res = await fetchWithTimeout((apiBase || '') + '/api/subagents?parentId=' + encodeURIComponent(parentId), {
+          headers: authHeaders(),
+          cache: 'no-store'
+        }, 6000);
+        if (res.status === 401) { location.reload(); return; }
+        const data = await res.json().catch(() => null);
+        if (seq !== agentsFetchSeq || parentId !== agentsParentId || !data || data.ok === false) return;
+        if (Number(data.serverNowMs) > 0) agentsServerDeltaMs = Number(data.serverNowMs) - Date.now();
+        agentsSubList = Array.isArray(data.subagents) ? data.subagents : [];
+        agentsTaskList = Array.isArray(data.backgroundTasks) ? data.backgroundTasks : [];
+        updateAgentsTopbarButton();
+        if (agentsPanelOpen && !activeSubagentId) {
+          renderAgentsPanel();
+          ensureAgentsTickRunning();
+        }
+      } catch (err) {
+        if (!opts?.quiet) showToast(humanizeRemoteError(err?.message, '刷新子代理状态失败'));
+      }
+    }
+
+    async function loadSubagentDetail(subId, opts) {
+      const parentId = String(agentsParentId || selectedConversationId || latestSnap?.sessionId || '').trim();
+      const targetSubId = String(subId || activeSubagentId || '').trim();
+      if (!parentId || !targetSubId) return;
+      const seq = ++agentsFetchSeq;
+      if (!opts?.quiet) renderAgentsPanel();
+      try {
+        const qs = ['parentId=' + encodeURIComponent(parentId), 'limit=40'];
+        if (opts?.before !== undefined) qs.push('before=' + encodeURIComponent(String(opts.before)));
+        const res = await fetchWithTimeout((apiBase || '') + '/api/subagents/' + encodeURIComponent(targetSubId) + '/messages?' + qs.join('&'), {
+          headers: authHeaders(),
+          cache: 'no-store'
+        }, 7000);
+        if (res.status === 401) { location.reload(); return; }
+        const data = await res.json().catch(() => null);
+        if (seq !== agentsFetchSeq || parentId !== agentsParentId || targetSubId !== activeSubagentId) return;
+        if (!res.ok || !data || data.ok === false) {
+          if (!opts?.quiet) showToast(humanizeRemoteError(data?.error, '读取子代理对话失败'));
+          return;
+        }
+        if (opts?.before !== undefined && activeSubagentDetail && activeSubagentDetail.subagent?.id === targetSubId) {
+          const prevMsgs = Array.isArray(activeSubagentDetail.messages) ? activeSubagentDetail.messages : [];
+          activeSubagentDetail = {
+            ...data,
+            messages: [...(Array.isArray(data.messages) ? data.messages : []), ...prevMsgs]
+          };
+        } else {
+          activeSubagentDetail = data;
+        }
+        renderAgentsPanel();
+        scheduleAgentsSubPoll();
+      } catch (err) {
+        if (!opts?.quiet) showToast(humanizeRemoteError(err?.message, '读取子代理对话失败'));
+      }
+    }
+
+    function openAgentsPanel() {
+      const curSid = String(selectedConversationId || latestSnap?.sessionId || '').trim();
+      if (!curSid || curSid === '__new__' || latestSnap?.isNewConversation) {
+        showToast('请先打开一条具体对话再查看子代理与后台任务');
+        return false;
+      }
+      if ($('file-viewer-backdrop') && !$('file-viewer-backdrop').hidden && typeof closeFileViewerModal === 'function') {
+        closeFileViewerModal();
+      }
+      if (btwPanelOpen && typeof closeBtwPanel === 'function') closeBtwPanel();
+      agentsParentId = curSid;
+      agentsPanelOpen = true;
+      const bd = $('agents-backdrop');
+      if (bd) bd.hidden = false;
+      syncSidebarDockLayout();
+      if (!agentsSubList.length && agentsTaskList.length) agentsTab = 'tasks';
+      updateAgentsTopbarButton();
+      renderAgentsPanel();
+      ensureAgentsTickRunning();
+      void refreshAgentsPanelData({ quiet: true });
+      return true;
+    }
+
+    function closeAgentsPanel() {
+      agentsPanelOpen = false;
+      clearAgentsTimers();
+      const bd = $('agents-backdrop');
+      if (bd) bd.hidden = true;
+      updateAgentsTopbarButton();
+      syncSidebarDockLayout();
+    }
+
+    function syncAgentsStateFromSnapshot(snap) {
+      const nextParent = (snap && !snap.isNewConversation && snap.sessionId && snap.sessionId !== '__new__')
+        ? String(snap.sessionId)
+        : '';
+      const parentChanged = nextParent !== agentsParentId;
+      if (parentChanged) {
+        agentsParentId = nextParent;
+        agentsFetchSeq += 1;
+        clearAgentsTimers();
+        activeSubagentId = '';
+        activeSubagentDetail = null;
+        agentsSubList = Array.isArray(snap?.subagents) ? snap.subagents.slice() : [];
+        agentsTaskList = Array.isArray(snap?.backgroundTasks) ? snap.backgroundTasks.slice() : [];
+        if (!nextParent && agentsPanelOpen) closeAgentsPanel();
+      } else if (nextParent) {
+        if (Array.isArray(snap?.subagents)) agentsSubList = snap.subagents.slice();
+        if (Array.isArray(snap?.backgroundTasks)) agentsTaskList = snap.backgroundTasks.slice();
+      }
+      updateAgentsTopbarButton();
+      if (agentsPanelOpen && !activeSubagentId) {
+        renderAgentsPanel();
+        ensureAgentsTickRunning();
+      }
+    }
+
+    $('btn-agents-panel')?.addEventListener('click', () => {
+      if (agentsPanelOpen) closeAgentsPanel();
+      else openAgentsPanel();
+    });
+    $('agents-close-btn')?.addEventListener('click', () => { closeAgentsPanel(); });
+    $('agents-dock-btn')?.addEventListener('click', (e) => { e?.stopPropagation?.(); toggleRightSidebarDock(); });
+    $('agents-backdrop')?.addEventListener('click', (e) => {
+      if (!isRightSidebarDocked() && e.target === $('agents-backdrop')) closeAgentsPanel();
+    });
+    $('agents-refresh-btn')?.addEventListener('click', () => {
+      if (activeSubagentId) void loadSubagentDetail(activeSubagentId);
+      else void refreshAgentsPanelData();
+    });
+    $('agents-tabs')?.addEventListener('click', (e) => {
+      const tb = e.target?.closest?.('[data-agents-tab]');
+      if (!tb) return;
+      const nextTab = tb.getAttribute('data-agents-tab') || 'subagents';
+      if (nextTab === agentsTab && !activeSubagentId) return;
+      agentsTab = nextTab;
+      activeSubagentId = '';
+      activeSubagentDetail = null;
+      if (agentsSubPollTimer) { clearTimeout(agentsSubPollTimer); agentsSubPollTimer = 0; }
+      renderAgentsPanel();
+      ensureAgentsTickRunning();
+    });
+    $('agents-detail-back')?.addEventListener('click', () => {
+      activeSubagentId = '';
+      activeSubagentDetail = null;
+      if (agentsSubPollTimer) { clearTimeout(agentsSubPollTimer); agentsSubPollTimer = 0; }
+      renderAgentsPanel();
+      ensureAgentsTickRunning();
+    });
+    $('agents-body')?.addEventListener('click', (e) => {
+      const earlierBtn = e.target?.closest?.('#agents-load-earlier');
+      if (earlierBtn && activeSubagentId && activeSubagentDetail) {
+        void loadSubagentDetail(activeSubagentId, { before: activeSubagentDetail.startIndex });
+        return;
+      }
+      const card = e.target?.closest?.('[data-subagent-id]');
+      if (!card) return;
+      const sid = card.getAttribute('data-subagent-id') || '';
+      if (!sid) return;
+      activeSubagentId = sid;
+      activeSubagentDetail = null;
+      ensureAgentsTickRunning();
+      void loadSubagentDetail(sid);
+    });
+
     async function sendInput() {
       if (sending) return;
+      if (typeof closeComposerAcMenu === 'function') closeComposerAcMenu();
       const rawText = ta.value.trim();
       const btwMatch = rawText.match(/^\\/btw(?:\\s+([\\s\\S]*))?$/i);
       if (btwMatch && !uploadedNames.length) {
@@ -28511,6 +30832,117 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     res.end(raw);
   }
 
+  async function resolveScopedWorkspaceRootsForRequest(reqConvId, reqProjId, rawDir = '') {
+    const mediaOpts = options.mediaOptions || {};
+    const cleanConvId = String(reqConvId || '').trim();
+    const cleanProjId = String(reqProjId || '').trim();
+    const hasScopeContext = Boolean(cleanConvId || cleanProjId);
+    if (!hasScopeContext) {
+      return { hasScopeContext: false, scopedRoots: [], resolvedAuthoritative: false };
+    }
+    const realRoots = resolveMediaAllowedRoots(mediaOpts);
+    const cfgDir = String(mediaOpts.configDir || options.catalogOptions?.configDir || '').trim();
+    const { metaMap: projectsMeta } = loadProjectsMetaFromDisk({ configDir: cfgDir });
+    const scopedRoots = [];
+    const pushScopedRoot = (rawCandidate) => {
+      const clean = normalizeLocalFileUriToPath(rawCandidate);
+      if (!clean || !path.isAbsolute(clean)) return;
+      try {
+        const rp = fs.realpathSync(clean);
+        if (!realRoots.some((r) => rp === r || rp.startsWith(r + path.sep))) return;
+        if (SENSITIVE_MEDIA_DIR_RE.test(rp) || isSensitiveHostPath(rp, mediaOpts)) return;
+        if (fs.statSync(rp).isDirectory() && !scopedRoots.includes(rp)) {
+          scopedRoots.push(rp);
+        }
+      } catch {}
+    };
+
+    let resolvedAuthoritative = false;
+    const isExistingConvReq = Boolean(cleanConvId && cleanConvId !== '__new__' && cleanConvId !== 'new');
+    if (isExistingConvReq) {
+      if (typeof options.resolveConversationProjectDirs === 'function') {
+        const customDirs = await Promise.resolve().then(() => options.resolveConversationProjectDirs(cleanConvId)).catch(() => null);
+        if (Array.isArray(customDirs)) {
+          customDirs.forEach(pushScopedRoot);
+          resolvedAuthoritative = true;
+        }
+      }
+      if (!resolvedAuthoritative) {
+        const allTraj = await Promise.resolve().then(() => callLsRpc('GetAllCascadeTrajectories', {}, 2500)).catch(() => null);
+        const validAllTraj = Boolean(
+          allTraj &&
+          typeof allTraj === 'object' &&
+          !Array.isArray(allTraj) &&
+          allTraj.ok !== false &&
+          !allTraj.error &&
+          allTraj.failed !== true
+        );
+        const summaries = validAllTraj ? (allTraj.trajectorySummaries || allTraj.trajectories || null) : null;
+        const summary = summaries && typeof summaries === 'object' ? summaries[cleanConvId] : null;
+        if (summary && typeof summary === 'object') {
+          const rawTrajPid = String(summary?.trajectoryMetadata?.projectId || '').trim();
+          const trajPid = !isSyntheticProjectId(rawTrajPid) ? rawTrajPid : '';
+          if (trajPid === 'outside-of-project' || trajPid === 'standalone') {
+            extractTrajectoryWorkspacePaths(summary).forEach(pushScopedRoot);
+          } else if (trajPid) {
+            const pMeta = projectsMeta.get(trajPid);
+            if (Array.isArray(pMeta?.workspacePaths)) pMeta.workspacePaths.forEach(pushScopedRoot);
+            if (!scopedRoots.length) extractTrajectoryWorkspacePaths(summary).forEach(pushScopedRoot);
+          } else {
+            const wsPid = matchWorkspaceToProjectId(summary, projectsMeta, mediaOpts);
+            if (wsPid && projectsMeta.has(wsPid)) {
+              projectsMeta.get(wsPid).workspacePaths.forEach(pushScopedRoot);
+            }
+            if (!scopedRoots.length) {
+              extractTrajectoryWorkspacePaths(summary).forEach(pushScopedRoot);
+            }
+          }
+          resolvedAuthoritative = true;
+        }
+      }
+      if (!resolvedAuthoritative) {
+        const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const catPage = activeCatStore.listConversations({ ...(options.catalogOptions || {}), limit: 0 });
+        const matchedCat = Array.isArray(catPage?.conversations)
+          ? catPage.conversations.find((c) => c && c.id === cleanConvId)
+          : null;
+        if (matchedCat) {
+          const catPid = String(matchedCat.projectId || '').trim();
+          if (catPid && catPid !== 'ungrouped' && catPid !== 'outside-of-project' && catPid !== 'standalone' && !isSyntheticProjectId(catPid)) {
+            const pMeta = projectsMeta.get(catPid);
+            if (Array.isArray(pMeta?.workspacePaths)) pMeta.workspacePaths.forEach(pushScopedRoot);
+          }
+          resolvedAuthoritative = true;
+        }
+      }
+    }
+
+    if (!isExistingConvReq && !resolvedAuthoritative) {
+      if (cleanProjId === 'ungrouped' || cleanProjId === 'outside-of-project' || cleanProjId === 'standalone' || cleanProjId === 'default' || isSyntheticProjectId(cleanProjId)) {
+        if (cleanProjId || projectsMeta.size > 0 || !rawDir) {
+          resolvedAuthoritative = true;
+        }
+      } else if (cleanProjId) {
+        if (typeof options.resolveProjectWorkspaceDirs === 'function') {
+          const customProjDirs = await Promise.resolve().then(() => options.resolveProjectWorkspaceDirs(cleanProjId)).catch(() => null);
+          if (Array.isArray(customProjDirs)) {
+            customProjDirs.forEach(pushScopedRoot);
+            resolvedAuthoritative = true;
+          }
+        }
+        if (projectsMeta.has(cleanProjId)) {
+          const pMeta = projectsMeta.get(cleanProjId);
+          if (Array.isArray(pMeta?.workspacePaths)) pMeta.workspacePaths.forEach(pushScopedRoot);
+          resolvedAuthoritative = true;
+        } else if (projectsMeta.size > 0) {
+          resolvedAuthoritative = true;
+        }
+      }
+    }
+
+    return { hasScopeContext: true, scopedRoots, resolvedAuthoritative };
+  }
+
   const httpHandler = async (req, res) => {
     const config = getActiveConfig();
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -28913,108 +31345,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       const reqProjId = String(urlObj.searchParams.get('projectId') || '').trim();
       const reqWorkspaceRoot = urlObj.searchParams.get('workspaceRoot') || '';
       const mediaOpts = options.mediaOptions || {};
-      const hasScopeContext = Boolean(reqConvId || reqProjId);
-
-      let scopeOpts = {};
-      if (hasScopeContext) {
-        const realRoots = resolveMediaAllowedRoots(mediaOpts);
-        const cfgDir = String(mediaOpts.configDir || options.catalogOptions?.configDir || '').trim();
-        const { metaMap: projectsMeta } = loadProjectsMetaFromDisk({ configDir: cfgDir });
-        const scopedRoots = [];
-        const pushScopedRoot = (rawCandidate) => {
-          const clean = normalizeLocalFileUriToPath(rawCandidate);
-          if (!clean || !path.isAbsolute(clean)) return;
-          try {
-            const rp = fs.realpathSync(clean);
-            if (!realRoots.some((r) => rp === r || rp.startsWith(r + path.sep))) return;
-            if (SENSITIVE_MEDIA_DIR_RE.test(rp) || isSensitiveHostPath(rp, mediaOpts)) return;
-            if (fs.statSync(rp).isDirectory() && !scopedRoots.includes(rp)) {
-              scopedRoots.push(rp);
-            }
-          } catch {}
-        };
-
-        let resolvedAuthoritative = false;
-        const isExistingConvReq = Boolean(reqConvId && reqConvId !== '__new__' && reqConvId !== 'new');
-        if (isExistingConvReq) {
-          if (typeof options.resolveConversationProjectDirs === 'function') {
-            const customDirs = await Promise.resolve().then(() => options.resolveConversationProjectDirs(reqConvId)).catch(() => null);
-            if (Array.isArray(customDirs)) {
-              customDirs.forEach(pushScopedRoot);
-              resolvedAuthoritative = true;
-            }
-          }
-          if (!resolvedAuthoritative) {
-            const allTraj = await Promise.resolve().then(() => callLsRpc('GetAllCascadeTrajectories', {}, 2500)).catch(() => null);
-            const summaries = allTraj?.trajectorySummaries || allTraj?.trajectories || null;
-            const summary = summaries && typeof summaries === 'object' ? summaries[reqConvId] : null;
-            if (summary && typeof summary === 'object') {
-              const rawTrajPid = String(summary?.trajectoryMetadata?.projectId || '').trim();
-              const trajPid = !isSyntheticProjectId(rawTrajPid) ? rawTrajPid : '';
-              if (trajPid === 'outside-of-project' || trajPid === 'standalone') {
-                extractTrajectoryWorkspacePaths(summary).forEach(pushScopedRoot);
-              } else if (trajPid) {
-                const pMeta = projectsMeta.get(trajPid);
-                if (Array.isArray(pMeta?.workspacePaths)) pMeta.workspacePaths.forEach(pushScopedRoot);
-                if (!scopedRoots.length) extractTrajectoryWorkspacePaths(summary).forEach(pushScopedRoot);
-              } else {
-                const wsPid = matchWorkspaceToProjectId(summary, projectsMeta, mediaOpts);
-                if (wsPid && projectsMeta.has(wsPid)) {
-                  projectsMeta.get(wsPid).workspacePaths.forEach(pushScopedRoot);
-                }
-                if (!scopedRoots.length) {
-                  extractTrajectoryWorkspacePaths(summary).forEach(pushScopedRoot);
-                }
-              }
-              resolvedAuthoritative = true;
-            }
-          }
-          if (!resolvedAuthoritative) {
-            const activeCatStore = options.catalogStore || defaultCatalogStore;
-            const catPage = activeCatStore.listConversations({ ...(options.catalogOptions || {}), limit: 0 });
-            const matchedCat = Array.isArray(catPage?.conversations)
-              ? catPage.conversations.find((c) => c && c.id === reqConvId)
-              : null;
-            if (matchedCat) {
-              const catPid = String(matchedCat.projectId || '').trim();
-              if (catPid && catPid !== 'ungrouped' && catPid !== 'outside-of-project' && catPid !== 'standalone' && !isSyntheticProjectId(catPid)) {
-                const pMeta = projectsMeta.get(catPid);
-                if (Array.isArray(pMeta?.workspacePaths)) pMeta.workspacePaths.forEach(pushScopedRoot);
-              }
-              resolvedAuthoritative = true;
-            }
-          }
-        }
-
-        // 仅在未携带已有 conversationId（即新建空白对话 __new__/new 或纯项目级查询）时，才允许使用 projectId 解析工作区；
-        // 凡携带了 conversationId 但无法解析该会话归属，严禁回退采用未经会话关联验证的客户端 projectId（避免借其他有效 projectId 越界浏览）
-        if (!isExistingConvReq && !resolvedAuthoritative) {
-          if (reqProjId === 'ungrouped' || reqProjId === 'outside-of-project' || reqProjId === 'standalone' || reqProjId === 'default' || isSyntheticProjectId(reqProjId)) {
-            if (reqProjId || projectsMeta.size > 0 || !rawDir) {
-              resolvedAuthoritative = true;
-            }
-          } else if (reqProjId) {
-            if (typeof options.resolveProjectWorkspaceDirs === 'function') {
-              const customProjDirs = await Promise.resolve().then(() => options.resolveProjectWorkspaceDirs(reqProjId)).catch(() => null);
-              if (Array.isArray(customProjDirs)) {
-                customProjDirs.forEach(pushScopedRoot);
-                resolvedAuthoritative = true;
-              }
-            }
-            if (projectsMeta.has(reqProjId)) {
-              const pMeta = projectsMeta.get(reqProjId);
-              if (Array.isArray(pMeta?.workspacePaths)) pMeta.workspacePaths.forEach(pushScopedRoot);
-              resolvedAuthoritative = true;
-            } else if (projectsMeta.size > 0) {
-              // 传入了未知或已删除/归档的 projectId，严格按空归属拦截
-              resolvedAuthoritative = true;
-            }
-          }
-        }
-
-        // 凡请求携带了 conversationId 或 projectId 归属上下文，一律启用受限作用域（即使无法解析任何归属也不得回退至全局目录白名单）
-        scopeOpts = { scoped: true, projectRoots: scopedRoots };
-      }
+      const scopeRes = await resolveScopedWorkspaceRootsForRequest(reqConvId, reqProjId, rawDir);
+      const scopeOpts = scopeRes.hasScopeContext ? { scoped: true, projectRoots: scopeRes.scopedRoots } : {};
 
       const tree = listSafeProjectTree(rawDir, {
         ...mediaOpts,
@@ -29024,6 +31356,31 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       });
       res.writeHead(tree.ok ? 200 : (tree.status || 403), { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(tree));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/composer-completions') {
+      try {
+        const mode = urlObj.searchParams.get('mode') || 'slash';
+        const q = urlObj.searchParams.get('q') || '';
+        const category = urlObj.searchParams.get('category') || 'all';
+        const reqConvId = String(urlObj.searchParams.get('conversationId') || '').trim();
+        const reqProjId = String(urlObj.searchParams.get('projectId') || '').trim();
+        const mediaOpts = options.mediaOptions || {};
+        const scopeRes = await resolveScopedWorkspaceRootsForRequest(reqConvId, reqProjId, '');
+        const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const catRes = activeCatStore.listConversations?.({ ...(options.catalogOptions || {}), limit: 50 }) || { conversations: [] };
+        const result = buildComposerCompletions({ mode, q, category }, {
+          ...mediaOpts,
+          scopedRoots: scopeRes.scopedRoots,
+          conversations: Array.isArray(catRes.conversations) ? catRes.conversations : [],
+          quickPrompts: resolveCachedRemoteQuickPrompts()
+        });
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || '获取补全列表失败' }));
+      }
       return;
     }
 
@@ -29352,6 +31709,83 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             conversations: await hydrateConversationsForNotifications(snap.conversations, snap)
           };
         }
+        if (
+          reqConvId &&
+          reqConvId !== '__new__' &&
+          reqConvId !== 'new' &&
+          snap &&
+          snap.ok !== false &&
+          snap.isolatedError === true
+        ) {
+          const warnMsg = String(snap.isolationWarning || '');
+          const isTransientErr = /timeout|timed?\s*out|busy|offline|econn|aborted|unavailable|not\s+ready|network(?:\s+error)?|net[_\s-]?error|socket(?:\s+hang\s+up)?|hang\s*up|disconnect(?:ed)?|fetch\s+failed|connection\s+(?:lost|reset|refused|closed|error)|etimedout|enotfound|ehostunreach|epipe|eai_again|未就绪|连接|暂未|超时|网络|断连|重启/i.test(warnMsg);
+          if (!isTransientErr) {
+            const isExplicitConvNotFound = Boolean(
+              snap.cascadeNotFound === true ||
+              snap.conversationNotFound === true ||
+              /(?:\b(?:cascade|conversation|session|trajectory)\b[^.\n]{0,36}\b(?:not[_\s-]?found|does\s+not\s+exist|deleted)\b|(?:未找到|不存在|已删除)(?:目标|该)?(?:对话|会话)|(?:目标|该)?(?:对话|会话)(?:不存在|已删除|未找到))/i.test(warnMsg)
+            );
+            let missingInCatalog = false;
+            if (!isExplicitConvNotFound && Array.isArray(snap.conversations) && snap.conversations.length > 0) {
+              const inActiveList = snap.conversations.some((c) => c && c.id === reqConvId);
+              if (!inActiveList) {
+                let liveTrajChecked = false;
+                const liveOutcome = await callLsRpcDetailed('GetAllCascadeTrajectories', {}, Math.min(2000, rpcTimeoutMs), { idempotent: true });
+                if (liveOutcome && liveOutcome.ok && liveOutcome.result && typeof liveOutcome.result === 'object') {
+                  liveTrajChecked = true;
+                  if (isAuthoritativeTrajectoryResponse(liveOutcome.result)) {
+                    const liveSummaries = liveOutcome.result.trajectorySummaries || liveOutcome.result.trajectories;
+                    if (!Object.prototype.hasOwnProperty.call(liveSummaries, reqConvId)) {
+                      missingInCatalog = true;
+                    }
+                  }
+                } else if (liveOutcome && (liveOutcome.kind !== 'empty' || typeof options.callLanguageServer !== 'function')) {
+                  liveTrajChecked = true;
+                }
+                if (!liveTrajChecked) {
+                  const activeCatStore = options.catalogStore || defaultCatalogStore;
+                  if (typeof activeCatStore?.listConversations === 'function') {
+                    let fullCat = null;
+                    try {
+                      fullCat = activeCatStore.listConversations({ ...(options.catalogOptions || {}), limit: 0, includeArchived: true });
+                    } catch {
+                      fullCat = null;
+                    }
+                    const AUTHORITATIVE_CATALOG_MAX_AGE_MS = 30000;
+                    const nowCheckMs = Date.now();
+                    const authAt = Number(fullCat?.authoritativeAt || 0);
+                    const catalogQueryAuthoritative = Boolean(
+                      fullCat &&
+                      fullCat.ok === true &&
+                      fullCat.complete === true &&
+                      fullCat.filtered !== true &&
+                      fullCat.partial !== true &&
+                      fullCat.hasMore !== true &&
+                      fullCat.stale !== true &&
+                      !fullCat.projectId &&
+                      Number(fullCat.offset || 0) === 0 &&
+                      Number.isFinite(authAt) &&
+                      authAt > 0 &&
+                      (nowCheckMs - authAt) >= 0 &&
+                      (nowCheckMs - authAt) <= AUTHORITATIVE_CATALOG_MAX_AGE_MS &&
+                      Array.isArray(fullCat.conversations) &&
+                      fullCat.conversations.length > 0 &&
+                      (fullCat.total === undefined || Number(fullCat.total) === fullCat.conversations.length) &&
+                      fullCat.conversations.every((c) => c && typeof c === 'object' && typeof c.id === 'string' && c.id.trim().length > 0)
+                    );
+                    if (catalogQueryAuthoritative) {
+                      const inCatalog = fullCat.conversations.some((c) => c.id === reqConvId);
+                      if (!inCatalog) missingInCatalog = true;
+                    }
+                  }
+                }
+              }
+            }
+            if (isExplicitConvNotFound || missingInCatalog) {
+              snap = { ...snap, conversationMissing: true };
+            }
+          }
+        }
         const usageSummary = (snap && snap.ok !== false && !snap.usageSummary)
           ? await getCachedUsageSummary()
           : null;
@@ -29390,9 +31824,11 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
 
         const q = urlObj.searchParams.get('q') || '';
         const scope = urlObj.searchParams.get('scope') || 'all';
+        const projectId = String(urlObj.searchParams.get('projectId') || '').trim();
         const limit = Number.parseInt(urlObj.searchParams.get('limit') || '30', 10) || 30;
         const conversationId = urlObj.searchParams.get('sessionId') || '';
         const titleMap = {};
+        const projectMap = {};
         const allowedIds = new Set();
         try {
           const customTitlesFile = path.join(getStateDir(), 'custom-conversation-titles.json');
@@ -29402,12 +31838,18 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           }
         } catch {}
         try {
-          const cat = listCatalogConversations({ limit: 0 });
+          const activeCatStore = options.catalogStore || defaultCatalogStore;
+          const cat = activeCatStore.listConversations({ ...(options.catalogOptions || {}), limit: 0 });
           if (Array.isArray(cat?.conversations)) {
             for (const c of cat.conversations) {
               if (c && c.id) {
                 allowedIds.add(c.id);
                 if (c.title && !titleMap[c.id]) titleMap[c.id] = c.title;
+                projectMap[c.id] = {
+                  projectId: String(c.projectId || ''),
+                  projectName: String(c.projectName || ''),
+                  archived: Boolean(c.archived)
+                };
               }
             }
           }
@@ -29416,6 +31858,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           scope,
           limit,
           conversationId,
+          projectId,
+          projectMap,
           titleMap,
           allowedConversationIds: allowedIds,
           includeCli: false,
@@ -29706,6 +32150,137 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           ...(err?.id ? { id: err.id } : {}),
           ...(err?.parentId ? { parentId: err.parentId } : {})
         }));
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/subagents') {
+      try {
+        const parentId = validateRemoteConversationId(urlObj.searchParams.get('parentId') || '');
+        const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const catSubagents = activeCatStore.listSubagentsForRoot?.(parentId, options.catalogOptions || {}) || [];
+        const byId = new Map(catSubagents.map((sa) => [sa.id, { ...sa }]));
+        const allTraj = await Promise.resolve().then(() => callLsRpc('GetAllCascadeTrajectories', {}, 2500)).catch(() => null);
+        const validAllTraj = Boolean(allTraj && typeof allTraj === 'object' && !Array.isArray(allTraj) && allTraj.ok !== false && !allTraj.error && allTraj.failed !== true);
+        const summaries = validAllTraj ? (allTraj.trajectorySummaries || allTraj.trajectories || {}) : {};
+        if (summaries && typeof summaries === 'object') {
+          for (const [cid, t] of Object.entries(summaries)) {
+            if (!t || typeof t !== 'object' || cid === parentId) continue;
+            if (isSideQuestionTrajectory(t) || isInternalHiddenTrajectory(t)) continue;
+            if (t?.annotations?.archived === true) continue;
+            const meta = t.trajectoryMetadata || {};
+            const rId = String(meta.rootConversationId || '').trim();
+            const pId = String(meta.parentConversationId || t.parentConversationId || '').trim();
+            if (rId !== parentId && pId !== parentId) continue;
+            const prev = byId.get(cid);
+            const st = normalizeTrajectoryStatus(t.status, t.latestExecutorTerminationReason, { fallbackStatus: prev?.status });
+            const role = String(meta.subagentRole || meta.subagentType || prev?.role || '').trim();
+            byId.set(cid, {
+              ...(prev || {}),
+              id: cid,
+              rootId: parentId,
+              parentId: pId || parentId,
+              title: String(t?.annotations?.title || t?.summary || role || prev?.title || `子代理 ${cid.slice(0, 8)}`).trim().slice(0, 100),
+              role,
+              status: st,
+              statusLabel: statusToLabel(st),
+              stepCount: Math.max(0, Number(t.stepCount ?? prev?.stepCount ?? 0) || 0),
+              updatedAt: parseIsoTimestampMs(t.lastModifiedTime) || Number(prev?.updatedAt) || Date.now()
+            });
+          }
+        }
+        let parentSteps = null;
+        if (typeof options.fetchSubagentParentSteps === 'function') {
+          parentSteps = await Promise.resolve().then(() => options.fetchSubagentParentSteps(parentId)).catch(() => null);
+        } else {
+          const parentTrajRes = await Promise.resolve().then(() => callLsRpc('GetCascadeTrajectory', { cascadeId: parentId }, 2500)).catch(() => null);
+          parentSteps = parentTrajRes?.trajectory?.steps || parentTrajRes?.steps || null;
+        }
+        const extracted = extractSubagentsAndTasksFromSteps(Array.isArray(parentSteps) ? parentSteps : [], { nowMs: Date.now() });
+        const subagents = mergeSubagentsWithHints(Array.from(byId.values()), extracted.subagentHints);
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+          ok: true,
+          parentId,
+          subagents,
+          backgroundTasks: extracted.backgroundTasks,
+          serverNowMs: Date.now()
+        }));
+      } catch (err) {
+        res.writeHead(err?.status || 400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || '读取子代理与后台任务失败' }));
+      }
+      return;
+    }
+
+    const subMsgsMatch = req.method === 'GET' ? pathname.match(/^\/api\/subagents\/([^/]+)\/messages$/) : null;
+    if (subMsgsMatch) {
+      try {
+        let rawSubId = '';
+        try { rawSubId = decodeURIComponent(subMsgsMatch[1]); } catch { throw Object.assign(new Error('无效的子代理 ID'), { status: 400 }); }
+        const subId = validateRemoteConversationId(rawSubId);
+        const parentId = validateRemoteConversationId(urlObj.searchParams.get('parentId') || '');
+        const activeCatStore = options.catalogStore || defaultCatalogStore;
+        let owned = false;
+        let subMeta = null;
+        try {
+          if (typeof activeCatStore?.assertSubagentOwnership === 'function') {
+            owned = activeCatStore.assertSubagentOwnership(subId, parentId, options.catalogOptions || {}) === true;
+          }
+          if (owned && typeof activeCatStore?.listSubagentsForRoot === 'function') {
+            subMeta = (activeCatStore.listSubagentsForRoot(parentId, options.catalogOptions || {}) || []).find((x) => x && x.id === subId) || null;
+          }
+        } catch {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: '子代理归属校验失败，已拒绝访问' }));
+          return;
+        }
+        if (!owned) {
+          const allTraj = await Promise.resolve().then(() => callLsRpc('GetAllCascadeTrajectories', {}, 2500)).catch(() => null);
+          const validTrajResp = Boolean(allTraj && typeof allTraj === 'object' && !Array.isArray(allTraj) && allTraj.ok !== false && !allTraj.error && allTraj.failed !== true);
+          const summaries = validTrajResp ? (allTraj.trajectorySummaries || allTraj.trajectories || {}) : {};
+          const t = summaries && typeof summaries === 'object' ? summaries[subId] : null;
+          if (t && typeof t === 'object' && !isSideQuestionTrajectory(t) && !isInternalHiddenTrajectory(t)) {
+            const meta = t.trajectoryMetadata || {};
+            const rId = String(meta.rootConversationId || '').trim();
+            const pId = String(meta.parentConversationId || t.parentConversationId || '').trim();
+            if (rId === parentId || pId === parentId) {
+              owned = true;
+              const st = normalizeTrajectoryStatus(t.status, t.latestExecutorTerminationReason, {});
+              const role = String(meta.subagentRole || meta.subagentType || '').trim();
+              subMeta = {
+                id: subId,
+                rootId: parentId,
+                parentId: pId || parentId,
+                title: String(t?.annotations?.title || t?.summary || role || `子代理 ${subId.slice(0, 8)}`).trim().slice(0, 100),
+                role,
+                status: st,
+                statusLabel: statusToLabel(st)
+              };
+            }
+          }
+        }
+        if (!owned) {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: '该子代理不属于当前父对话，已拒绝访问' }));
+          return;
+        }
+        const before = urlObj.searchParams.get('before');
+        const rawLimit = urlObj.searchParams.get('limit') || '40';
+        const limit = Math.max(1, Math.min(200, Number.parseInt(rawLimit, 10) || 40));
+        const page = await historyManager.getMessagesPage({
+          sessionId: subId,
+          before,
+          limit,
+          ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {})
+        });
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+          ok: true,
+          subagent: subMeta || { id: subId, rootId: parentId },
+          ...page
+        }));
+      } catch (err) {
+        res.writeHead(err?.status || 400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || '读取子代理消息失败' }));
       }
       return;
     }
@@ -32331,6 +34906,8 @@ module.exports = {
   extractInteractionsFromTrajectorySteps,
   buildCascadeUserInteractionRequest,
   extractMessagesFromTrajectorySteps,
+  extractSubagentsAndTasksFromSteps,
+  mergeSubagentsWithHints,
   extractQueuedMessagesFromTrajectorySteps,
   extractPendingPromptsFromTrajectorySteps,
   extractPendingAgentMessagesFromUpdate,
@@ -32349,6 +34926,7 @@ module.exports = {
   resolveMediaAllowedRoots,
   resolveSafeLocalMediaPath,
   listSafeProjectTree,
+  buildComposerCompletions,
   readSafeTextFilePreview,
   createSessionCatalogStore,
   createConversationHistoryManager,

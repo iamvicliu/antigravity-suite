@@ -4132,25 +4132,51 @@
           padding: 7px 12px;
           border-bottom: 1px solid rgba(128, 128, 128, 0.14);
         }
+        .ag-search-projects {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          padding: 6px 12px;
+          overflow-x: auto;
+          scrollbar-width: none;
+          border-bottom: 1px solid rgba(128, 128, 128, 0.12);
+        }
+        .ag-search-projects:empty {
+          display: none;
+        }
+        .ag-search-hit-proj {
+          font-size: 10.5px;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: var(--ag-accent-bg, rgba(167, 139, 250, 0.16));
+          color: var(--ag-effective-accent, inherit);
+          max-width: 120px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          flex-shrink: 0;
+        }
         .ag-search-scope-btn {
-          border: 1px solid rgba(128, 128, 128, 0.24);
-          background: transparent;
+          border: 1px solid transparent;
+          background: rgba(128, 128, 128, 0.1);
           color: inherit;
           opacity: 0.78;
           border-radius: 999px;
           padding: 3px 10px;
           font-size: 11.5px;
           cursor: pointer;
+          transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
         }
         .ag-search-scope-btn:hover {
           opacity: 1;
-          background: rgba(128, 128, 128, 0.1);
+          background: rgba(128, 128, 128, 0.16);
         }
         .ag-search-scope-btn[data-active="true"] {
           opacity: 1;
           background: var(--ag-accent-bg, rgba(167, 139, 250, 0.18));
-          border-color: var(--ag-accent-border, rgba(167, 139, 250, 0.55));
+          border-color: transparent;
           color: var(--ag-effective-accent, inherit);
+          font-weight: 600;
         }
         .ag-search-results {
           overflow-y: auto;
@@ -4171,22 +4197,35 @@
           gap: 4px;
         }
         .ag-search-hit {
+          position: relative;
           width: 100%;
           text-align: left;
-          border: 1px solid rgba(128, 128, 128, 0.16);
-          background: rgba(128, 128, 128, 0.06);
+          border: 1px solid transparent;
+          background: rgba(128, 128, 128, 0.05);
           color: inherit;
-          border-radius: 8px;
-          padding: 7px 9px;
+          border-radius: 9px;
+          padding: 7px 9px 7px 12px;
           cursor: pointer;
           display: flex;
           flex-direction: column;
           gap: 3px;
+          transition: background-color 0.14s ease;
         }
         .ag-search-hit:hover,
         .ag-search-hit[data-selected="true"] {
-          border-color: var(--ag-accent-border-hover, var(--ag-accent-border, rgba(167, 139, 250, 0.52)));
-          background: var(--ag-accent-bg, rgba(167, 139, 250, 0.1));
+          border-color: transparent;
+          background: var(--ag-accent-bg, rgba(167, 139, 250, 0.14));
+        }
+        .ag-search-hit[data-selected="true"]::before {
+          content: '';
+          position: absolute;
+          left: 3px;
+          top: 7px;
+          bottom: 7px;
+          width: 3px;
+          border-radius: 999px;
+          background: var(--ag-effective-accent, #a78bfa);
+          pointer-events: none;
         }
         .ag-search-hit-hdr {
           display: flex;
@@ -9892,6 +9931,12 @@
       kindSpan.className = 'ag-search-hit-kind';
       kindSpan.textContent = kindLabels[hit.kind] || tr('内容', 'Text');
       hdr.appendChild(titleSpan);
+      if (hit.projectName) {
+        const projSpan = document.createElement('span');
+        projSpan.className = 'ag-search-hit-proj';
+        projSpan.textContent = hit.projectName;
+        hdr.appendChild(projSpan);
+      }
       hdr.appendChild(kindSpan);
 
       const snip = document.createElement('div');
@@ -9921,7 +9966,12 @@
     }
     const tok = ++activeSearchToken;
     renderSearchHitsIntoList(listEl, [], tr('正在检索历史对话…', 'Searching conversation history…'), opts);
-    const res = await postToLiveHost('/search-transcripts', { query: q, scope, limit: 24 });
+    const res = await postToLiveHost('/search-transcripts', {
+      query: q,
+      scope,
+      limit: 24,
+      ...(opts.projectId ? { projectId: opts.projectId } : {})
+    });
     if (tok !== activeSearchToken) return;
     if (!res || !res.ok) {
       renderSearchHitsIntoList(
@@ -9931,6 +9981,9 @@
         opts
       );
       return;
+    }
+    if (typeof opts.onFacets === 'function' && Array.isArray(res.projectFacets)) {
+      opts.onFacets(res.projectFacets);
     }
     renderSearchHitsIntoList(
       listEl,
@@ -10005,14 +10058,45 @@
         scopesRow.querySelectorAll('.ag-search-scope-btn').forEach((el, idx) => {
           el.setAttribute('data-active', scopes[idx][0] === val ? 'true' : 'false');
         });
-        void runDesktopSearchQuery(inp.value, activeSearchScope, listEl);
+        runModalQuery();
       });
       scopesRow.appendChild(sb);
     }
 
+    const projectsRow = document.createElement('div');
+    projectsRow.className = 'ag-search-projects';
+    let activeSearchProjectId = '';
+    const renderProjectsRow = (facets) => {
+      clearDomChildren(projectsRow);
+      if (!Array.isArray(facets) || !facets.length) {
+        if (!activeSearchProjectId) return;
+      }
+      const items = [{ projectId: '', projectName: tr('全部项目', 'All Projects'), count: 0 }, ...(Array.isArray(facets) ? facets : [])];
+      for (const p of items) {
+        const pb = document.createElement('button');
+        pb.type = 'button';
+        pb.className = 'ag-search-scope-btn';
+        pb.setAttribute('data-active', activeSearchProjectId === p.projectId ? 'true' : 'false');
+        pb.textContent = p.count > 0 ? `${p.projectName} (${p.count})` : p.projectName;
+        pb.addEventListener('click', () => {
+          activeSearchProjectId = p.projectId;
+          renderProjectsRow(facets);
+          void runDesktopSearchQuery(inp.value, activeSearchScope, listEl, { projectId: activeSearchProjectId });
+        });
+        projectsRow.appendChild(pb);
+      }
+    };
+
     const listEl = document.createElement('div');
     listEl.className = 'ag-search-results';
     renderSearchHitsIntoList(listEl, [], tr('输入关键词开始搜索（英文至少 2 个字符）', 'Type at least 2 characters to search'));
+
+    const runModalQuery = () => void runDesktopSearchQuery(inp.value, activeSearchScope, listEl, {
+      projectId: activeSearchProjectId,
+      onFacets: (facets) => {
+        if (!activeSearchProjectId) renderProjectsRow(facets);
+      }
+    });
 
     const moveSelectedHit = (delta) => {
       const hits = Array.from(listEl.querySelectorAll?.('.ag-search-hit') || []);
@@ -10026,9 +10110,7 @@
 
     inp.addEventListener('input', () => {
       clearTimeout(activeSearchTimer);
-      activeSearchTimer = setTimeout(() => {
-        void runDesktopSearchQuery(inp.value, activeSearchScope, listEl);
-      }, 220);
+      activeSearchTimer = setTimeout(runModalQuery, 220);
     });
     inp.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -10052,12 +10134,13 @@
 
     card.appendChild(top);
     card.appendChild(scopesRow);
+    card.appendChild(projectsRow);
     card.appendChild(listEl);
     overlay.appendChild(card);
     document.body.appendChild(overlay);
     setTimeout(() => { try { inp.focus(); } catch {} }, 10);
     if (isSearchQueryReady(inp.value)) {
-      void runDesktopSearchQuery(inp.value, activeSearchScope, listEl);
+      runModalQuery();
     }
   }
 
@@ -15532,13 +15615,15 @@
         }
 
         modelCtx.setSelectedModel(pickedOrchBase);
+        await new Promise((r) => setTimeout(r, 30));
         modelCtx.orchestratorPick.select(pickedPlanner.value);
 
         let postSnap = null;
         let postOrch = null;
         let baseVerified = false;
         let plannerVerified = false;
-        for (let attempt = 0; attempt < 8; attempt += 1) {
+        let verifiedStreak = 0;
+        for (let attempt = 0; attempt < 10; attempt += 1) {
           await new Promise((r) => setTimeout(r, 40));
           postSnap = getMobileSnapshot({ convLimit: 5, msgLimit: 0 });
           postOrch = postSnap?.orchestratorConfig || null;
@@ -15557,9 +15642,14 @@
             Number(postOrch.pickedValue) === Number(pickedPlanner.value) &&
             (!pickedPlanner.modelId || postOrch.pickedModelId === pickedPlanner.modelId)
           );
-          if (baseVerified && plannerVerified) break;
+          if (baseVerified && plannerVerified) {
+            verifiedStreak += 1;
+            if (verifiedStreak >= 2) break;
+          } else {
+            verifiedStreak = 0;
+          }
         }
-        if (!baseVerified || !plannerVerified) {
+        if (verifiedStreak < 2) {
           return {
             ok: false,
             error: '桌面端编排基座或目标推理强度切换后校验未生效，请确认客户端状态后重试'
@@ -15594,7 +15684,8 @@
       let postCtx = null;
       let postSel = null;
       let regularVerified = false;
-      for (let attempt = 0; attempt < 8; attempt += 1) {
+      let regularVerifiedStreak = 0;
+      for (let attempt = 0; attempt < 10; attempt += 1) {
         await new Promise((r) => setTimeout(r, 40));
         postSnap = getMobileSnapshot({ convLimit: 5, msgLimit: 0 });
         postCtx = getModelSelectorContext() || modelCtx;
@@ -15609,9 +15700,14 @@
             postSnap?.model === picked.label
           ))
         );
-        if (regularVerified) break;
+        if (regularVerified) {
+          regularVerifiedStreak += 1;
+          if (regularVerifiedStreak >= 2) break;
+        } else {
+          regularVerifiedStreak = 0;
+        }
       }
-      if (!regularVerified) {
+      if (regularVerifiedStreak < 2) {
         return {
           ok: false,
           error: `桌面端未能激活目标模型: ${picked.label || targetLabel || targetModelId}`
