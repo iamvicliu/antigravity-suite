@@ -1,8 +1,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
+const { checkRendererSync } = require('../scripts/build-renderer');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -289,4 +291,40 @@ test('Google 合规门禁 5: runAutoAcceptTick 严格排除 interaction-takeover
   sandbox.__AGEnhancer.setAutoAccept(true);
   assert.equal(sandbox.__AGEnhancer.getAutoAccept(), true);
   assert.equal(clickedCount, 0, '即使开启 autoAccept，也不得自动点击 interaction-takeover-card 内任何确认/继续按钮');
+});
+
+test('单源构建防漂移门禁 6: meter-renderer.js 必须与 src/renderer/ 构建结果逐字节一致', () => {
+  // 1. 正向校验：仓库当前产物与 src/renderer/ 拼装结果逐字节一致
+  const res = checkRendererSync();
+  assert.equal(
+    res.ok,
+    true,
+    `检测到渲染层源/产物漂移（首处差异第 ${res.firstDiffLine || '?'} 行），请先将改动同步到 src/renderer/ 后运行 npm run build:renderer`
+  );
+
+  // 2. CLI 校验：node scripts/build-renderer.js --check 返回 0
+  const cliCheck = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-renderer.js'), '--check'], {
+    cwd: ROOT,
+    encoding: 'utf8'
+  });
+  assert.equal(cliCheck.status, 0, `build-renderer --check 应返回 0，实际输出:\n${cliCheck.stdout}\n${cliCheck.stderr}`);
+
+  // 3. 反向校验：人为篡改临时副本应立刻被门禁拦截并定位首处差异行号
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-renderer-drift-'));
+  try {
+    const driftedFile = path.join(tmpDir, 'meter-renderer.js');
+    const cleanContent = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8');
+    const lines = cleanContent.split(/\r?\n/);
+    lines.splice(Math.min(5, lines.length), 0, '// synthetic drift line');
+    fs.writeFileSync(driftedFile, lines.join('\n'), 'utf8');
+
+    const driftedRes = checkRendererSync({ targetFile: driftedFile });
+    assert.equal(driftedRes.ok, false, '篡改副本必须触发防漂移拦截');
+    assert.equal(driftedRes.reason, 'drift');
+    assert.ok(driftedRes.firstDiffLine >= 1, '应精确定位首个差异行号');
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
 });

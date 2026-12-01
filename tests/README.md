@@ -11,7 +11,9 @@
 - **核心回归套件（Node.js）**：
   ```bash
   npm test
-  # 等价于：npm run test:suite
+  # 运行前会自动检查 src/renderer/ 与 meter-renderer.js 是否完全同步
+  # 若修改了 src/renderer/，请先执行 npm run build:renderer 再跑 npm test
+  # 也可运行 npm run check:renderer 单独秒级自检；等价于：npm run test:suite
   ```
 - **附件扫描测试（Python）**：
   ```bash
@@ -28,7 +30,8 @@
 | `meter-subscription.test.js` | 订阅地区、自定义套餐设置与面板联动 |
 | `meter-integration.test.js` | 多地区/币种持久化、多轮同步防回退等跨模块集成回归 |
 | `meter-suite-refactor.test.js` | 零改包热注入、浮层、远程工作台与核心主流程综合回归 |
-| `compliance-guard.test.js` | Google 规则合规红线静态与行为门禁（禁改包/二进制补丁/自动放行交互卡） |
+| `compliance-guard.test.js` | Google 规则合规红线静态与行为门禁（禁改包/二进制补丁/自动放行交互卡）及 `src/renderer/` 与 `meter-renderer.js` 单源构建防漂移门禁 |
+| `external-tunnel-mode.test.js` | 外部托管隧道模式（免 Token 配置、跨进程状态恢复与本地连接约束）回归测试 |
 | `attachment_scan_test.py` | 附件扫描模块（如表格/文档内容解析与统计）单元测试 |
 
 ## 新增测试约定

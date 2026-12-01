@@ -47,7 +47,10 @@ function readVerifiedRendererSource(dir, fileName) {
   return raw;
 }
 
-function buildRenderer(options = {}) {
+/**
+ * 在内存中拼装渲染层产物（不写入磁盘），供构建与防漂移校验共用
+ */
+function renderBundle(options = {}) {
   const effRootDir = options.rootDir ? path.resolve(options.rootDir) : rootDir;
   const effSrcDir = options.srcDir ? path.resolve(options.srcDir) : path.join(effRootDir, 'src', 'renderer');
   const effTargetFile = options.targetFile ? path.resolve(options.targetFile) : path.join(effRootDir, 'meter-renderer.js');
@@ -87,19 +90,91 @@ function buildRenderer(options = {}) {
 
   const domString = `  shadow.innerHTML = \`<style>\n    ${styles.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\${/g, '\\${')}\n  </style>\n\n  ${template.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\${/g, '\\${')}\`;`;
 
-  let output = mainTemplate
+  const output = mainTemplate
     .replace('  /* @INSERT_STYLES_AND_TEMPLATE */', () => domString)
     .replace('  /* @INSERT_COLORS_MODULE */', () => colors)
     .replace('  /* @INSERT_DROPDOWN_MODULE */', () => dropdown)
     .replace('  /* @INSERT_HEATMAP_MODULE */', () => heatmap)
     .replace('  /* @INSERT_SUITE_SETTINGS_MODULE */', () => suiteSettings);
 
+  return { output, meterVersion, targetFile: effTargetFile };
+}
+
+function buildRenderer(options = {}) {
+  const { output, meterVersion, targetFile: effTargetFile } = renderBundle(options);
   fs.writeFileSync(effTargetFile, output, 'utf8');
   console.log(`[构建成功] 渲染层构建完成: ${effTargetFile} (v${meterVersion}, ${Buffer.byteLength(output, 'utf8')} 字节)`);
 }
 
-if (require.main === module) {
-  buildRenderer();
+/**
+ * 逐字节校验磁盘产物与 src/renderer/ 源码拼装结果是否完全一致
+ */
+function checkRendererSync(options = {}) {
+  const { output, meterVersion, targetFile: effTargetFile } = renderBundle(options);
+  const expectedBytes = Buffer.byteLength(output, 'utf8');
+
+  if (!fs.existsSync(effTargetFile)) {
+    return {
+      ok: false,
+      reason: 'missing',
+      targetFile: effTargetFile,
+      meterVersion,
+      expectedBytes,
+      actualBytes: 0,
+      firstDiffLine: 1
+    };
+  }
+
+  const actual = fs.readFileSync(effTargetFile, 'utf8');
+  const actualBytes = Buffer.byteLength(actual, 'utf8');
+  if (actual === output) {
+    return {
+      ok: true,
+      meterVersion,
+      targetFile: effTargetFile,
+      byteLength: expectedBytes
+    };
+  }
+
+  const expectedLines = output.split(/\r?\n/);
+  const actualLines = actual.split(/\r?\n/);
+  const maxLines = Math.max(expectedLines.length, actualLines.length);
+  let firstDiffLine = 1;
+  for (let i = 0; i < maxLines; i++) {
+    if (expectedLines[i] !== actualLines[i]) {
+      firstDiffLine = i + 1;
+      break;
+    }
+  }
+
+  return {
+    ok: false,
+    reason: 'drift',
+    targetFile: effTargetFile,
+    meterVersion,
+    expectedBytes,
+    actualBytes,
+    firstDiffLine
+  };
 }
 
-module.exports = { buildRenderer, assertNoTruncationMarker };
+if (require.main === module) {
+  if (process.argv.includes('--check')) {
+    const res = checkRendererSync();
+    if (res.ok) {
+      console.log(`[校验通过] 渲染层产物与源码完全一致: ${res.targetFile} (v${res.meterVersion}, ${res.byteLength} 字节)`);
+    } else {
+      const reasonText = res.reason === 'missing' ? '目标产物文件缺失' : '产物内容与源码拼装结果不一致';
+      console.error(
+        `[校验失败] ${reasonText}: ${res.targetFile}\n` +
+        `  首处差异行号: 第 ${res.firstDiffLine} 行 | 预期字节数: ${res.expectedBytes} | 当前字节数: ${res.actualBytes}\n` +
+        `  修复提示: 严禁直接手改 meter-renderer.js；请将改动同步到 src/renderer/ 后运行 npm run build:renderer`
+      );
+      process.exit(1);
+    }
+  } else {
+    buildRenderer();
+  }
+}
+
+module.exports = { buildRenderer, renderBundle, checkRendererSync, assertNoTruncationMarker };

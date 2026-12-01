@@ -2,9 +2,8 @@
 
 ## Source changes
 
-- Edit renderer code in `src/renderer/`, then run `npm run build:renderer`.
-  `meter-renderer.js` is the generated bundle; include it with renderer changes.
-- Run `npm run test:suite` after source changes. Tests use isolated temporary directories for settings and usage data.
+- **严禁直接编辑根目录 `meter-renderer.js`**：仅修改 `src/renderer/` 源码，改完先运行 `npm run build:renderer`，再运行 `npm test`（`pretest` 与 `tests/compliance-guard.test.js` 会逐字节拦截源/产物漂移）。
+- Run `npm test` (or `npm run test:suite`) after source changes. Tests use isolated temporary directories for settings and usage data.
 - Keep local transcripts, installation manifests, backups and capture output outside the repository.
 - The runtime uses Node.js built-ins only. No `npm install` is needed.
 
@@ -73,3 +72,10 @@ Build the renderer and run tests before reloading via `ag-context-meter live`.
 2. **Automated Gate（提交前隐私静态门禁）**：
    - `tests/meter-suite-refactor.test.js` 包含静态隐私脱敏门禁，自动扫描仓库受控文本文件是否出现非占位符的真实本机用户路径或个人社交短链；每次修改源码、测试或文档后必须确保 `npm run test:suite` 全部通过。
    - 提交 PR 前须复核 `git diff` 与 commit 历史；若在未合入分支发现隐私残留，必须重写分支历史彻底抹除后再推送，禁止仅用追加新 commit 的方式掩盖。
+
+## Pre-Flight & PR Quality Guardrails（开发前置与合前红队自检）
+
+1. **三端口径同步**：涉及上下文统计、`CHECKPOINT` / 压缩状态或快照刷新时，须同步核查 `meter-collector.js`、`pulse-capsule-overlay.js`、`ag-enhancer-overlay.js` 与 `src/renderer/main.js` 四处。
+2. **落笔前状态叠加核查**：改动状态机/轮询/分页前，先确认 4 类高频叠加边界——异常或超限后立刻 `/compact`/撤回清旧态、压缩后静置 `>20s` 不误入假延迟态、服务端 20 步分页截断与大轨迹降级（Mock 须模拟真实分页）、未完成/失败步骤过滤与缓存同步失效。
+3. **异步测试防挂死**：涉及 HTTP/HTTPS 服务器、Live Bridge 或定时器的测试，句柄必须声明在 `try` 外，`finally` 逐行独立 `try/catch` 释放（如 `bridge.stop({ preserveStamp: true })`、`srv.closeAllConnections?.()`、清理全部 timer）。
+4. **PR 合前红队与漂移核查**：合并任何 PR 前先执行 `npm run check:renderer` 与 `npm test`，核查是否误改产物、是否回退主干近期修复或破坏多端状态联动。
