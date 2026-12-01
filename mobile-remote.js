@@ -3871,7 +3871,8 @@ function createSessionCatalogStore() {
           runningCount: 0,
           waitingCount: 0,
           unreadCount: 0,
-          lastActiveAt: Number(seedLastActiveAt) || 0
+          lastActiveAt: Number(seedLastActiveAt) || 0,
+          lastConvUpdatedAt: 0
         });
       } else {
         const existing = projectStats.get(pid);
@@ -3899,7 +3900,9 @@ function createSessionCatalogStore() {
       if (c.status === 'running') bucket.runningCount += 1;
       if (c.status === 'waiting') bucket.waitingCount += 1;
       if (c.unread) bucket.unreadCount += 1;
-      if (c.updatedAt > bucket.lastActiveAt) bucket.lastActiveAt = c.updatedAt;
+      const cUpdated = Number(c.updatedAt) || 0;
+      if (cUpdated > bucket.lastActiveAt) bucket.lastActiveAt = cUpdated;
+      if (cUpdated > bucket.lastConvUpdatedAt) bucket.lastConvUpdatedAt = cUpdated;
     }
 
     // 同步维护持久化权威 projectOrder：始终基于已持久化顺序做增量对账（绝不重排已知项目、绝不静默截断）；
@@ -7106,13 +7109,16 @@ function renderNestedMarkdownListEntries(entries, formatInlineFn) {
       });
     }
     const cls = hasTask ? ' class="md-task-list"' : '';
+    const startAttr = (first.ordered && Number.isInteger(first.startNum) && first.startNum >= 0 && first.startNum !== 1)
+      ? ` start="${first.startNum}"`
+      : '';
     const liHtml = items.map((it) => {
       if (it.isTask) {
         return `<li class="md-task-item"><input type="checkbox" class="md-task-check" disabled${it.checked ? ' checked' : ''}><span>${it.bodyHtml}${it.subHtml}</span></li>`;
       }
       return `<li>${it.bodyHtml}${it.subHtml}</li>`;
     }).join('');
-    return `<${tag}${cls}>${liHtml}</${tag}>`;
+    return `<${tag}${startAttr}${cls}>${liHtml}</${tag}>`;
   };
   let outHtml = '';
   while (pos < entries.length) {
@@ -7304,7 +7310,14 @@ function renderSafeMarkdownToHtml(rawMd, bqDepth = 0, mdOpts = null) {
     const trimmed = line.trim();
     if (!trimmed) {
       flushPara();
-      flushList();
+      if (listEntries.length) {
+        let k = i + 1;
+        while (k < lines.length && !lines[k].trim()) k++;
+        const nextLine = k < lines.length ? lines[k] : '';
+        if (!/^([ \t]*)(?:[-*+]|\d+[.)])\s+/.test(nextLine)) {
+          flushList();
+        }
+      }
       continue;
     }
     const cbMatch = trimmed.match(/^\u0000CB(\d+)\u0000$/);
@@ -7418,17 +7431,19 @@ function renderSafeMarkdownToHtml(rawMd, bqDepth = 0, mdOpts = null) {
       });
       continue;
     }
-    const olMatch = line.match(/^([ \t]*)\d+[.)]\s+(.*)$/);
+    const olMatch = line.match(/^([ \t]*)(\d+)[.)]\s+(.*)$/);
     if (olMatch) {
       flushPara();
       const indent = olMatch[1].replace(/\t/g, '  ').length;
-      const tm = /^\[([ xX])\]\s+(.*)$/.exec(olMatch[2].trim());
+      const startNum = Number.parseInt(olMatch[2], 10);
+      const tm = /^\[([ xX])\]\s+(.*)$/.exec(olMatch[3].trim());
       listEntries.push({
         indent,
         ordered: true,
+        startNum: Number.isFinite(startNum) ? startNum : 1,
         isTask: Boolean(tm),
         checked: Boolean(tm && tm[1].toLowerCase() === 'x'),
-        text: tm ? tm[2] : olMatch[2]
+        text: tm ? tm[2] : olMatch[3]
       });
       continue;
     }
@@ -13294,6 +13309,11 @@ function buildMobileAppHtml() {
       font-size:14.5px;line-height:1.48;white-space:pre-wrap;
       box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 1px 2px rgba(0,0,0,.14);
     }
+    .msg.user .msg-user-quote{white-space:normal;background:rgba(255,255,255,.15);border-left:3px solid rgba(255,255,255,.78);border-radius:8px;padding:6px 9px;margin-bottom:7px}
+    .msg.user .msg-user-quote:last-child{margin-bottom:0}
+    .msg.user .msg-user-quote-label{font-size:11px;font-weight:600;opacity:.82;line-height:1.25;margin-bottom:2px}
+    .msg.user .msg-user-quote-text{font-size:12.5px;line-height:1.4;opacity:.93;white-space:pre-wrap;word-break:break-word;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+    .msg.user .msg-user-body{white-space:pre-wrap;word-break:break-word}
     .msg.assistant{align-self:stretch;background:transparent;border:none;padding:2px 2px}
     .msg.assistant .msg-plain{white-space:pre-wrap;font-size:14.5px;line-height:1.65;color:var(--fg-secondary)}
     .msg.assistant.is-risk{padding:10px 12px;border-radius:14px;background:var(--risk-bg);border:1px solid var(--risk-border)}
@@ -13664,6 +13684,34 @@ function buildMobileAppHtml() {
       position:relative;appearance:none;border:1px solid var(--accent-border);background:var(--card);color:var(--accent-strong-fg);
       border-radius:8px;min-height:30px;padding:3px 9px;font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;white-space:nowrap;
     }
+    .quote-pop-btn{
+      position:fixed;left:0;top:0;z-index:65;appearance:none;
+      display:inline-flex;align-items:center;gap:5px;
+      min-height:32px;padding:6px 12px;border-radius:999px;
+      border:1px solid var(--accent-border);background:var(--card);color:var(--accent-strong-fg);
+      font-size:12.5px;font-weight:600;line-height:1.1;white-space:nowrap;cursor:pointer;
+      box-shadow:0 6px 18px rgba(0,0,0,.24);
+    }
+    .quote-pop-btn:hover,.quote-pop-btn:active{background:var(--accent-bg);border-color:var(--accent-border-hover)}
+    .quote-pop-btn[hidden]{display:none}
+    .quote-bar{
+      display:flex;align-items:flex-start;gap:8px;padding:7px 10px;border-radius:10px;
+      background:var(--accent-bg);border:1px solid var(--accent-border);border-left:3px solid var(--accent);
+    }
+    .quote-bar[hidden]{display:none}
+    .quote-bar-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
+    .quote-bar-label{font-size:11px;font-weight:600;color:var(--accent-strong-fg);line-height:1.2}
+    .quote-bar-text{
+      font-size:12.5px;line-height:1.38;color:var(--fg);word-break:break-word;
+      display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
+    }
+    .quote-bar-clear{
+      position:relative;appearance:none;flex-shrink:0;width:24px;height:24px;border-radius:999px;
+      border:1px solid var(--accent-border);background:var(--card);color:var(--accent-strong-fg);
+      display:inline-flex;align-items:center;justify-content:center;font-size:13px;line-height:1;font-weight:700;cursor:pointer;
+    }
+    .quote-bar-clear::after{content:'';position:absolute;inset:-7px}
+    .quote-bar-clear:hover,.quote-bar-clear:active{background:var(--surface-hover)}
     .attach-clear-btn::after{content:'';position:absolute;inset:-7px -4px}
     .attach-pending-chip{display:inline-flex;align-items:center;gap:5px;height:48px;padding:0 10px;border-radius:10px;background:var(--card);border:1px dashed var(--accent-border);color:var(--accent-fg);font-size:11.5px;flex-shrink:0;white-space:nowrap}
     .msg-user-group{display:flex;flex-direction:column;align-items:flex-end;gap:6px;align-self:flex-end;max-width:86%}
@@ -15053,11 +15101,13 @@ function buildMobileAppHtml() {
     </main>
     <nav id="msg-rail" class="msg-rail" aria-label="对话消息导览" hidden></nav>
     <div id="msg-rail-tip" class="msg-rail-tip" role="status" aria-live="polite" hidden></div>
+    <button id="quote-pop-btn" class="quote-pop-btn" type="button" hidden aria-label="引用选中文本追问"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg><span>引用追问</span></button>
 
     <section id="approval-dock" class="approval-dock" hidden></section>
     <section id="queue-dock" class="queue-dock" hidden></section>
 
     <footer class="composer-dock">
+      <div id="quote-bar" class="quote-bar" hidden></div>
       <div id="attach-hint" class="attach-hint" hidden></div>
       <div id="chips" class="chips"></div>
       <div class="composer-card-wrap">
@@ -15066,7 +15116,7 @@ function buildMobileAppHtml() {
           <div id="composer-ac-list" class="composer-ac-list"></div>
         </div>
         <div class="composer-card">
-        <textarea id="input" rows="1" enterkeyhint="enter" placeholder="发消息… (Cmd/Ctrl + Enter 发送)"></textarea>
+        <textarea id="input" rows="1" enterkeyhint="enter" placeholder="发消息… (Cmd/Ctrl + Enter 发送)" data-placeholder-desktop="发消息… (Cmd/Ctrl + Enter 发送)" data-placeholder-mobile="发消息…"></textarea>
         <input id="img-input" type="file" multiple hidden>
         <div class="composer-toolbar">
           <div class="toolbar-left">
@@ -15276,7 +15326,7 @@ function buildMobileAppHtml() {
       </div>
       <div id="btw-messages" class="btw-messages"></div>
       <div class="btw-composer">
-        <textarea id="btw-input" class="btw-input" rows="2" placeholder="向当前对话提一个副问题… (Cmd/Ctrl + Enter 发送)"></textarea>
+        <textarea id="btw-input" class="btw-input" rows="2" enterkeyhint="enter" placeholder="向当前对话提一个副问题… (Cmd/Ctrl + Enter 发送)" data-placeholder-desktop="向当前对话提一个副问题… (Cmd/Ctrl + Enter 发送)" data-placeholder-mobile="向当前对话提一个副问题…"></textarea>
         <button id="btw-send-btn" class="send-circle" type="button" aria-label="发送副问题">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
         </button>
@@ -17209,6 +17259,60 @@ function buildMobileAppHtml() {
     const wideWorkbenchMq = typeof window.matchMedia === 'function'
       ? window.matchMedia('(min-width: 1180px)')
       : null;
+    const pointerFineHoverMq = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(hover: hover) and (pointer: fine)')
+      : null;
+    const pointerCoarseMq = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)')
+      : null;
+    const hoverNoneMq = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(hover: none)')
+      : null;
+    const matchMediaSafe = (query) => {
+      try {
+        return Boolean(typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query)?.matches);
+      } catch {
+        return false;
+      }
+    };
+    const isTouchOrMobileInputDevice = () => {
+      if (matchMediaSafe('(hover: hover) and (pointer: fine)')) return false;
+      if (matchMediaSafe('(pointer: coarse)') || matchMediaSafe('(hover: none)')) return true;
+      const ua = String(typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '');
+      if (/Android|iPhone|iPad|iPod|Mobile|HarmonyOS|MicroMessenger/i.test(ua)) return true;
+      if (typeof navigator !== 'undefined' && Number(navigator.maxTouchPoints || 0) > 1 && /Mac/i.test(String(navigator.platform || ''))) {
+        return true;
+      }
+      return false;
+    };
+    const RESPONSIVE_PLACEHOLDER_INPUTS = [
+      { id: 'input', desktop: '发消息… (Cmd/Ctrl + Enter 发送)', mobile: '发消息…' },
+      { id: 'btw-input', desktop: '向当前对话提一个副问题… (Cmd/Ctrl + Enter 发送)', mobile: '向当前对话提一个副问题…' }
+    ];
+    function syncInputPlaceholders() {
+      const compact = isTouchOrMobileInputDevice();
+      for (const item of RESPONSIVE_PLACEHOLDER_INPUTS) {
+        const el = $(item.id);
+        if (!el) continue;
+        const nextPh = compact
+          ? (el.getAttribute?.('data-placeholder-mobile') || item.mobile)
+          : (el.getAttribute?.('data-placeholder-desktop') || item.desktop);
+        if (el.getAttribute?.('placeholder') !== nextPh) {
+          el.setAttribute?.('placeholder', nextPh);
+        }
+      }
+      try {
+        document.querySelectorAll?.('[data-placeholder-mobile][data-placeholder-desktop]')?.forEach?.((el) => {
+          const nextPh = compact
+            ? el.getAttribute('data-placeholder-mobile')
+            : el.getAttribute('data-placeholder-desktop');
+          if (nextPh !== null && el.getAttribute('placeholder') !== nextPh) {
+            el.setAttribute('placeholder', nextPh);
+          }
+        });
+      } catch {}
+      return !compact;
+    }
     const isDesktopLayout = () => {
       if (desktopMq) return desktopMq.matches;
       const fine = typeof window.matchMedia === 'function' && window.matchMedia('(pointer:fine)').matches;
@@ -17358,6 +17462,7 @@ function buildMobileAppHtml() {
         closeDrawer();
       }
       syncDockToggleButtonsUi();
+      syncInputPlaceholders();
       if (typeof syncSidebarA11y === 'function') syncSidebarA11y();
       if (typeof syncFvSidebarButtonsAndA11y === 'function') syncFvSidebarButtonsAndA11y();
     }
@@ -18260,13 +18365,16 @@ function buildMobileAppHtml() {
           });
         }
         const cls = hasTask ? ' class="md-task-list"' : '';
+        const startAttr = (first.ordered && Number.isInteger(first.startNum) && first.startNum >= 0 && first.startNum !== 1)
+          ? (' start="' + first.startNum + '"')
+          : '';
         const liHtml = items.map((it) => {
           if (it.isTask) {
             return '<li class="md-task-item"><input class="md-task-check" type="checkbox" disabled' + (it.checked ? ' checked' : '') + '><span>' + it.bodyHtml + it.subHtml + '</span></li>';
           }
           return '<li>' + it.bodyHtml + it.subHtml + '</li>';
         }).join('');
-        return '<' + tag + cls + '>' + liHtml + '</' + tag + '>';
+        return '<' + tag + startAttr + cls + '>' + liHtml + '</' + tag + '>';
       };
       let out = '';
       while (pos < entries.length) {
@@ -18704,7 +18812,16 @@ function buildMobileAppHtml() {
         }
 
         if (!trimmed) {
-          flushAllText();
+          flushPara();
+          flushQuote();
+          if (listEntries.length) {
+            let k = idx + 1;
+            while (k < lines.length && !lines[k].trim()) k++;
+            const nextLine = k < lines.length ? lines[k] : '';
+            if (!/^([ \\t]*)(?:[-*+]|\\d+[.)])\\s+/.test(nextLine)) {
+              flushList();
+            }
+          }
           continue;
         }
 
@@ -18791,15 +18908,17 @@ function buildMobileAppHtml() {
           continue;
         }
 
-        const olMatch = /^([ \\t]*)\\d+[.)]\\s+(.+)$/.exec(line);
+        const olMatch = /^([ \\t]*)(\\d+)[.)]\\s+(.+)$/.exec(line);
         if (olMatch) {
           flushPara();
           const indent = olMatch[1].replace(/\\t/g, '  ').length;
-          const rawOlBody = olMatch[2].trim();
+          const startNum = Number.parseInt(olMatch[2], 10);
+          const rawOlBody = olMatch[3].trim();
           const tm = /^\\[([ xX])\\]\\s+(.+)$/.exec(rawOlBody);
           listEntries.push({
             indent,
             ordered: true,
+            startNum: Number.isFinite(startNum) ? startNum : 1,
             isTask: Boolean(tm),
             checked: Boolean(tm && tm[1].toLowerCase() === 'x'),
             text: tm ? tm[2] : rawOlBody
@@ -18838,6 +18957,46 @@ function buildMobileAppHtml() {
       try { return sessionStorage.getItem(key) || ''; } catch { return ''; }
     }
 
+    const QUOTE_SESSION_PREFIX = 'ag_remote_quote_v1:';
+    const quoteRevByConv = new Map();
+    function getQuoteStoreKey(convId) {
+      return typeof getConvAttachKey === 'function' ? getConvAttachKey(convId) : (String(convId || '__default__').trim() || '__default__');
+    }
+    function getQuoteRevForConv(convId) {
+      return quoteRevByConv.get(getQuoteStoreKey(convId)) || 0;
+    }
+    function bumpQuoteRevForConv(convId) {
+      const storeKey = getQuoteStoreKey(convId);
+      const next = (quoteRevByConv.get(storeKey) || 0) + 1;
+      quoteRevByConv.set(storeKey, next);
+      return next;
+    }
+    function saveQuoteForConv(convId, text) {
+      const storeKey = getQuoteStoreKey(convId);
+      const q = String(text || '').replace(/\\r\\n?/g, '\\n').trim().slice(0, 2000);
+      if (typeof quotesByConv !== 'undefined') {
+        if (q) quotesByConv.set(storeKey, q);
+        else quotesByConv.delete(storeKey);
+      }
+      try {
+        if (q) sessionStorage.setItem(QUOTE_SESSION_PREFIX + storeKey, q);
+        else sessionStorage.removeItem(QUOTE_SESSION_PREFIX + storeKey);
+      } catch {}
+    }
+    function loadQuoteForConv(convId) {
+      const storeKey = getQuoteStoreKey(convId);
+      if (typeof quotesByConv !== 'undefined' && quotesByConv.has(storeKey)) {
+        return String(quotesByConv.get(storeKey) || '');
+      }
+      try {
+        const stored = String(sessionStorage.getItem(QUOTE_SESSION_PREFIX + storeKey) || '').trim();
+        if (stored && typeof quotesByConv !== 'undefined') quotesByConv.set(storeKey, stored);
+        return stored;
+      } catch {
+        return '';
+      }
+    }
+
     function applySelectedConversation(nextId, opts) {
       const oldId = selectedConversationId;
       if (oldId !== nextId && typeof ta !== 'undefined' && ta) {
@@ -18853,6 +19012,9 @@ function buildMobileAppHtml() {
         } else {
           attachmentsByConv.delete(oldKey);
         }
+      }
+      if (oldId !== nextId && typeof saveQuoteForConv === 'function') {
+        saveQuoteForConv(oldId, typeof activeQuoteText === 'string' ? activeQuoteText : '');
       }
       selectedConversationId = nextId || '';
       try {
@@ -18871,6 +19033,12 @@ function buildMobileAppHtml() {
           uploadedNames = nextRec?.names ? nextRec.names.slice() : [];
           uploadedAttachments = nextRec?.items ? nextRec.items.slice() : [];
           if (typeof renderAttachHintStrip === 'function') renderAttachHintStrip();
+          if (typeof syncSendButtonUI === 'function') syncSendButtonUI();
+        }
+        if (typeof loadQuoteForConv === 'function' && typeof quotesByConv !== 'undefined') {
+          activeQuoteText = loadQuoteForConv(selectedConversationId);
+          if (typeof renderQuoteBar === 'function') renderQuoteBar();
+          if (typeof hideQuotePop === 'function') hideQuotePop();
           if (typeof syncSendButtonUI === 'function') syncSendButtonUI();
         }
         if (typeof bumpFvRequestEpoch === 'function') {
@@ -21004,6 +21172,8 @@ function buildMobileAppHtml() {
 
     const CONV_VIEW_KEY = 'ag_remote_conv_view_v1';
     const COLLAPSED_PROJ_KEY = 'ag_remote_collapsed_projects_v1';
+    const EXPANDED_PROJ_KEY = 'ag_remote_expanded_projects_v1';
+    const PROJ_AUTO_COLLAPSE_INACTIVE_MS = 48 * 60 * 60 * 1000;
     let convViewMode = (() => {
       try {
         const v = localStorage.getItem(CONV_VIEW_KEY);
@@ -21021,6 +21191,18 @@ function buildMobileAppHtml() {
         return {};
       }
     })();
+    let expandedProjMap = (() => {
+      try {
+        const raw = localStorage.getItem(EXPANDED_PROJ_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+      } catch {
+        return {};
+      }
+    })();
+    for (const k of Object.keys(collapsedProjMap)) {
+      if (collapsedProjMap[k]) delete expandedProjMap[k];
+    }
     let emptyProjectsExpanded = false;
     let recentDisplayLimit = 50;
     let nextGlobalOffset = 0;
@@ -21331,6 +21513,7 @@ function buildMobileAppHtml() {
           localStorage.setItem(CONV_VIEW_KEY, convViewMode);
         }
         localStorage.setItem(COLLAPSED_PROJ_KEY, JSON.stringify(collapsedProjMap));
+        localStorage.setItem(EXPANDED_PROJ_KEY, JSON.stringify(expandedProjMap));
       } catch {}
     }
 
@@ -21521,6 +21704,7 @@ function buildMobileAppHtml() {
     const CONV_PIN_OUTLINE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
     const CONV_DOTS_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
     const CONV_EDIT_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    const CONV_COPY_ID_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
     const CONV_ARCHIVE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
     const CONV_RESTORE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
     const CONV_MARK_UNREAD_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="9"/></svg>';
@@ -21653,6 +21837,30 @@ function buildMobileAppHtml() {
       }
     }
 
+    function shouldAutoCollapseProject(p, list, opts = {}) {
+      if (!p) return false;
+      const {
+        isEmptyProj = false,
+        isCurrentProj = false,
+        hasActiveConv = false,
+        hasRunning = false,
+        hasWaiting = false,
+        nowMs = Date.now(),
+        manualExpandedMap = null
+      } = opts;
+      if (isEmptyProj || isCurrentProj || hasActiveConv || hasRunning || hasWaiting) return false;
+      if (manualExpandedMap && manualExpandedMap[p.id]) return false;
+      let latestConvAt = Number(p.lastConvUpdatedAt) || 0;
+      if (Array.isArray(list)) {
+        for (const c of list) {
+          const ts = Number(c?.updatedAt) || 0;
+          if (ts > latestConvAt) latestConvAt = ts;
+        }
+      }
+      if (latestConvAt < 1e12) return false;
+      return (nowMs - latestConvAt) >= PROJ_AUTO_COLLAPSE_INACTIVE_MS;
+    }
+
     function renderConversationList(snap, opts) {
       const convList = $('conv-list');
       if (!convList || !snap) return;
@@ -21775,6 +21983,7 @@ function buildMobileAppHtml() {
             const projTotal = Math.max(list.length, Number(p.conversationCount) || 0);
             return projTotal === 0 && list.length === 0;
           };
+          const activeSid = String((typeof selectedConversationId === 'string' && selectedConversationId) || snap?.sessionId || '');
           const renderProjectGroupHtml = (p, renderOpts = {}) => {
             const list = grouped.get(p.id) || [];
             const projTotal = Math.max(list.length, Number(p.conversationCount) || 0);
@@ -21782,14 +21991,23 @@ function buildMobileAppHtml() {
             const hasRunning = (p.runningCount > 0) || list.some((x) => x.status === 'running');
             const hasWaiting = (p.waitingCount > 0) || list.some((x) => x.status === 'waiting');
             const hasUnread = (p.unreadCount > 0) || list.some((x) => x.unread);
-            const collapsed = projSortMode ? true : (!isEmptyProj && Boolean(collapsedProjMap[p.id]));
             const isCurrentProj = Boolean(effProj.id && p.id === effProj.id);
+            const hasActiveConv = Boolean(activeSid && list.some((x) => x && (x.active || x.id === activeSid)));
+            const autoCollapsed = !projSortMode && !isEmptyProj && !Boolean(collapsedProjMap[p.id]) && shouldAutoCollapseProject(p, list, {
+              isEmptyProj,
+              isCurrentProj,
+              hasActiveConv,
+              hasRunning,
+              hasWaiting,
+              manualExpandedMap: expandedProjMap
+            });
+            const collapsed = projSortMode ? true : (!isEmptyProj && (Boolean(collapsedProjMap[p.id]) || autoCollapsed));
             const isUngroupedProj = isNonProjectBucket(p.id);
             const insideEmptySec = Boolean(renderOpts.insideEmptySec);
-            const groupCls = 'proj-group' + (isCurrentProj ? ' is-current' : '') + (isUngroupedProj ? ' is-ungrouped' : '') + (isEmptyProj ? ' is-empty' : '');
+            const groupCls = 'proj-group' + (isCurrentProj ? ' is-current' : '') + (isUngroupedProj ? ' is-ungrouped' : '') + (isEmptyProj ? ' is-empty' : '') + (autoCollapsed ? ' is-auto-collapsed' : '');
             const groupAttrs = (!isUngroupedProj && !insideEmptySec)
-              ? (' data-proj-group-id="' + esc(p.id) + '" data-orderable-proj="1"')
-              : (' data-proj-group-id="' + esc(p.id) + '"');
+              ? (' data-proj-group-id="' + esc(p.id) + '" data-orderable-proj="1"' + (autoCollapsed ? ' data-auto-collapsed="1"' : ''))
+              : (' data-proj-group-id="' + esc(p.id) + '"' + (autoCollapsed ? ' data-auto-collapsed="1"' : ''));
             const headDragAttr = (!isUngroupedProj && !insideEmptySec && allowDesktopHeadDrag && orderableTotal >= 2) ? ' draggable="true"' : '';
             const statDot = hasWaiting
               ? '<span class="proj-stat-dot waiting" title="有待确认操作"></span>'
@@ -23855,11 +24073,29 @@ function buildMobileAppHtml() {
               .replace(/^\\[图片附件\\]$/g, '')
               .trim();
           }
+          const renderUserMessageInnerHtml = (rawTxt) => {
+            const normTxt = String(rawTxt || '').replace(/\\r\\n?/g, '\\n');
+            const lines = normTxt.split('\\n');
+            const quoteLines = [];
+            let i = 0;
+            while (i < lines.length && /^>[ \\t]?/.test(lines[i])) {
+              quoteLines.push(lines[i].replace(/^>[ \\t]?/, ''));
+              i++;
+            }
+            const quoteBody = quoteLines.join('\\n').trim();
+            if (!quoteBody) {
+              return '<div>' + esc(normTxt) + '</div>';
+            }
+            while (i < lines.length && !lines[i].trim()) i++;
+            const replyBody = lines.slice(i).join('\\n').trim();
+            return '<div class="msg-user-quote"><div class="msg-user-quote-label">引用回复</div><div class="msg-user-quote-text">' + esc(quoteBody) + '</div></div>' +
+              (replyBody ? ('<div class="msg-user-body">' + esc(replyBody) + '</div>') : '');
+          };
           if (attHtml) {
-            const bubbleHtml = userText ? ('<div class="msg user"><div>' + esc(userText) + '</div></div>') : '';
+            const bubbleHtml = userText ? ('<div class="msg user">' + renderUserMessageInnerHtml(userText) + '</div>') : '';
             return '<div class="msg-user-group" data-msg-idx="' + m.msgIndex + '">' + attHtml + bubbleHtml + '</div>';
           }
-          return '<div class="msg user" data-msg-idx="' + m.msgIndex + '">' + (userText ? ('<div>' + esc(userText) + '</div>') : '') + '</div>';
+          return '<div class="msg user" data-msg-idx="' + m.msgIndex + '">' + (userText ? renderUserMessageInnerHtml(userText) : '') + '</div>';
         }
         const risk = m.highRisk ? '<span class="risk-tag">' + esc(m.riskText || '🛡️ 检测到高危命令，请人工核对') + '</span>' : '';
         const hasThoughtBody = Boolean(m.thoughtText || (Array.isArray(m.thoughts) && m.thoughts.length));
@@ -24186,6 +24422,205 @@ function buildMobileAppHtml() {
         if (typeof syncSendButtonUI === 'function') syncSendButtonUI();
       }
     };
+    const quotesByConv = new Map();
+    let activeQuoteText = '';
+    let pendingSelectionQuoteText = '';
+    let quotePopTimer = null;
+    function formatQuotedMessagePayload(quoteText, followUpText) {
+      const q = String(quoteText || '').replace(/\\r\\n?/g, '\\n').trim().slice(0, 2000);
+      const body = String(followUpText || '').replace(/\\r\\n?/g, '\\n').trim();
+      if (!q) return body;
+      const quoted = q.split('\\n').map((line) => '> ' + line).join('\\n');
+      return body ? (quoted + '\\n\\n' + body) : quoted;
+    }
+    function renderQuoteBar() {
+      const bar = $('quote-bar');
+      if (!bar) return;
+      const q = String(activeQuoteText || '').trim();
+      if (!q) {
+        bar.hidden = true;
+        bar.innerHTML = '';
+        return;
+      }
+      const preview = q.replace(/\\s+/g, ' ').trim();
+      bar.innerHTML =
+        '<div class="quote-bar-body">' +
+          '<div class="quote-bar-label">引用回复</div>' +
+          '<div class="quote-bar-text">' + esc(preview) + '</div>' +
+        '</div>' +
+        '<button id="quote-bar-clear" class="quote-bar-clear" type="button" title="取消引用" aria-label="取消引用">×</button>';
+      bar.hidden = false;
+    }
+    function setActiveQuote(text, opts = {}) {
+      const q = String(text || '').replace(/\\r\\n?/g, '\\n').trim().slice(0, 2000);
+      const curCid = typeof selectedConversationId !== 'undefined' ? selectedConversationId : '';
+      if (typeof bumpQuoteRevForConv === 'function') bumpQuoteRevForConv(curCid);
+      activeQuoteText = q;
+      if (typeof saveQuoteForConv === 'function') {
+        saveQuoteForConv(curCid, q);
+      } else {
+        const key = getConvAttachKey();
+        if (q) quotesByConv.set(key, q);
+        else quotesByConv.delete(key);
+      }
+      renderQuoteBar();
+      if (typeof syncSendButtonUI === 'function') syncSendButtonUI();
+      const inputEl = typeof ta !== 'undefined' ? ta : $('input');
+      if (opts?.focus && inputEl) {
+        try {
+          inputEl.focus();
+          const endPos = String(inputEl.value || '').length;
+          if (typeof inputEl.setSelectionRange === 'function') {
+            inputEl.setSelectionRange(endPos, endPos);
+          }
+        } catch {}
+      }
+    }
+    function clearActiveQuote(cid, opts = {}) {
+      const targetCid = cid !== undefined ? cid : (typeof selectedConversationId !== 'undefined' ? selectedConversationId : '');
+      const key = getConvAttachKey(targetCid);
+      const curCidKey = getConvAttachKey(typeof selectedConversationId !== 'undefined' ? selectedConversationId : '');
+      if (opts && opts.expectedRev !== undefined && typeof getQuoteRevForConv === 'function') {
+        if (getQuoteRevForConv(targetCid) !== opts.expectedRev) return false;
+      }
+      if (opts && opts.expectedQuoteText !== undefined) {
+        const curQuote = key === curCidKey
+          ? String(activeQuoteText || '')
+          : (typeof loadQuoteForConv === 'function' ? loadQuoteForConv(targetCid) : String(quotesByConv.get(key) || ''));
+        if (curQuote !== opts.expectedQuoteText) return false;
+      }
+      if (typeof bumpQuoteRevForConv === 'function') bumpQuoteRevForConv(targetCid);
+      if (typeof saveQuoteForConv === 'function') {
+        saveQuoteForConv(targetCid, '');
+      } else {
+        quotesByConv.delete(key);
+      }
+      if (typeof selectedConversationId === 'undefined' || key === curCidKey) {
+        activeQuoteText = '';
+        renderQuoteBar();
+        if (typeof syncSendButtonUI === 'function') syncSendButtonUI();
+      }
+      return true;
+    }
+    function hideQuotePop() {
+      pendingSelectionQuoteText = '';
+      const popBtn = $('quote-pop-btn');
+      if (popBtn) popBtn.hidden = true;
+    }
+    const FORBIDDEN_QUOTE_SEL = '.msg-actions, .msg-copy-btn, .code-copy-bar, .code-copy-btn, .msg-think-head, .thought-box, .fold-bar';
+    function updateQuotePopoverFromSelection() {
+      const popBtn = $('quote-pop-btn');
+      const mRoot = typeof msgEl !== 'undefined' && msgEl ? msgEl : $('messages');
+      if (!popBtn || !mRoot || typeof window.getSelection !== 'function') {
+        hideQuotePop();
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount <= 0) {
+        hideQuotePop();
+        return;
+      }
+      const rawText = String(sel.toString() || '').replace(/\\r\\n?/g, '\\n').trim();
+      if (!rawText) {
+        hideQuotePop();
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const toElem = (node) => (node && node.nodeType === 1 ? node : node?.parentElement || null);
+      const startEl = toElem(range.startContainer);
+      const endEl = toElem(range.endContainer);
+      if (!startEl || !endEl || !mRoot.contains(startEl) || !mRoot.contains(endEl)) {
+        hideQuotePop();
+        return;
+      }
+      const startMsg = startEl.closest?.('.msg');
+      const endMsg = endEl.closest?.('.msg');
+      if (!startMsg || !endMsg || startMsg !== endMsg || !startMsg.classList?.contains('assistant')) {
+        hideQuotePop();
+        return;
+      }
+      if (startEl.closest?.(FORBIDDEN_QUOTE_SEL) || endEl.closest?.(FORBIDDEN_QUOTE_SEL)) {
+        hideQuotePop();
+        return;
+      }
+      if (typeof range.intersectsNode === 'function' && typeof startMsg.querySelectorAll === 'function') {
+        const forbiddenNodes = startMsg.querySelectorAll(FORBIDDEN_QUOTE_SEL);
+        for (const fn of forbiddenNodes) {
+          try {
+            if (range.intersectsNode(fn)) {
+              hideQuotePop();
+              return;
+            }
+          } catch {}
+        }
+      }
+      const rects = typeof range.getClientRects === 'function' ? range.getClientRects() : null;
+      let rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
+      if ((!rect || (rect.width === 0 && rect.height === 0)) && rects && rects.length > 0) {
+        rect = rects[0];
+      }
+      if (!rect || (rect.width === 0 && rect.height === 0)) {
+        hideQuotePop();
+        return;
+      }
+      pendingSelectionQuoteText = rawText.slice(0, 2000);
+      popBtn.hidden = false;
+      const vw = window.innerWidth || document.documentElement?.clientWidth || 390;
+      const vh = window.innerHeight || document.documentElement?.clientHeight || 844;
+      const dockEl = document.querySelector?.('.composer-dock');
+      const dockTop = (dockEl && typeof dockEl.getBoundingClientRect === 'function')
+        ? (dockEl.getBoundingClientRect().top || vh)
+        : vh;
+      const maxBottomY = Math.max(96, Math.min(vh - 12, dockTop - 8));
+      const btnW = popBtn.offsetWidth || 104;
+      const btnH = popBtn.offsetHeight || 34;
+      const isCoarse = Boolean(typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+      let left = Math.round((rect.left + rect.right) / 2 - btnW / 2);
+      left = Math.max(10, Math.min(vw - btnW - 10, left));
+      let top = isCoarse ? Math.round(rect.bottom + 10) : Math.round(rect.top - btnH - 8);
+      if (isCoarse && (top + btnH > maxBottomY)) {
+        top = Math.round(rect.top - btnH - 10);
+      } else if (!isCoarse && top < 54) {
+        top = Math.round(rect.bottom + 10);
+      }
+      top = Math.max(54, Math.min(maxBottomY - btnH, top));
+      popBtn.style.left = left + 'px';
+      popBtn.style.top = top + 'px';
+    }
+    const scheduleQuotePopoverCheck = (delayMs = 80) => {
+      clearTimeout(quotePopTimer);
+      quotePopTimer = setTimeout(() => {
+        updateQuotePopoverFromSelection();
+      }, delayMs);
+    };
+    if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+      document.addEventListener('selectionchange', () => scheduleQuotePopoverCheck(80));
+    }
+    if (typeof msgEl !== 'undefined' && msgEl && typeof msgEl.addEventListener === 'function') {
+      msgEl.addEventListener('mouseup', () => scheduleQuotePopoverCheck(16));
+      msgEl.addEventListener('touchend', () => scheduleQuotePopoverCheck(120), { passive: true });
+      msgEl.addEventListener('scroll', () => hideQuotePop(), { passive: true });
+    }
+    if (typeof $ === 'function') {
+      $('quote-bar')?.addEventListener?.('click', (e) => {
+        if (e.target?.closest?.('#quote-bar-clear')) {
+          clearActiveQuote();
+        }
+      });
+      $('quote-pop-btn')?.addEventListener?.('mousedown', (e) => {
+        e.preventDefault();
+      });
+      $('quote-pop-btn')?.addEventListener?.('click', () => {
+        const picked = pendingSelectionQuoteText;
+        if (!picked) {
+          hideQuotePop();
+          return;
+        }
+        try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+        hideQuotePop();
+        setActiveQuote(picked, { focus: true });
+      });
+    }
     const restoredQueueEditTextKeys = new Set();
     let attachmentUploadInflight = 0;
     let lastAttachmentUploadAt = 0;
@@ -27088,15 +27523,18 @@ function buildMobileAppHtml() {
     function buildConvMenuItemsHtml(c) {
       const isArch = Boolean(c?.archived);
       const cidAttr = esc(c.id);
+      const copyIdBtnHtml = '<button class="conv-menu-item" data-conv-act="copy-id" data-cid="' + cidAttr + '" type="button">' + CONV_COPY_ID_SVG + '<span>复制会话 ID</span></button>';
       if (isArch) {
         return '<button class="conv-menu-item accent-item" data-conv-act="unarchive" data-cid="' + cidAttr + '" type="button">' + CONV_RESTORE_SVG + '<span>恢复到原项目</span></button>' +
           '<button class="conv-menu-item" data-conv-act="rename" data-cid="' + cidAttr + '" type="button">' + CONV_EDIT_SVG + '<span>重命名</span></button>' +
+          copyIdBtnHtml +
           '<div class="conv-menu-divider"></div>' +
           '<button class="conv-menu-item danger-item" data-conv-act="delete" data-cid="' + cidAttr + '" type="button">' + CONV_TRASH_SVG + '<span>彻底删除…</span></button>';
       }
       return '<button class="conv-menu-item" data-conv-act="rename" data-cid="' + cidAttr + '" type="button">' + CONV_EDIT_SVG + '<span>重命名</span></button>' +
         '<button class="conv-menu-item" data-conv-act="toggle-pin" data-cid="' + cidAttr + '" type="button">' + CONV_PIN_OUTLINE_SVG + '<span>' + (c.pinned ? '取消置顶' : '置顶对话') + '</span></button>' +
         '<button class="conv-menu-item" data-conv-act="toggle-unread" data-cid="' + cidAttr + '" type="button">' + (c.unread ? (CONV_MARK_READ_SVG + '<span>标为已读</span>') : (CONV_MARK_UNREAD_SVG + '<span>标记未读</span>')) + '</button>' +
+        copyIdBtnHtml +
         '<button class="conv-menu-item" data-conv-act="archive" data-cid="' + cidAttr + '" type="button">' + CONV_ARCHIVE_SVG + '<span>归档对话…</span></button>' +
         '<div class="conv-menu-divider"></div>' +
         '<button class="conv-menu-item danger-item" data-conv-act="delete" data-cid="' + cidAttr + '" type="button">' + CONV_TRASH_SVG + '<span>彻底删除…</span></button>';
@@ -27179,7 +27617,7 @@ function buildMobileAppHtml() {
       pop.innerHTML = buildConvMenuItemsHtml(conv);
       pop.hidden = false;
       const popW = pop.offsetWidth || 210;
-      const popH = pop.offsetHeight || 190;
+      const popH = pop.offsetHeight || 230;
       const vw = window.innerWidth || 1024;
       const vh = window.innerHeight || 768;
       let left = 240;
@@ -27689,7 +28127,32 @@ function buildMobileAppHtml() {
       setTimeout(() => { $('conv-delete-cancel')?.focus?.(); }, 20);
     }
 
+    async function copyConversationId(conv) {
+      const cid = String(conv?.id || '').trim();
+      if (!cid) {
+        closeConvActionMenu();
+        showToast('当前会话缺少可用 ID');
+        return false;
+      }
+      // 先同步触发剪贴板写入以保留用户点击手势激活，再关闭菜单并等待结果
+      const copyPromise = copyTextToClipboard(cid);
+      closeConvActionMenu();
+      const ok = await copyPromise;
+      if (ok) {
+        const preview = cid.length > 20 ? (cid.slice(0, 8) + '…' + cid.slice(-6)) : cid;
+        showToast('已复制会话 ID：' + preview);
+      } else {
+        showToast('复制失败，请检查剪贴板权限');
+      }
+      return ok;
+    }
+
     function handleConvMenuAction(act, cid) {
+      if (act === 'copy-id') {
+        const targetId = String(cid || '').trim();
+        void copyConversationId(targetId ? { id: targetId } : findConvByIdAny(cid));
+        return;
+      }
       const conv = findConvByIdAny(cid);
       if (!conv) {
         closeConvActionMenu();
@@ -28058,11 +28521,14 @@ function buildMobileAppHtml() {
         const matchedProj = (latestSnap?.projects || []).find((p) => p && p.id === pid);
         setUserSelectedProject(pid, matchedProj?.name || '');
         syncNewChatButtonUi(latestSnap);
+        const isCurrentlyCollapsed = toggleBtn.getAttribute('aria-expanded') === 'false' || Boolean(collapsedProjMap[pid]);
         if (!isEmptyGroup) {
-          if (collapsedProjMap[pid]) {
+          if (isCurrentlyCollapsed) {
             delete collapsedProjMap[pid];
+            expandedProjMap[pid] = true;
             saveConvUiPrefs();
           } else if (wasSelected || clickedChev || isNonProjectBucket(pid)) {
+            delete expandedProjMap[pid];
             collapsedProjMap[pid] = true;
             saveConvUiPrefs();
           }
@@ -28704,6 +29170,11 @@ function buildMobileAppHtml() {
       if (typeof wideWorkbenchMq.addEventListener === 'function') wideWorkbenchMq.addEventListener('change', handleLayoutChange);
       else if (typeof wideWorkbenchMq.addListener === 'function') wideWorkbenchMq.addListener(handleLayoutChange);
     }
+    for (const mq of [pointerFineHoverMq, pointerCoarseMq, hoverNoneMq]) {
+      if (!mq) continue;
+      if (typeof mq.addEventListener === 'function') mq.addEventListener('change', handleLayoutChange);
+      else if (typeof mq.addListener === 'function') mq.addListener(handleLayoutChange);
+    }
     syncSidebarDockLayout();
 
     // 全屏随手右滑打开左侧抽屉 & 左滑关闭抽屉（仅左侧抽屉非长驻模式启用）
@@ -28812,7 +29283,8 @@ function buildMobileAppHtml() {
         return;
       }
       btn.removeAttribute?.('aria-busy');
-      const hasContent = Boolean(ta.value.trim() || uploadedNames.length || attachmentUploadInflight > 0);
+      const hasQuote = typeof activeQuoteText === 'string' && Boolean(activeQuoteText);
+      const hasContent = Boolean(ta.value.trim() || uploadedNames.length || attachmentUploadInflight > 0 || hasQuote);
       if (hasContent) {
         btn.disabled = false;
         btn.className = 'send-circle ready';
@@ -28843,6 +29315,12 @@ function buildMobileAppHtml() {
       if (initDraft) {
         ta.value = initDraft;
         autoGrow();
+      }
+      const initQuote = typeof loadQuoteForConv === 'function' ? loadQuoteForConv(selectedConversationId) : '';
+      if (initQuote && typeof activeQuoteText !== 'undefined') {
+        activeQuoteText = initQuote;
+        if (typeof renderQuoteBar === 'function') renderQuoteBar();
+        syncSendButtonUI();
       }
     }
     let mainInputEditRev = 0;
@@ -30052,15 +30530,21 @@ function buildMobileAppHtml() {
       if (sending) return;
       if (typeof closeComposerAcMenu === 'function') closeComposerAcMenu();
       const rawText = ta.value.trim();
+      const hasQuoteAtStart = typeof activeQuoteText === 'string' && Boolean(activeQuoteText);
       const btwMatch = rawText.match(/^\\/btw(?:\\s+([\\s\\S]*))?$/i);
       if (btwMatch && !uploadedNames.length) {
-        const btwQuestion = String(btwMatch[1] || '').trim();
+        const rawBtwQuestion = String(btwMatch[1] || '').trim();
+        const origQuoteText = (typeof activeQuoteText === 'string' && activeQuoteText) ? activeQuoteText : '';
+        const btwQuestion = (origQuoteText && rawBtwQuestion)
+          ? (typeof formatQuotedMessagePayload === 'function' ? formatQuotedMessagePayload(origQuoteText, rawBtwQuestion) : ('> ' + origQuoteText + '\\n\\n' + rawBtwQuestion))
+          : rawBtwQuestion;
         if (btwQuestion && btwSending) return;
         const origDraftConvId = String(selectedConversationId || '').trim();
         const origParentId = String(selectedConversationId || latestSnap?.sessionId || '').trim();
         const origRawValue = String(ta.value || '');
         const origMainInputRev = mainInputEditRev;
         const origDraftRev = getDraftRevForConv(origDraftConvId);
+        const origQuoteRev = typeof getQuoteRevForConv === 'function' ? getQuoteRevForConv(origDraftConvId) : 0;
         if (!openBtwPanel({ composeNew: true })) return;
         const clearOrigBtwInput = () => {
           const sameConv = String(selectedConversationId || '').trim() === origDraftConvId && btwParentId === origParentId;
@@ -30072,6 +30556,14 @@ function buildMobileAppHtml() {
           }
           if (getDraftRevForConv(origDraftConvId) === origDraftRev && loadDraftForConv(origDraftConvId) === origRawValue && (!sameConv || inputUnchanged)) {
             saveDraftForConv(origDraftConvId, '');
+          }
+          if (origQuoteText && rawBtwQuestion) {
+            if (typeof clearActiveQuote === 'function') {
+              clearActiveQuote(origDraftConvId, { expectedRev: origQuoteRev, expectedQuoteText: origQuoteText });
+            } else if (typeof quotesByConv !== 'undefined') {
+              const qKey = typeof getConvAttachKey === 'function' ? getConvAttachKey(origDraftConvId) : (origDraftConvId || '__default__');
+              if (String(quotesByConv.get(qKey) || '') === origQuoteText) quotesByConv.delete(qKey);
+            }
           }
         };
         if (!btwQuestion) {
@@ -30092,7 +30584,7 @@ function buildMobileAppHtml() {
         }
         return;
       }
-      if (!rawText && !uploadedNames.length && !attachmentUploadInflight && latestSnap?.busy) {
+      if (!rawText && !uploadedNames.length && !attachmentUploadInflight && !hasQuoteAtStart && latestSnap?.busy) {
         sending = true;
         syncSendButtonUI();
         try {
@@ -30109,7 +30601,7 @@ function buildMobileAppHtml() {
         }
         return;
       }
-      if (!rawText && !uploadedNames.length && attachmentUploadInflight <= 0) return;
+      if (!rawText && !uploadedNames.length && attachmentUploadInflight <= 0 && !hasQuoteAtStart) return;
       const originConvKey = getConvAttachKey();
       sending = true;
       syncSendButtonUI();
@@ -30118,28 +30610,52 @@ function buildMobileAppHtml() {
           await activeUploadChain.catch(() => {});
           if (getConvAttachKey() !== originConvKey) return;
         }
-        const finalRawText = ta.value.trim();
-        const text = finalRawText || (uploadedNames.length ? (uploadedAttachments.some((a) => !a.isImage) ? '请查看附件' : '请查看图片') : '');
-        if (!text) return;
-        stickBottom = true;
         const sendConvId = selectedConversationId;
         const sendConvKey = getConvAttachKey(sendConvId);
+        const sentRawInput = String(ta.value || '');
+        const finalRawText = sentRawInput.trim();
+        const sentMainInputRev = typeof mainInputEditRev === 'number' ? mainInputEditRev : 0;
+        const sentDraftRev = typeof getDraftRevForConv === 'function' ? getDraftRevForConv(sendConvId) : 0;
+        const sentQuoteSnapshot = (typeof activeQuoteText === 'string' && activeQuoteText) ? activeQuoteText : '';
+        const sentQuoteRev = typeof getQuoteRevForConv === 'function' ? getQuoteRevForConv(sendConvId) : 0;
+        const baseText = finalRawText || (uploadedNames.length ? (uploadedAttachments.some((a) => !a.isImage) ? '请查看附件' : '请查看图片') : '');
+        const text = sentQuoteSnapshot
+          ? (typeof formatQuotedMessagePayload === 'function' ? formatQuotedMessagePayload(sentQuoteSnapshot, baseText) : ('> ' + sentQuoteSnapshot + (baseText ? '\\n\\n' + baseText : '')))
+          : baseText;
+        if (!text) return;
+        stickBottom = true;
         const sentAttsSnapshot = uploadedAttachments.slice();
         const wasBusyWhenSent = Boolean(latestSnap?.busy);
         const r = await apiAction({ action: 'send', text }, { skipAutoRender: true });
         if (r?.ok) {
           bumpConvAttachEpoch(sendConvKey);
           attachmentsByConv.delete(sendConvKey);
-          saveDraftForConv(sendConvId, '');
+          if (sentQuoteSnapshot) {
+            if (typeof clearActiveQuote === 'function') {
+              clearActiveQuote(sendConvId, { expectedRev: sentQuoteRev, expectedQuoteText: sentQuoteSnapshot });
+            } else if (typeof quotesByConv !== 'undefined' && String(quotesByConv.get(sendConvKey) || '') === sentQuoteSnapshot) {
+              quotesByConv.delete(sendConvKey);
+            }
+          }
           const stillSameConv = getConvAttachKey() === sendConvKey;
+          const inputUnchanged = stillSameConv
+            && (typeof mainInputEditRev !== 'number' || mainInputEditRev === sentMainInputRev)
+            && String(ta.value || '') === sentRawInput;
+          const draftUnchanged = (typeof getDraftRevForConv !== 'function' || getDraftRevForConv(sendConvId) === sentDraftRev)
+            && (typeof loadDraftForConv !== 'function' || loadDraftForConv(sendConvId) === sentRawInput);
+          if (draftUnchanged && (!stillSameConv || inputUnchanged)) {
+            saveDraftForConv(sendConvId, '');
+          }
           if (stillSameConv) {
-            ta.value = '';
             uploadedNames = [];
             uploadedAttachments = [];
             renderAttachHintStrip();
-            ta.style.height = 'auto';
-            const maxH = isDesktopLayout() ? 180 : 112;
-            ta.style.height = Math.min(maxH, Math.max(28, ta.scrollHeight)) + 'px';
+            if (inputUnchanged) {
+              ta.value = '';
+              ta.style.height = 'auto';
+              const maxH = isDesktopLayout() ? 180 : 112;
+              ta.style.height = Math.min(maxH, Math.max(28, ta.scrollHeight)) + 'px';
+            }
           }
           const normQueueCmp = (s) => String(s || '').replace(/[\u2066-\u2069\u200B-\u200D\uFEFF]/g, '').replace(/\\s+/g, ' ').trim();
           const normTargetTxt = normQueueCmp(text);
