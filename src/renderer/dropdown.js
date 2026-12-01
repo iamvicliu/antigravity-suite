@@ -618,7 +618,7 @@
     const hasIpc = typeof window !== 'undefined' && typeof window.contextMeterAPI?.saveSettings === 'function';
     const hasLive = typeof window !== 'undefined' && Boolean(window.__AGContextMeterLive?.port);
     if (!hasIpc && !hasLive) {
-      showPlanSaveFeedback(false, '未连接持久化服务，无法保存');
+      showPlanSaveFeedback(false, '未连接本地服务，暂时无法保存设置');
       return { ok: false, error: 'NO_HOST_BRIDGE' };
     }
 
@@ -634,7 +634,7 @@
           body: JSON.stringify({ ...payload, email, saveSeq: thisSeq })
         });
         if (!resp.ok) {
-          showPlanSaveFeedback(false, `HTTP ${resp.status}`);
+          showPlanSaveFeedback(false, '保存设置失败，请稍后重试');
           return { ok: false, error: `HTTP ${resp.status}` };
         }
         res = await resp.json().catch(() => null);
@@ -679,7 +679,7 @@
       return res;
     } catch (err) {
       if (thisSeq >= currentSaveSeq) {
-        showPlanSaveFeedback(false, err?.message || '持久化异常');
+        showPlanSaveFeedback(false, '保存设置时发生异常，请稍后重试');
       }
       return { ok: false, error: err?.message || '持久化异常' };
     }

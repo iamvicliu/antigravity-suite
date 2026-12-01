@@ -835,7 +835,8 @@
     function hasValidUsageFields(mu) {
         return Boolean(mu && typeof mu === 'object' && (
             mu.inputTokens !== undefined || mu.promptTokens !== undefined || mu.cacheReadTokens !== undefined || mu.cachedTokens !== undefined ||
-            mu.cacheCreationTokens !== undefined || mu.outputTokens !== undefined || mu.completionTokens !== undefined || mu.totalTokens !== undefined
+            mu.cacheCreationTokens !== undefined || mu.outputTokens !== undefined || mu.completionTokens !== undefined ||
+            mu.thinkingOutputTokens !== undefined || mu.responseOutputTokens !== undefined || mu.totalTokens !== undefined
         ));
     }
 
@@ -878,15 +879,35 @@
         const priorPlannerUsageSigs = new Set();
         const estEntries = [];
 
+        const isCheckpointStep = (st) => Boolean(st && typeof st === 'object' && ((st.checkpoint && typeof st.checkpoint === 'object') || /CHECKPOINT/i.test(String(st.type || ''))));
+        const isCompletedCheckpointStep = (st) => {
+            if (!isCheckpointStep(st)) return false;
+            if (st.checkpoint && st.checkpoint.modelSummarizationFailed === true) return false;
+            const rawStatus = String(st.status || st.metadata?.status || '').trim().toUpperCase();
+            if (rawStatus && /(?:^|_)(?:RUNNING|PENDING|GENERATING|IN_PROGRESS|STREAMING|QUEUED|ERROR|FAILED|CANCELED|CANCELLED|ABORTED)$/.test(rawStatus)) {
+                return false;
+            }
+            return true;
+        };
+
         if (Array.isArray(steps)) {
             for (let stepIdx = 0; stepIdx < steps.length; stepIdx++) {
                 const st = steps[stepIdx];
                 if (!st || typeof st !== 'object') continue;
                 const meta = st.metadata || st;
-                const mu = meta.modelUsage || st.modelUsage || (st.checkpoint && (st.checkpoint.modelUsage || st.checkpoint.usage)) || (meta.checkpoint && (meta.checkpoint.modelUsage || meta.checkpoint.usage)) || st.usage || null;
-                const stepModel = (mu && (mu.model || mu.modelId)) || meta.generatorModel || st.model || '';
-                const stepRuntimeBudget = toPositiveIntLimit(meta.chatStartMetadata?.contextWindowMetadata?.maxContextTokens ?? st.chatStartMetadata?.contextWindowMetadata?.maxContextTokens ?? mu?.maxContextTokens);
-                const stepPhysMax = toPositiveIntLimit(meta.modelInfo?.maxTokens ?? meta.model_info?.max_tokens);
+                const isAnyCheckpoint = isCheckpointStep(st);
+                const isCheckpoint = isCompletedCheckpointStep(st);
+                // 进行中或失败的 CHECKPOINT 不参与上下文基线或增量统计，严禁采纳其摘要器账单
+                if (isAnyCheckpoint && !isCheckpoint) continue;
+                // 真实 Language Server 的 CHECKPOINT.metadata.modelUsage 记录的是摘要器读取旧历史的账单，绝不能混作压缩后占用
+                const mu = isCheckpoint
+                    ? ((st.checkpoint && (st.checkpoint.modelUsage || st.checkpoint.usage)) || (meta.checkpoint && (meta.checkpoint.modelUsage || meta.checkpoint.usage)) || null)
+                    : (meta.modelUsage || st.modelUsage || st.usage || null);
+                const stepModel = isCheckpoint
+                    ? ((mu && (mu.model || mu.modelId)) || '')
+                    : ((mu && (mu.model || mu.modelId)) || meta.generatorModel || st.model || '');
+                const stepRuntimeBudget = isCheckpoint ? 0 : toPositiveIntLimit(meta.chatStartMetadata?.contextWindowMetadata?.maxContextTokens ?? st.chatStartMetadata?.contextWindowMetadata?.maxContextTokens ?? mu?.maxContextTokens);
+                const stepPhysMax = isCheckpoint ? 0 : toPositiveIntLimit(meta.modelInfo?.maxTokens ?? meta.model_info?.max_tokens);
                 if (stepRuntimeBudget > 0 && (!stepModel || !isShadowOrImageModel(stepModel))) {
                     stepObservedLimit = stepRuntimeBudget;
                     const smKey = normalizeModelKey(stepModel || activeModelId);
@@ -896,7 +917,6 @@
                 const stepTimeMs = parseResetTimeMs(meta.finishedGeneratingAt || meta.completedAt || meta.updatedAt || meta.createdAt || meta.created_at || st.finishedGeneratingAt || st.completedAt || st.updatedAt || st.createdAt || st.created_at);
                 if (stepTimeMs > latestStepTimeMs) latestStepTimeMs = stepTimeMs;
 
-                const isCheckpoint = Boolean(st.checkpoint && typeof st.checkpoint === 'object') || /CHECKPOINT/i.test(String(st.type || ''));
                 if (isCheckpoint) {
                     if (lastPlannerUsageSig) priorPlannerUsageSigs.add(lastPlannerUsageSig);
                     lastPlannerUsageSig = '';
@@ -967,7 +987,9 @@
                             }
                         }
 
-                        if (snapshotTotal > 0) {
+                        const priorTotalForGuard = (baseTokens + estimatedDelta) || prevCacheInclusiveInput;
+                        const rejectCpUsage = isCheckpoint && priorTotalForGuard > 0 && snapshotTotal >= priorTotalForGuard;
+                        if (snapshotTotal > 0 && !rejectCpUsage) {
                             if (isCheckpoint || (prevCacheInclusiveInput > 0 && (prevCacheInclusiveInput - cacheInclusiveInput) > COMPRESSION_MIN_DROP)) {
                                 const priorTotal = (baseTokens + estimatedDelta) || prevCacheInclusiveInput;
                                 compressionDetected = true;
@@ -2012,6 +2034,11 @@
             const extraLimitsCached = getRuntimeLimitInfo(cascadeId, shortCid, ctx, cached.baseOffset || 0);
             cached.usage = analyzeSteps(cached.steps, preferredModelId, preferredModelLabel, stepCount, extraLimitsCached);
             cached.usage.title = (effectiveSummary.annotations && effectiveSummary.annotations.title) || effectiveSummary.summary || '';
+            if (cached.usage.compressionDetected) {
+                try {
+                    window.__AGContextMeter?.invalidateAfterCompact?.(cascadeId, cached.usage);
+                } catch {}
+            }
             return cached.usage;
         }
 
@@ -2023,42 +2050,75 @@
         } else {
             fetchOffset = Math.max(0, (cached.baseOffset || 0) + steps.length - 5);
         }
-        const baseOffset = steps.length === 0 ? fetchOffset : (cached.baseOffset || 0);
-        const extraLimits = getRuntimeLimitInfo(cascadeId, shortCid, ctx, baseOffset);
+        let activeBaseOffset = steps.length === 0 ? fetchOffset : (cached.baseOffset || 0);
+        let extraLimits = getRuntimeLimitInfo(cascadeId, shortCid, ctx, activeBaseOffset);
 
-        // 通道 1：尝试调用同源 GetCascadeTrajectorySteps (依次尝试原 ID 与短 UUID，适配本地客户端及支持同源 RPC 的环境)
-        let resp = await callLsRpc('GetCascadeTrajectorySteps', {
-            cascadeId,
-            stepOffset: fetchOffset
-        });
-        if ((!resp || !Array.isArray(resp.steps) || resp.steps.length === 0) && shortCid && shortCid !== cascadeId) {
-            resp = await callLsRpc('GetCascadeTrajectorySteps', {
-                cascadeId: shortCid,
-                stepOffset: fetchOffset
+        // 通道 1：尝试调用同源 GetCascadeTrajectorySteps（有界翻页最多 5 页，避免单页 20 步截断漏掉末尾 CHECKPOINT）
+        let pageCursor = fetchOffset;
+        let channel1Hit = false;
+        let reachedTargetEnd = false;
+        let rpcCid = cascadeId;
+        for (let pageIdx = 0; pageIdx < 5; pageIdx++) {
+            let pageResp = await callLsRpc('GetCascadeTrajectorySteps', {
+                cascadeId: rpcCid,
+                stepOffset: pageCursor
             });
+            if (pageIdx === 0 && (!pageResp || !Array.isArray(pageResp.steps) || pageResp.steps.length === 0) && shortCid && shortCid !== cascadeId) {
+                const altResp = await callLsRpc('GetCascadeTrajectorySteps', {
+                    cascadeId: shortCid,
+                    stepOffset: pageCursor
+                });
+                if (altResp && Array.isArray(altResp.steps) && altResp.steps.length > 0) {
+                    pageResp = altResp;
+                    rpcCid = shortCid;
+                }
+            }
+            const pageSteps = Array.isArray(pageResp?.steps) ? pageResp.steps : null;
+            if (!pageSteps) break;
+            if (pageSteps.length === 0) {
+                if (channel1Hit) reachedTargetEnd = true;
+                break;
+            }
+            channel1Hit = true;
+            if (pageIdx === 0) {
+                if (steps.length === 0) {
+                    steps = pageSteps.slice();
+                } else {
+                    const keepCount = Math.max(0, fetchOffset - activeBaseOffset);
+                    steps = steps.slice(0, keepCount).concat(pageSteps);
+                }
+            } else {
+                steps = steps.concat(pageSteps);
+            }
+            pageCursor += pageSteps.length;
+            if (stepCount > 0 && (activeBaseOffset + steps.length) >= stepCount) {
+                reachedTargetEnd = true;
+                break;
+            }
+            if (pageSteps.length < 20) {
+                if (stepCount <= 0) reachedTargetEnd = true;
+                break;
+            }
         }
 
-        if (resp && Array.isArray(resp.steps) && resp.steps.length > 0) {
-            if (steps.length === 0) {
-                steps = resp.steps;
-            } else {
-                const keepCount = Math.max(0, fetchOffset - baseOffset);
-                steps = steps.slice(0, keepCount).concat(resp.steps);
-            }
-        } else {
-            // 通道 2：云端项目 (Remote Agent) 或网页端 —— 从 React Fiber 树或网络嗅探缓存中提取步骤
+        if (!channel1Hit) {
+            // 通道 2：云端项目 (Remote Agent) 或网页端 —— 从 React Fiber 树或网络嗅探缓存中提取步骤（全量索引从 0 起算，偏移归零）
             const fiberSteps = (ctx && Array.isArray(ctx.fiberSteps) && ctx.fiberSteps.length > 0) ? ctx.fiberSteps : null;
             const sniffed = sniffedStepsMap.get(cascadeId) || (shortCid ? sniffedStepsMap.get(shortCid) : null) || sniffedStepsMap.get('__latest_sniffed__') || null;
             if (fiberSteps && (!sniffed || fiberSteps.length >= sniffed.length)) {
                 steps = fiberSteps;
+                activeBaseOffset = 0;
+                extraLimits = getRuntimeLimitInfo(cascadeId, shortCid, ctx, 0);
             } else if (sniffed && sniffed.length > 0) {
                 steps = sniffed;
+                activeBaseOffset = 0;
+                extraLimits = getRuntimeLimitInfo(cascadeId, shortCid, ctx, 0);
             }
         }
 
         let usage = null;
         if (Array.isArray(steps) && steps.length > 0) {
-            usage = analyzeSteps(steps, preferredModelId, preferredModelLabel, Math.max(stepCount, steps.length), extraLimits);
+            usage = analyzeSteps(steps, preferredModelId, preferredModelLabel, Math.max(stepCount, activeBaseOffset + steps.length), extraLimits);
         }
 
         // 通道 3：若云端项目或网页端未在 RPC/Fiber 暴露原始 steps (或算出来 contextUsed 为 0)，启用 DOM 对话面板实时感知与流式测速兜底
@@ -2104,11 +2164,14 @@
             } catch {}
         }
 
+        const cachedStepCount = (channel1Hit && !reachedTargetEnd && stepCount > 0)
+            ? (activeBaseOffset + steps.length)
+            : Math.max(stepCount, usage.stepCount || 0);
         setBoundedMap(sessionCache, cascadeId, {
-            stepCount: Math.max(stepCount, usage.stepCount || 0),
+            stepCount: cachedStepCount,
             lastModifiedTime: lastMod,
             status,
-            baseOffset,
+            baseOffset: activeBaseOffset,
             steps,
             usage
         });
@@ -2310,7 +2373,7 @@
             compRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;padding:1px 0;font-size:12px;font-weight:400;min-width:0;';
             const compLeft = document.createElement('span');
             compLeft.style.cssText = `color:${mutedColor};min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
-            compLeft.textContent = isEn ? 'Auto-compressed' : '已触发自动压缩';
+            compLeft.textContent = isEn ? 'Context compacted' : '已完成对话压缩';
             const compRight = document.createElement('span');
             compRight.style.cssText = `color:${fgColor};flex-shrink:0;white-space:nowrap;`;
             compRight.textContent = `${formatTokenValue(data.compressionBefore)} → ${formatTokenValue(data.compressionAfter)} (-${dropPct}%)`;

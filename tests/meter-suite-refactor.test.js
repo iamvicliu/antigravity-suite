@@ -48287,3 +48287,549 @@ test('PR #23 合并加固回归：端点防泄露/RPC范围限制/轮询保活/�
   }
 });
 
+test('CHECKPOINT 摘要器 metadata.modelUsage 隔离、未完成过滤、超长会话 O(1) 探针及大轨迹降级安全网', async () => {
+  const https = require('node:https');
+  const { execFileSync } = require('node:child_process');
+  delete require.cache[require.resolve('../meter-collector')];
+  const collectorMod = require('../meter-collector');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cp-fix-'));
+  const prevStateDir = process.env.AG_METER_STATE_DIR;
+  process.env.AG_METER_STATE_DIR = tmpDir;
+  let srv = null;
+  let bridge = null;
+  const env = createDomEnv();
+  const realEnvDateNow = env.sandbox.Date.now;
+  try {
+    const certDir = path.join(tmpDir, 'tls');
+    fs.mkdirSync(certDir, { recursive: true });
+    const keyPath = path.join(certDir, 'key.pem');
+    const certPath = path.join(certDir, 'cert.pem');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', keyPath, '-out', certPath, '-days', '1', '-subj', '/CN=127.0.0.1'], { stdio: 'ignore' });
+
+    const CONV_CP_UNCACHED = '77777777-1111-4111-8111-111111111111';
+    const CONV_CP_CACHED = '77777777-2222-4222-8222-222222222222';
+    const CONV_CP_RUNNING = '77777777-3333-4333-8333-333333333333';
+    const CONV_CP_FAILED = '77777777-4444-4444-8444-444444444444';
+    const CONV_CP_VLONG = '77777777-5555-4555-8555-555555555555';
+    const CONV_CP_BIGFALLBACK = '77777777-6666-4666-8666-666666666666';
+    const CONV_CP_GUARD = '77777777-8888-4888-8888-888888888888';
+    const CONV_CAPSULE_PAGED = '77777777-9999-4999-8999-999999999999';
+    const CONV_DESKTOP_OTHER = '77777777-0000-4000-8000-000000000000';
+
+    const makeGmRow = (stepIdx, usage, maxContextTokens = 512000, ttft = '1.2s', stream = '3.0s', model = 'MODEL_PLACEHOLDER_M525', label = 'Gemini 4 Hydrogen (High)') => ({
+      stepIndices: [stepIdx],
+      chatModel: {
+        model,
+        modelDisplayName: label,
+        timeToFirstToken: ttft,
+        streamingDuration: stream,
+        usage,
+        chatStartMetadata: { contextWindowMetadata: { maxContextTokens } }
+      }
+    });
+
+    const summaryText = 'Compacted summary: fixed context collector & overlay parity. '.repeat(8);
+    const vlongSteps = [];
+    for (let i = 0; i < 1002; i++) {
+      vlongSteps.push(
+        i % 2 === 0
+          ? { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: `turn-${i}` }] } }
+          : { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: `reply-${i}` } }
+      );
+    }
+    vlongSteps[1001] = {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      metadata: {
+        modelUsage: { model: 'MODEL_PLACEHOLDER_M525', inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' },
+        timeToFirstToken: '1.0s',
+        streamingDuration: '6.75s'
+      },
+      plannerResponse: { response: 'pre-compact reply' }
+    };
+    const vlongGmRows = [
+      makeGmRow(1001, { inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553', responseId: 'vl-cp-1' }, 512000, '1.0s', '6.75s')
+    ];
+
+    const bigFallbackSteps = [];
+    for (let i = 0; i < 60; i++) {
+      bigFallbackSteps.push({ type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: `big-${i}` }] } });
+    }
+    bigFallbackSteps.push({
+      type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-12-01T00:30:00Z',
+        modelUsage: { model: 'MODEL_PLACEHOLDER_M535', inputTokens: '280000', outputTokens: '7500' }
+      },
+      checkpoint: { checkpointIndex: 10, sessionSummary: summaryText }
+    });
+
+    const pagedCapsuleSteps = [];
+    for (let i = 0; i < 99; i++) {
+      pagedCapsuleSteps.push(
+        i === 98
+          ? {
+            type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+            metadata: {
+              createdAt: '2026-12-01T00:25:00Z',
+              streamingDuration: '5.0s',
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M525', inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' }
+            },
+            plannerResponse: { response: 'pre-compact paged turn' }
+          }
+          : { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: `p-${i}` }] } }
+      );
+    }
+    pagedCapsuleSteps.push({
+      type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-12-01T00:30:00Z',
+        modelUsage: { model: 'MODEL_PLACEHOLDER_M535', inputTokens: '275793', outputTokens: '7778' }
+      },
+      checkpoint: { checkpointIndex: 20, sessionSummary: summaryText }
+    });
+
+    const fixtures = {
+      [CONV_CP_UNCACHED]: {
+        steps: [
+          { userInput: { userResponse: 'u0' } },
+          {
+            type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+            metadata: {
+              createdAt: '2026-12-01T00:25:00Z',
+              streamingDuration: '6.75s',
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M525', inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' }
+            },
+            plannerResponse: { response: 'before compact' }
+          },
+          { userInput: { userResponse: '/compact' } },
+          {
+            type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+            status: 'CORTEX_STEP_STATUS_DONE',
+            metadata: {
+              createdAt: '2026-12-01T00:30:00Z',
+              sourceTrajectoryStepInfo: { stepIndex: 3 },
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M535', inputTokens: '275793', outputTokens: '7778' }
+            },
+            checkpoint: { checkpointIndex: 48, sessionSummary: summaryText }
+          }
+        ],
+        gm: [makeGmRow(1, { inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' }, 512000, '0.8s', '6.75s')]
+      },
+      [CONV_CP_CACHED]: {
+        steps: [
+          {
+            type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+            metadata: {
+              createdAt: '2026-12-01T00:25:00Z',
+              streamingDuration: '5.0s',
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M525', inputTokens: '2000', cacheReadTokens: '288562', outputTokens: '800' }
+            },
+            plannerResponse: { response: 'before cached compact' }
+          },
+          {
+            type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+            status: 'CORTEX_STEP_STATUS_DONE',
+            metadata: {
+              createdAt: '2026-12-01T00:30:00Z',
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M535', inputTokens: '2727', cacheReadTokens: '290563', outputTokens: '8165' }
+            },
+            checkpoint: { checkpointIndex: 12, sessionSummary: summaryText }
+          }
+        ],
+        gm: [makeGmRow(0, { inputTokens: '2000', cacheReadTokens: '288562', outputTokens: '800' })]
+      },
+      [CONV_CP_GUARD]: {
+        steps: [
+          {
+            type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+            metadata: {
+              createdAt: '2026-12-01T00:25:00Z',
+              streamingDuration: '5.0s',
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M525', inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' }
+            },
+            plannerResponse: { response: 'pre-compact turn' }
+          },
+          {
+            type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+            status: 'CORTEX_STEP_STATUS_DONE',
+            metadata: { createdAt: '2026-12-01T00:30:00Z' },
+            checkpoint: {
+              checkpointIndex: 13,
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M535', inputTokens: '275793', outputTokens: '7778' },
+              sessionSummary: summaryText
+            }
+          }
+        ],
+        gm: [makeGmRow(0, { inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' }, 512000, '0.8s', '6.75s')]
+      },
+      [CONV_CP_RUNNING]: {
+        steps: [
+          {
+            type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+            metadata: {
+              createdAt: '2026-12-01T00:25:00Z',
+              streamingDuration: '5.0s',
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M525', inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' }
+            },
+            plannerResponse: { response: 'pre-compact turn' }
+          },
+          {
+            type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+            status: 'CORTEX_STEP_STATUS_RUNNING',
+            metadata: {
+              createdAt: '2026-12-01T00:30:00Z',
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M535', inputTokens: '275793', outputTokens: '7778' }
+            },
+            checkpoint: { checkpointIndex: 49, sessionSummary: 'partial...' }
+          }
+        ],
+        gm: [makeGmRow(0, { inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' }, 512000, '0.8s', '6.75s')]
+      },
+      [CONV_CP_FAILED]: {
+        steps: [
+          {
+            type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+            metadata: {
+              createdAt: '2026-12-01T00:25:00Z',
+              streamingDuration: '5.0s',
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M525', inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' }
+            },
+            plannerResponse: { response: 'pre-compact turn' }
+          },
+          {
+            type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+            status: 'CORTEX_STEP_STATUS_ERROR',
+            metadata: {
+              createdAt: '2026-12-01T00:30:00Z',
+              modelUsage: { model: 'MODEL_PLACEHOLDER_M535', inputTokens: '275793', outputTokens: '7778' }
+            },
+            checkpoint: { checkpointIndex: 50, modelSummarizationFailed: true, sessionSummary: '' }
+          }
+        ],
+        gm: [makeGmRow(0, { inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' }, 512000, '0.8s', '6.75s')]
+      }
+    };
+
+    let vlongFullTrajCalls = 0;
+    const getTrajPayload = (cid, body = {}) => {
+      if (cid === CONV_CP_BIGFALLBACK) {
+        if (Number(body.trajectoryVerbosity) === 0) {
+          return { numTotalSteps: bigFallbackSteps.length, numTotalGeneratorMetadata: 1 };
+        }
+        return { trajectory: { steps: [] }, hugePadding: 'X'.repeat(8192) };
+      }
+      if (cid === CONV_CAPSULE_PAGED) {
+        return { numTotalSteps: pagedCapsuleSteps.length, numTotalGeneratorMetadata: 1, trajectory: { status: 'CASCADE_RUN_STATUS_IDLE', steps: pagedCapsuleSteps, generatorMetadata: [makeGmRow(98, { inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' })] } };
+      }
+      if (cid === CONV_CP_VLONG) {
+        return { numTotalSteps: vlongSteps.length, numTotalGeneratorMetadata: vlongGmRows.length, trajectory: { status: 'CASCADE_RUN_STATUS_IDLE', steps: vlongSteps, generatorMetadata: vlongGmRows } };
+      }
+      const f = fixtures[cid];
+      return f
+        ? { numTotalSteps: f.steps.length, numTotalGeneratorMetadata: f.gm.length, trajectory: { status: 'CASCADE_RUN_STATUS_IDLE', steps: f.steps, generatorMetadata: f.gm } }
+        : { numTotalSteps: 0, numTotalGeneratorMetadata: 0, trajectory: { steps: [] } };
+    };
+    const getStepsPayload = (cid, stepOffset = 0) => {
+      if (cid === CONV_CP_BIGFALLBACK) return { steps: bigFallbackSteps.slice(stepOffset, stepOffset + 20) };
+      if (cid === CONV_CAPSULE_PAGED) return { steps: pagedCapsuleSteps.slice(stepOffset, stepOffset + 20) };
+      if (cid === CONV_CP_VLONG) return { steps: vlongSteps.slice(stepOffset) };
+      return { steps: (fixtures[cid]?.steps || []).slice(stepOffset) };
+    };
+    const getGenPayload = (cid, offset = 0) => {
+      if (cid === CONV_CP_BIGFALLBACK) {
+        return { generatorMetadata: [makeGmRow(50, { inputTokens: '20000', cacheReadTokens: '230000', outputTokens: '500' })].slice(offset) };
+      }
+      if (cid === CONV_CAPSULE_PAGED) {
+        return { generatorMetadata: [makeGmRow(98, { inputTokens: '2347', cacheReadTokens: '231969', outputTokens: '553' })].slice(offset) };
+      }
+      if (cid === CONV_CP_VLONG) return { generatorMetadata: vlongGmRows.slice(offset) };
+      return { generatorMetadata: (fixtures[cid]?.gm || []).slice(offset) };
+    };
+
+    srv = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }, (req, res) => {
+      if (req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<script>window.__APP_CONFIG__ = {"csrfToken":"csrf-cp-fix"};</script>');
+        return;
+      }
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const body = raw ? JSON.parse(raw) : {};
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.url.endsWith('/GetCascadeTrajectory')) {
+          if (body.cascadeId === CONV_CP_VLONG && Number(body.trajectoryVerbosity) !== 0) vlongFullTrajCalls += 1;
+          res.end(JSON.stringify(getTrajPayload(body.cascadeId, body)));
+        } else if (req.url.endsWith('/GetCascadeTrajectorySteps')) {
+          res.end(JSON.stringify(getStepsPayload(body.cascadeId, Number(body.stepOffset || 0))));
+        } else if (req.url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+          res.end(JSON.stringify(getGenPayload(body.cascadeId, Number(body.generatorMetadataOffset || 0))));
+        } else {
+          res.end('{}');
+        }
+      });
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const origin = `https://127.0.0.1:${srv.address().port}`;
+
+    const scanOptsSeen = [];
+    const baseScanFn = async (id, force, scanOpts) => {
+      if (scanOpts) scanOptsSeen.push(scanOpts);
+      return {
+        ok: true,
+        data: await collectorMod.collect(origin, id, {
+          force,
+          ...(scanOpts?.bypassShortCache ? { shortCacheTtlMs: 0 } : {})
+        })
+      };
+    };
+    env.sandbox.location.pathname = `/c/${CONV_DESKTOP_OTHER}`;
+    env.sandbox.location.href = `${origin}/c/${CONV_DESKTOP_OTHER}`;
+    env.win.location = env.sandbox.location;
+    env.win.__APP_CONFIG__ = { csrfToken: 'csrf-cp-fix' };
+    env.sandbox.__APP_CONFIG__ = env.win.__APP_CONFIG__;
+    env.sandbox.fetch = async (url, init) => {
+      const u = String(url);
+      const body = init?.body ? JSON.parse(init.body) : {};
+      if (u.includes('GetCascadeTrajectoryGeneratorMetadata')) return { ok: true, json: async () => getGenPayload(body.cascadeId, Number(body.generatorMetadataOffset || 0)) };
+      if (u.includes('GetCascadeTrajectorySteps')) return { ok: true, json: async () => getStepsPayload(body.cascadeId, Number(body.stepOffset || 0)) };
+      if (u.includes('GetCascadeTrajectory') && !u.includes('Steps')) return { ok: true, json: async () => getTrajPayload(body.cascadeId, body) };
+      return { ok: true, json: async () => ({}) };
+    };
+    env.win.fetch = env.sandbox.fetch;
+    env.win.contextMeterAPI = { scan: baseScanFn };
+    env.sandbox.contextMeterAPI = env.win.contextMeterAPI;
+
+    vm.runInContext(CAPSULE_SRC, env.sandbox);
+    vm.runInContext(RENDERER_SRC, env.sandbox);
+    vm.runInContext(ENHANCER_SRC, env.sandbox);
+    const capsApi = env.win.__AGY_CTX_CAPSULE_API__;
+    const meterApi = env.sandbox.__AGContextMeter;
+    const enh = env.sandbox.__AGEnhancer;
+    const sd = env.getShadow();
+
+    // 1. 真实 CHECKPOINT.metadata.modelUsage（uncached/cached）及 st.checkpoint.modelUsage 防倒挂守卫三端一致
+    for (const cid of [CONV_CP_UNCACHED, CONV_CP_CACHED, CONV_CP_GUARD]) {
+      env.sandbox.location.pathname = `/c/${CONV_DESKTOP_OTHER}`;
+      env.sandbox.location.href = `${origin}/c/${CONV_DESKTOP_OTHER}`;
+      const col = await collectorMod.collect(origin, cid, { force: true });
+      const cap = capsApi.analyzeSteps(fixtures[cid].steps, 'MODEL_PLACEHOLDER_M525', 'Gemini 4 Hydrogen (High)', fixtures[cid].steps.length);
+      const iso = await enh.getMobileSnapshotAsync({ conversationId: cid });
+      assert.equal(iso.isolated, true, `${cid}: 独立视图应处于 isolated=true 分支`);
+      assert.equal(col.latest.compressionDetected, true, `${cid}: collector 必须识别已完成压缩`);
+      assert.ok(col.latest.actual > 12500 && col.latest.actual < 20000, `${cid}: collector 不得把摘要器账单当占用`);
+      assert.equal(cap.contextUsed, col.latest.actual, `${cid}: 胶囊与 collector 压缩后估算应逐 token 一致`);
+      assert.equal(iso.contextPanel.usedTokens, col.latest.actual, `${cid}: 独立视图与 collector 压缩后估算应逐 token 一致`);
+      assert.equal(col.latest.speed, null);
+      assert.equal(cap.tokPerSec, 0);
+      assert.equal(iso.contextPanel.tokPerSec, null);
+      assert.notEqual(col.latest.modelId, 'model_placeholder_m535', `${cid}: modelId 不得被摘要器模型 M535 污染`);
+
+      env.sandbox.location.pathname = `/c/${cid}`;
+      env.sandbox.location.href = `${origin}/c/${cid}`;
+      await meterApi.refresh();
+      assert.ok(meterApi.snapshot().latest.actual < 20000);
+      assert.equal(enh.getMobileSnapshot().contextPanel.usedTokens, col.latest.actual, `${cid}: 桌面视图与 collector 压缩后估算应逐 token 一致`);
+      const okInv = meterApi.invalidateAfterCompact(cid, cap);
+      assert.equal(okInv, true, `${cid}: invalidateAfterCompact 必须生效`);
+      assert.equal(meterApi.snapshot().latest.actual, cap.contextUsed);
+      env.sandbox.location.pathname = `/c/${CONV_DESKTOP_OTHER}`;
+      env.sandbox.location.href = `${origin}/c/${CONV_DESKTOP_OTHER}`;
+    }
+
+    // 1b. 低差值压缩前带 context_overflow 时清残影，且静置 >20 秒仍由 lastPollOkAt 保活不进入统计延迟/虚线环
+    env.sandbox.location.pathname = `/c/${CONV_CP_UNCACHED}`;
+    env.sandbox.location.href = `${origin}/c/${CONV_CP_UNCACHED}`;
+    const baseColForErr = await collectorMod.collect(origin, CONV_CP_UNCACHED, { force: true });
+    const overflowFakeSnap = {
+      ...baseColForErr,
+      generatorCount: 1,
+      scannedAt: realEnvDateNow(),
+      latest: {
+        ...(baseColForErr.latest || {}),
+        used: 18000, actual: 18000, estimate: 18000, budget: 512000,
+        exceeded: true, error: 'Context limit exceeded: prompt is too long', errorClassification: { kind: 'context_overflow' },
+        compressionDetected: false, exactUsageStepIndex: 1, stepCount: 2, updatedAtMs: realEnvDateNow()
+      },
+      session: { ...(baseColForErr.session || {}), steps: 2, currentError: { index: 1, text: 'Context limit exceeded: prompt is too long' } }
+    };
+    env.win.contextMeterAPI.scan = async () => ({ ok: true, data: overflowFakeSnap });
+    await meterApi.refresh();
+    assert.equal(meterApi.snapshot().latest.errorClassification?.kind, 'context_overflow');
+    const tCompactBase = realEnvDateNow();
+    env.sandbox.Date.now = () => tCompactBase;
+    const lowDiffCap = {
+      contextUsed: 15000, contextLimit: 512000, compressionDetected: true,
+      compressionBefore: 18000, compressionAfter: 15000, lastCheckpointStepIdx: 3, stepCount: 4
+    };
+    const okLowInv = meterApi.invalidateAfterCompact(CONV_CP_UNCACHED, lowDiffCap);
+    assert.equal(okLowInv, true, '低差值 + 有效新 CHECKPOINT 必须放行清残影');
+    assert.equal(meterApi.snapshot().latest.actual, 15000);
+    assert.equal(meterApi.snapshot().latest.exceeded, false);
+    assert.equal(meterApi.snapshot().latest.errorClassification?.kind, 'none');
+
+    // 静置 >20s（requestAt 停在 tCompactBase，requestPoll 正常返回旧 gm 并刷新 lastPollOkAt）不应误判统计延迟
+    env.sandbox.Date.now = () => tCompactBase + 26000;
+    env.win.contextMeterAPI.scan = async () => ({ ok: true, data: { ...overflowFakeSnap, scannedAt: tCompactBase } });
+    await meterApi.refresh();
+    assert.notEqual(sd.getElementById('amount').textContent, '统计延迟', '压缩后静置超过 20 秒且轮询正常时不得误入统计延迟');
+    assert.notEqual(sd.getElementById('badge-pct-val').textContent, '--%', '压缩后静置超过 20 秒不得误掉回 --%');
+    env.sandbox.Date.now = realEnvDateNow;
+    env.win.contextMeterAPI.scan = baseScanFn;
+    env.sandbox.location.pathname = `/c/${CONV_DESKTOP_OTHER}`;
+    env.sandbox.location.href = `${origin}/c/${CONV_DESKTOP_OTHER}`;
+
+    // 2. 进行中与失败 CHECKPOINT 绝不误降或误采摘要器账单
+    for (const cid of [CONV_CP_RUNNING, CONV_CP_FAILED]) {
+      const col = await collectorMod.collect(origin, cid, { force: true });
+      const cap = capsApi.analyzeSteps(fixtures[cid].steps, 'MODEL_PLACEHOLDER_M525', 'Gemini 4 Hydrogen (High)', fixtures[cid].steps.length);
+      const iso = await enh.getMobileSnapshotAsync({ conversationId: cid });
+      assert.equal(iso.isolated, true, `${cid}: 独立视图应处于 isolated=true 分支`);
+      assert.equal(Boolean(col.latest.compressionDetected), false, `${cid}: 未完成或失败 CHECKPOINT 不得触发压缩态`);
+      assert.equal(col.latest.actual, 234869, `${cid}: collector 应保持压缩前最后一轮真实占用 234,869`);
+      assert.equal(cap.compressionDetected, false, `${cid}: 胶囊不得触发压缩态`);
+      assert.equal(cap.contextUsed, 234869, `${cid}: 胶囊不得采纳或误扣`);
+      assert.equal(iso.contextPanel.compressionDetected, false, `${cid}: 独立视图不得触发压缩态`);
+      assert.equal(iso.contextPanel.usedTokens, 234869, `${cid}: 独立视图应保持 234,869`);
+    }
+
+    // 3. 1000+ 步超长会话新增 /compact（含 O(1) 原地更新、撤回 CHECKPOINT 防假压缩、以及复原新轮精确消耗）
+    const vl1 = await collectorMod.collect(origin, CONV_CP_VLONG, { force: true });
+    assert.equal(vlongFullTrajCalls, 1);
+    assert.equal(vl1.latest.actual, 234869);
+    const doneCpStepVlong = {
+      type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-12-01T00:35:00Z',
+        modelUsage: { model: 'MODEL_PLACEHOLDER_M535', inputTokens: '275793', outputTokens: '7778' }
+      },
+      checkpoint: { checkpointIndex: 48, sessionSummary: summaryText }
+    };
+    vlongSteps.push(
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '/compact' }] } },
+      doneCpStepVlong
+    );
+    const vl2 = await collectorMod.collect(origin, CONV_CP_VLONG, { shortCacheTtlMs: 0 });
+    assert.equal(vlongFullTrajCalls, 1, '超长会话新增 /compact 时应走 O(1) 探针，不得重拉全量 GetCascadeTrajectory');
+    assert.equal(vl2.latest.compressionDetected, true);
+    assert.ok(vl2.latest.actual > 12500 && vl2.latest.actual < 20000);
+    assert.equal(vl2.latest.speed, null);
+    assert.equal(vl2.latest.lastCheckpointStepIdx, 1003);
+    assert.equal(vl2.latest.stepCount, 1004);
+
+    // 撤回刚完成的 CHECKPOINT 替换为普通消息时，canProbeReuse 不得残留假压缩态
+    vlongSteps[1003] = { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'undo compact' }] } };
+    const vlUndo = await collectorMod.collect(origin, CONV_CP_VLONG, { shortCacheTtlMs: 0 });
+    assert.equal(Boolean(vlUndo.latest.compressionDetected), false, '撤回 CHECKPOINT 后不得继续残留假压缩态');
+    assert.ok(vlUndo.latest.actual >= 234869 && vlUndo.latest.actual < 235000);
+    vlongSteps[1003] = doneCpStepVlong;
+    await collectorMod.collect(origin, CONV_CP_VLONG, { shortCacheTtlMs: 0 });
+
+    // 压缩后追加新一轮真实对话 + 新 generatorMetadata 时恢复精确消耗
+    vlongSteps.push(
+      { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'continue' }] } },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: {
+          streamingDuration: '2.0s',
+          modelUsage: { model: 'MODEL_PLACEHOLDER_M525', inputTokens: '29470', cacheReadTokens: '0', outputTokens: '600' }
+        },
+        plannerResponse: { response: 'post-compact real turn' }
+      }
+    );
+    vlongGmRows.push(
+      makeGmRow(1005, { inputTokens: '29470', cacheReadTokens: '0', outputTokens: '600', responseId: 'vl-cp-2' }, 512000, '0.5s', '2.0s')
+    );
+    const vl3 = await collectorMod.collect(origin, CONV_CP_VLONG, { shortCacheTtlMs: 0 });
+    assert.equal(vl3.latest.actual, 30070);
+    assert.equal(vl3.latest.speed.streamingTps, 300);
+
+    // 4. 20 步分页 mock 下大轨迹降级（largeTrajectoryFallbackReason）尾部 40 步翻页捕获末尾 CHECKPOINT
+    const bigCol = await collectorMod.collect(origin, CONV_CP_BIGFALLBACK, { force: true, maxResponseBytes: 4096 });
+    assert.equal(bigCol.session.skippedLargeArchive, true);
+    assert.equal(bigCol.latest.compressionDetected, true);
+    assert.ok(bigCol.latest.actual > 12500 && bigCol.latest.actual < 20000);
+    assert.equal(bigCol.latest.lastCheckpointStepIdx, 60);
+    assert.equal(bigCol.latest.stepCount, 61);
+
+    // 5. 20 步分页 mock 下底部能量胶囊通道 1（100 步）有界翻页捕获末尾 CHECKPOINT，且文案改为中性表达
+    const capPaged = await capsApi.refreshConversationUsage(
+      CONV_CAPSULE_PAGED,
+      { stepCount: pagedCapsuleSteps.length, lastModifiedTime: '2026-12-01T00:31:00Z' },
+      'MODEL_PLACEHOLDER_M525',
+      'Gemini 4 Hydrogen (High)'
+    );
+    assert.equal(capPaged.compressionDetected, true, '20 步分页下胶囊通道 1 必须翻页捕获第 100 步 CHECKPOINT');
+    assert.ok(capPaged.contextUsed > 12500 && capPaged.contextUsed < 20000);
+    assert.ok(!CAPSULE_SRC.includes('已触发自动压缩') && CAPSULE_SRC.includes('已完成对话压缩'));
+
+    // 6. live-host /scan 非对象入参返回 400 + bypassShortCache 真实桥接闭环
+    const http = require('node:http');
+    const { startEmbeddedLiveBridge } = require('../live-host');
+    bridge = await startEmbeddedLiveBridge({
+      origin,
+      writeStamp: false,
+      skipMobileRemote: true,
+      dockBadgeOptions: { disableSpawn: true, platform: 'darwin', stateDir: tmpDir, autoStart: false }
+    });
+    const bInfo = bridge.getInfo();
+    const postBridge = (reqPath, rawBody) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bInfo.port,
+        path: reqPath,
+        method: 'POST',
+        headers: {
+          Origin: bInfo.origin,
+          'X-AG-Context-Token': bInfo.token,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(rawBody)
+        }
+      }, (res) => {
+        let out = '';
+        res.on('data', (c) => { out += c; });
+        res.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(out); } catch {}
+          resolve({ statusCode: res.statusCode, json, raw: out });
+        });
+      });
+      req.on('error', reject);
+      req.write(rawBody);
+      req.end();
+    });
+    const badScan = await postBridge('/scan', 'null');
+    assert.equal(badScan.statusCode, 400, '/scan 传 JSON null 必须返回 400');
+    const okBypassScan = await postBridge('/scan', JSON.stringify({ id: CONV_CP_UNCACHED, bypassShortCache: true }));
+    assert.equal(okBypassScan.statusCode, 200);
+    assert.equal(okBypassScan.json?.ok, true);
+    assert.equal(okBypassScan.json?.data?.latest?.compressionDetected, true);
+    assert.ok(okBypassScan.json?.data?.latest?.actual < 20000);
+  } finally {
+    try { env.sandbox.Date.now = realEnvDateNow; } catch {}
+    try { if (bridge) await bridge.stop({ preserveStamp: true }); } catch {}
+    try { env.sandbox.__AGEnhancer?.dispose?.(); } catch {}
+    try { env.sandbox.__AGContextMeter?.dispose?.(); } catch {}
+    try { env.win.__AGY_CTX_CAPSULE_DISPOSE__?.(); } catch {}
+    try { env.cleanup?.(); } catch {}
+    try { srv?.closeAllConnections?.(); } catch {}
+    if (srv) {
+      try {
+        await Promise.race([
+          new Promise((r) => srv.close(r)),
+          new Promise((r) => setTimeout(r, 500))
+        ]);
+      } catch {}
+    }
+    try {
+      if (prevStateDir === undefined) delete process.env.AG_METER_STATE_DIR;
+      else process.env.AG_METER_STATE_DIR = prevStateDir;
+    } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+

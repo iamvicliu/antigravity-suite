@@ -764,6 +764,16 @@ function isCheckpointTrajectoryStep(step) {
   return Boolean(step && typeof step === 'object' && ((step.checkpoint && typeof step.checkpoint === 'object') || /CHECKPOINT/i.test(String(step.type || ''))));
 }
 
+function isCompletedCheckpointStep(step) {
+  if (!isCheckpointTrajectoryStep(step)) return false;
+  if (step.checkpoint && step.checkpoint.modelSummarizationFailed === true) return false;
+  const rawStatus = String(step.status || step.metadata?.status || '').trim().toUpperCase();
+  if (rawStatus && /(?:^|_)(?:RUNNING|PENDING|GENERATING|IN_PROGRESS|STREAMING|QUEUED|ERROR|FAILED|CANCELED|CANCELLED|ABORTED)$/.test(rawStatus)) {
+    return false;
+  }
+  return true;
+}
+
 function extractGeneratorRowMaxStepIndex(row) {
   if (!row || typeof row !== 'object') return -1;
   let maxIdx = -1;
@@ -890,26 +900,35 @@ function doesMetaMatchPostCheckpointStep(metaUsageObj, steps, cpIdx) {
   const sig = extractUsageTriplet(metaUsageObj);
   if (!sig || !Array.isArray(steps) || cpIdx < 0) return false;
   const matchStep = (st) => {
-    if (!st || typeof st !== 'object') return false;
+    if (!st || typeof st !== 'object' || isCheckpointTrajectoryStep(st)) return false;
     const meta = st.metadata || st;
-    const mu = meta.modelUsage || st.modelUsage || st.checkpoint?.modelUsage || st.checkpoint?.usage || meta.checkpoint?.modelUsage || meta.checkpoint?.usage || st.usage || null;
+    const mu = meta.modelUsage || st.modelUsage || st.usage || null;
     const m = (mu && (mu.model || mu.modelId)) || meta.generatorModel || st.model || '';
     return !isCollectorShadowOrImageModel(m) && extractUsageTriplet(mu) === sig;
   };
   return !steps.slice(0, cpIdx).some(matchStep) && steps.slice(cpIdx + 1).some(matchStep);
 }
 
-function evaluatePostCheckpointSlice(postSlice, startIsCheckpoint = true) {
+function evaluatePostCheckpointSlice(postSlice, startIsCheckpoint = true, options = {}) {
   let baseUsed = 0, baseIn = 0, baseCached = 0, baseCreate = 0, baseOut = 0, deltaTok = 0;
   let hasExactUsage = false, postSpeed = null, postSpeedStepOffset = -1, postSpeedCreatedMs = 0, postSpeedUsageSig = '', exactRelIdx = 0;
+  const priorUsed = Number(options?.priorUsed || 0) || 0;
 
   for (let idx = 0; idx < postSlice.length; idx++) {
     const st = postSlice[idx];
     if (!st || typeof st !== 'object') continue;
     const meta = st.metadata || st;
-    const isCp = (idx === 0 && startIsCheckpoint) || isCheckpointTrajectoryStep(st);
-    const mu = meta.modelUsage || st.modelUsage || st.checkpoint?.modelUsage || st.checkpoint?.usage || meta.checkpoint?.modelUsage || meta.checkpoint?.usage || st.usage || null;
-    const stepModel = (mu && (mu.model || mu.modelId)) || meta.generatorModel || st.model || '';
+    const isAnyCp = (idx === 0 && startIsCheckpoint) || isCheckpointTrajectoryStep(st);
+    const isCp = (idx === 0 && startIsCheckpoint) || isCompletedCheckpointStep(st);
+    // 进行中或失败的 CHECKPOINT 不参与上下文基线或增量统计，严禁采纳其摘要器账单
+    if (isAnyCp && !isCp) continue;
+    // 真实 Language Server 的 CHECKPOINT.metadata.modelUsage 记录的是摘要器读取旧历史的账单，绝不能混作压缩后占用
+    const mu = isCp
+      ? (st.checkpoint?.modelUsage || st.checkpoint?.usage || meta.checkpoint?.modelUsage || meta.checkpoint?.usage || null)
+      : (meta.modelUsage || st.modelUsage || st.usage || null);
+    const stepModel = isCp
+      ? ((mu && (mu.model || mu.modelId)) || '')
+      : ((mu && (mu.model || mu.modelId)) || meta.generatorModel || st.model || '');
     const hasFields = Boolean(mu && typeof mu === 'object' && (
       mu.inputTokens !== undefined || mu.promptTokens !== undefined || mu.cacheReadTokens !== undefined || mu.cachedTokens !== undefined ||
       mu.cacheCreationTokens !== undefined || mu.outputTokens !== undefined || mu.completionTokens !== undefined ||
@@ -927,7 +946,8 @@ function evaluatePostCheckpointSlice(postSlice, startIsCheckpoint = true) {
         const totFallback = Math.max(0, parseInt(mu.totalTokens || '0', 10) || 0);
         if (totFallback > 0) { inTok = totFallback; tot = totFallback; }
       }
-      if (tot > 0) {
+      // 防倒挂守卫：CHECKPOINT 子字段若仍高于等于压缩前占用，视为无效并回落至摘要估算
+      if (tot > 0 && !(isCp && priorUsed > 0 && tot >= priorUsed)) {
         baseIn = inTok; baseCached = cRead; baseCreate = cCreate; baseOut = outTok; baseUsed = tot; deltaTok = 0;
         hasExactUsage = true; adoptedMu = true; exactRelIdx = idx;
         if (!isCp) {
@@ -1092,7 +1112,7 @@ async function collect(origin, id, options = {}) {
   const prevStepCount = Number(previous?.result?.latest?.stepCount ?? previous?.result?.session?.steps ?? 0);
   const isVeryLongConversation = prevStepCount >= 1000;
   const isLongConversation = prevStepCount >= 120 || Boolean(previous?.result?.session?.skippedLargeArchive);
-  const defaultShortTtlMs = isVeryLongConversation ? 180000 : (isLongConversation ? 25000 : 12000);
+  const defaultShortTtlMs = isVeryLongConversation ? 15000 : (isLongConversation ? 15000 : 12000);
   const shortCacheTtlMs = (typeof options.shortCacheTtlMs === 'number' && Number.isFinite(options.shortCacheTtlMs) && options.shortCacheTtlMs >= 0)
     ? options.shortCacheTtlMs
     : defaultShortTtlMs;
@@ -1120,6 +1140,54 @@ async function collect(origin, id, options = {}) {
           }
           throw err;
         }
+      };
+
+      const fetchTailStepsForProbe = async (startOffset, maxPages = 3) => {
+        const tailSteps = [];
+        let eofOk = true;
+        let reachedEof = false;
+        let pageCount = 0;
+        let stepCursor = Math.max(0, startOffset);
+        let firstCall = true;
+        while (pageCount < maxPages) {
+          pageCount += 1;
+          const pageRes = await call('GetCascadeTrajectorySteps', {
+            cascadeId: id,
+            stepOffset: stepCursor,
+            trajectoryVerbosity: 3
+          }).catch(() => null);
+          if (isSuperseded()) return { aborted: true, supported: false, eofOk: false, steps: [] };
+          const pageSteps = Array.isArray(pageRes?.steps) ? pageRes.steps : null;
+          if (!pageSteps) {
+            if (firstCall) return { aborted: false, supported: false, eofOk: false, steps: [] };
+            eofOk = false;
+            break;
+          }
+          firstCall = false;
+          if (pageSteps.length === 0) {
+            reachedEof = true;
+            break;
+          }
+          tailSteps.push(...pageSteps);
+          stepCursor += pageSteps.length;
+          if (pageSteps.length < 20) {
+            const eofCheck = await call('GetCascadeTrajectorySteps', {
+              cascadeId: id,
+              stepOffset: stepCursor,
+              trajectoryVerbosity: 3
+            }).catch(() => null);
+            if (isSuperseded()) return { aborted: true, supported: false, eofOk: false, steps: [] };
+            const moreSteps = Array.isArray(eofCheck?.steps) ? eofCheck.steps : null;
+            if (!moreSteps) { eofOk = false; break; }
+            if (!moreSteps.length) {
+              reachedEof = true;
+              break;
+            }
+            tailSteps.push(...moreSteps);
+            stepCursor += moreSteps.length;
+          }
+        }
+        return { aborted: false, supported: true, eofOk: eofOk && reachedEof, steps: tailSteps };
       };
 
       const prevResult = previous?.result;
@@ -1162,9 +1230,132 @@ async function collect(origin, id, options = {}) {
               );
             }
             if (usageMatches) {
-              const refreshed = { ...prevResult, scannedAt: Date.now() };
-              setBoundedMap(conversations, key, { result: refreshed, at: Date.now() }, CONVERSATIONS_CACHE_MAX_ENTRIES);
-              return refreshed;
+              let shouldReuseCached = true;
+              if (prevStepCount > 0) {
+                const tailStart = Math.max(0, prevStepCount - 1);
+                const probeTail = await fetchTailStepsForProbe(tailStart);
+                if (probeTail.aborted) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
+                if (probeTail.supported) {
+                  const tailSteps = probeTail.steps;
+                  const addedSteps = tailSteps.length > 0 ? tailSteps.slice(1) : [];
+                  const nextStepCount = Math.max(prevStepCount, tailStart + tailSteps.length);
+                  let lastCpLocalIdx = -1;
+                  for (let i = tailSteps.length - 1; i >= 0; i--) {
+                    if (isCompletedCheckpointStep(tailSteps[i])) { lastCpLocalIdx = i; break; }
+                  }
+                  const absCpIdx = lastCpLocalIdx >= 0 ? (tailStart + lastCpLocalIdx) : -1;
+                  const prevCpIdx = Number(prevResult.latest?.lastCheckpointStepIdx ?? -1);
+                  const hasNewCompletedCp = absCpIdx >= 0 && absCpIdx > prevCpIdx;
+                  if (hasNewCompletedCp) {
+                    if (isVeryLongConversation && probeTail.eofOk && prevResult.latest) {
+                      const cfgs = prevResult.cascadeModelConfigs || [];
+                      const priorUsed = Number(prevResult.latest.actual ?? prevResult.latest.used ?? 0) || 0;
+                      const postEval = evaluatePostCheckpointSlice(tailSteps.slice(lastCpLocalIdx), true, { priorUsed });
+                      const { postUsed, postInput, postCached, postCacheCreate, postOutput, postHitRate, postSpeed, postSpeedStepOffset, postSpeedCreatedMs, postSpeedUsageSig, exactRelIdx } = postEval;
+                      const activeModelStr = prevResult.latest.model || '';
+                      const activeModelId = prevResult.latest.modelId || prevResult.latest.modelRaw || '';
+                      const resolvedFastLimits = resolveCollectorContextLimits(
+                        activeModelStr,
+                        activeModelId,
+                        cfgs,
+                        prevResult.modelCapabilitiesById || null,
+                        prevResult.latest.runtimeBudget ?? prevResult.latest.budget
+                      );
+                      const effBudget = resolvedFastLimits.compressionBudget || prevResult.latest.budget || 512000;
+                      const postPct = effBudget > 0 ? (postUsed / effBudget) * 100 : null;
+                      const scannedNow = Date.now();
+                      const updatedLatest = {
+                        ...prevResult.latest,
+                        used: postUsed,
+                        actual: postUsed,
+                        estimate: postUsed,
+                        budget: effBudget,
+                        runtimeBudget: resolvedFastLimits.runtimeBudget,
+                        physicalMaxTokens: resolvedFastLimits.physicalMaxTokens,
+                        estimated: false,
+                        exceeded: false,
+                        network: false,
+                        error: '',
+                        errorClassification: { kind: 'none' },
+                        input: postInput,
+                        cached: postCached,
+                        cacheCreation: postCacheCreate || 0,
+                        uncachedInput: Math.max(0, postInput - postCached),
+                        cacheHitRate: postHitRate,
+                        output: postOutput,
+                        speed: postSpeed,
+                        speedStepIndex: postSpeed && postSpeedStepOffset >= 0 ? (absCpIdx + postSpeedStepOffset) : -1,
+                        speedCreatedAtMs: postSpeed ? postSpeedCreatedMs : 0,
+                        speedUsageSignature: postSpeed ? postSpeedUsageSig : '',
+                        metaMaxStepIndex: -1,
+                        exactUsageStepIndex: absCpIdx + exactRelIdx,
+                        percent: postPct,
+                        status: 'reported',
+                        compressionDetected: true,
+                        compressionBefore: priorUsed > postUsed ? priorUsed : 0,
+                        compressionAfter: postUsed,
+                        compressionDrop: priorUsed > postUsed ? (priorUsed - postUsed) : 0,
+                        cacheDropDetected: false,
+                        cacheCliffRisk: postUsed >= 328000 ? 'critical' : (postUsed >= 240000 ? 'warn' : 'none'),
+                        postCompactAtGeneratorCount: prevGenCount,
+                        lastCheckpointStepIdx: absCpIdx,
+                        stepCount: nextStepCount,
+                        updatedAtMs: scannedNow
+                      };
+                      const nextSession = prevResult.session ? { ...prevResult.session, steps: nextStepCount } : prevResult.session;
+                      if (nextSession?.currentError && Number(nextSession.currentError.index) <= absCpIdx) {
+                        nextSession.currentError = null;
+                      }
+                      const refreshed = {
+                        ...prevResult,
+                        latest: updatedLatest,
+                        preCompactLatest: prevResult.preCompactLatest || prevResult.latest,
+                        session: nextSession,
+                        scannedAt: scannedNow
+                      };
+                      setBoundedMap(conversations, key, { result: refreshed, at: scannedNow }, CONVERSATIONS_CACHE_MAX_ENTRIES);
+                      return refreshed;
+                    }
+                    shouldReuseCached = false;
+                  } else {
+                    const prevCpRevoked = Boolean(
+                      prevResult.latest?.compressionDetected &&
+                      prevCpIdx >= tailStart &&
+                      !isCompletedCheckpointStep(tailSteps[prevCpIdx - tailStart])
+                    );
+                    const hasAddedError = addedSteps.some((s) => Boolean(s?.errorMessage || s?.plannerResponse?.error || /ERROR/i.test(String(s?.type || ''))));
+                    const hasAddedMedia = addedSteps.some((s) => Boolean(
+                      s?.userInput?.media?.length || s?.userInput?.attachments?.length ||
+                      s?.userInput?.files?.length || s?.userInput?.images?.length
+                    ));
+                    const hasAddedInlineUsage = addedSteps.some((s) => {
+                      if (isCheckpointTrajectoryStep(s)) return false;
+                      const m = s?.metadata || s;
+                      const mu = m?.modelUsage || s?.modelUsage || s?.usage || null;
+                      const sm = (mu && (mu.model || mu.modelId)) || m?.generatorModel || s?.model || '';
+                      return Boolean(extractUsageTriplet(mu) && !isCollectorShadowOrImageModel(sm));
+                    });
+                    const hasPostCompactTextGrowth = Boolean(
+                      prevResult.latest?.compressionDetected &&
+                      addedSteps.some((s) => !isCheckpointTrajectoryStep(s) && Boolean(estimatePostCheckpointStepText(s)))
+                    );
+                    if (prevCpRevoked || !probeTail.eofOk || !tailSteps.length || hasAddedError || hasAddedMedia || hasAddedInlineUsage || hasPostCompactTextGrowth || (!isVeryLongConversation && addedSteps.length > 0)) {
+                      shouldReuseCached = false;
+                    } else if (addedSteps.length > 0) {
+                      const nextLatestSync = prevResult.latest ? { ...prevResult.latest, stepCount: nextStepCount } : prevResult.latest;
+                      const nextSessionSync = prevResult.session ? { ...prevResult.session, steps: nextStepCount } : prevResult.session;
+                      const refreshedAdded = { ...prevResult, latest: nextLatestSync, session: nextSessionSync, scannedAt: Date.now() };
+                      setBoundedMap(conversations, key, { result: refreshedAdded, at: Date.now() }, CONVERSATIONS_CACHE_MAX_ENTRIES);
+                      return refreshedAdded;
+                    }
+                  }
+                }
+              }
+              if (shouldReuseCached) {
+                const refreshed = { ...prevResult, scannedAt: Date.now() };
+                setBoundedMap(conversations, key, { result: refreshed, at: Date.now() }, CONVERSATIONS_CACHE_MAX_ENTRIES);
+                return refreshed;
+              }
             }
           }
           // 超长会话 (>= 1000 steps) 活跃期新增模型调用：只做 O(1) 尾部步骤检查，无 checkpoint/新增媒体/错误则原地刷新 latest，避免重扫 173MB
@@ -1186,42 +1377,10 @@ async function collect(origin, id, options = {}) {
             }
           }
           if (isVeryLongConversation && probeAnchorMatches && probeRows.length >= 1 && prevResult.latest && !prevResult.latest.compressionDetected) {
-            const tailSteps = [];
-            let tailFetchOk = true;
-            let tailPageCount = 0;
-            let stepCursor = Math.max(0, prevStepCount - 1);
-            while (tailPageCount < 3) {
-              tailPageCount += 1;
-              const pageRes = await call('GetCascadeTrajectorySteps', {
-                cascadeId: id,
-                stepOffset: stepCursor,
-                trajectoryVerbosity: 3
-              }).catch(() => null);
-              if (isSuperseded()) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
-              const pageSteps = Array.isArray(pageRes?.steps) ? pageRes.steps : null;
-              if (!pageSteps) { tailFetchOk = false; break; }
-              if (pageSteps.length === 0) break;
-              tailSteps.push(...pageSteps);
-              stepCursor += pageSteps.length;
-              if (pageSteps.length < 20) {
-                // 确认无后续页
-                const eofCheck = await call('GetCascadeTrajectorySteps', {
-                  cascadeId: id,
-                  stepOffset: stepCursor,
-                  trajectoryVerbosity: 3
-                }).catch(() => null);
-                if (isSuperseded()) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
-                const moreSteps = Array.isArray(eofCheck?.steps) ? eofCheck.steps : null;
-                if (!moreSteps) { tailFetchOk = false; break; }
-                if (!moreSteps.length) break;
-                tailSteps.push(...moreSteps);
-                stepCursor += moreSteps.length;
-              }
-            }
-            if (tailPageCount >= 3 && tailSteps.length >= 60) {
-              // 增量过大时回落全量，防止漏检中间页 checkpoint/media
-              tailFetchOk = false;
-            }
+            const probeTail = await fetchTailStepsForProbe(Math.max(0, prevStepCount - 1));
+            if (probeTail.aborted) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
+            const tailSteps = probeTail.steps;
+            const tailFetchOk = probeTail.supported && probeTail.eofOk;
             const addedSteps = tailSteps.length > 0 ? tailSteps.slice(1) : null;
             const hasSpecialTail = !tailFetchOk || !tailSteps.length || tailSteps.some((s) => (
               isCheckpointTrajectoryStep(s)
@@ -1342,6 +1501,8 @@ async function collect(origin, id, options = {}) {
       let session = null;
       let stepCapabilities = {};
       let steps = [];
+      let fallbackTailSteps = [];
+      let fallbackTailBaseOffset = 0;
       let attachments = [];
       const attachmentTotal = empty();
       const postCheckpointAttachmentTotal = empty();
@@ -1382,7 +1543,7 @@ async function collect(origin, id, options = {}) {
         count = Number(full.numTotalGeneratorMetadata ?? trajectory.generatorMetadata?.length ?? 0);
         tail = await call('GetCascadeTrajectoryGeneratorMetadata', { cascadeId: id, generatorMetadataOffset: Math.max(0, count - 3), includeMessages: false });
       } else {
-        // 超大会话归档突破响应阈值时，直接拉取 metadata 尾部保留精确上下文用量，不阻断面板展示
+        // 超大会话归档突破响应阈值时，直接拉取 metadata 尾部保留精确上下文用量，并补拉尾部 40 步兜底识别新增 CHECKPOINT
         wsPath = conversationWorkspaces.get(id.toLowerCase()) || null;
         session = analyzeSteps([]);
         total = { ...session.total };
@@ -1401,6 +1562,32 @@ async function collect(origin, id, options = {}) {
         } else {
           tail = await call('GetCascadeTrajectoryGeneratorMetadata', { cascadeId: id, generatorMetadataOffset: 0, includeMessages: false });
           count = Array.isArray(tail?.generatorMetadata) ? tail.generatorMetadata.length : 0;
+        }
+        const metaProbe = await call('GetCascadeTrajectory', { cascadeId: id, trajectoryVerbosity: 0 }).catch(() => null);
+        if (isSuperseded()) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
+        const probeGenTotal = Number(metaProbe?.numTotalGeneratorMetadata || 0) || 0;
+        if (probeGenTotal > count) {
+          const gmOff = Math.max(0, probeGenTotal - 3);
+          const tailNew = await call('GetCascadeTrajectoryGeneratorMetadata', { cascadeId: id, generatorMetadataOffset: gmOff, includeMessages: false }).catch(() => null);
+          if (isSuperseded()) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
+          const tailNewRows = Array.isArray(tailNew?.generatorMetadata) ? tailNew.generatorMetadata : [];
+          if (tailNewRows.length > 0) {
+            tail = tailNew;
+            count = gmOff + tailNewRows.length;
+          }
+        }
+        const fallbackTotalSteps = (Number(metaProbe?.numTotalSteps || 0) || 0) || prevStepCount;
+        if (fallbackTotalSteps > 0) {
+          const tailOff = Math.max(0, fallbackTotalSteps - 40);
+          const tailProbe = await fetchTailStepsForProbe(tailOff, 4);
+          if (tailProbe.aborted) return { version: '0.8.5', conversation: id, abortedStale: true, scannedAt: Date.now(), errors: [] };
+          if (tailProbe.supported && tailProbe.steps.length > 0) {
+            fallbackTailSteps = tailProbe.steps;
+            fallbackTailBaseOffset = tailOff;
+            session.steps = Math.max(fallbackTotalSteps, tailOff + tailProbe.steps.length);
+          } else {
+            session.steps = fallbackTotalSteps;
+          }
         }
       }
 
@@ -1444,10 +1631,21 @@ async function collect(origin, id, options = {}) {
           break;
         }
       }
+      const cpScanSteps = !largeTrajectoryFallbackReason ? steps : fallbackTailSteps;
+      const cpScanBaseOffset = !largeTrajectoryFallbackReason ? 0 : fallbackTailBaseOffset;
+      let localCpIdx = -1;
+      for (let sIdx = cpScanSteps.length - 1; sIdx >= 0; sIdx--) {
+        if (isCompletedCheckpointStep(cpScanSteps[sIdx])) {
+          localCpIdx = sIdx;
+          break;
+        }
+      }
+      const lastCheckpointStepIdx = localCpIdx >= 0 ? (cpScanBaseOffset + localCpIdx) : -1;
+      const effectiveCpIdx = !largeTrajectoryFallbackReason ? session.lastCheckpointIndex : lastCheckpointStepIdx;
       const referenceLatest = latest ? { ...latest } : null;
       let referenceChatModel = latestModel;
-      if (!largeTrajectoryFallbackReason && session.lastCheckpointIndex >= 0 && reversedTail.length > 1) {
-        const isSummarizerMeta = latestGeneratorMeta && extractGeneratorMaxStep(latestGeneratorMeta) === session.lastCheckpointIndex;
+      if (effectiveCpIdx >= 0 && reversedTail.length > 1) {
+        const isSummarizerMeta = latestGeneratorMeta && extractGeneratorMaxStep(latestGeneratorMeta) === effectiveCpIdx;
         for (const m of reversedTail) {
           if (m === latestGeneratorMeta) continue;
           const candSum = summarize(m, { cascadeModelConfigs: mergedCascadeConfigs });
@@ -1485,21 +1683,12 @@ async function collect(origin, id, options = {}) {
         ? add(add(add({ ...session.postCheckpoint.textTotal }, postCheckpointAttachmentTotal), system), definitions)
         : null;
 
-      // 检测最新 CHECKPOINT（/compact）步骤：若最新 GeneratorMetadata 早于 CHECKPOINT，立即废弃压缩前旧值并回落至压缩后真值
-      let lastCheckpointStepIdx = -1;
-      if (!largeTrajectoryFallbackReason) {
-        for (let sIdx = steps.length - 1; sIdx >= 0; sIdx--) {
-          if (isCheckpointTrajectoryStep(steps[sIdx])) {
-            lastCheckpointStepIdx = sIdx;
-            break;
-          }
-        }
-      }
+      // 检测最新已完成 CHECKPOINT（/compact）步骤：若最新 GeneratorMetadata 早于 CHECKPOINT，立即废弃压缩前旧值并回落至压缩后有效基线（优先精确用量，否则摘要估算）
       const scannedNow = Date.now();
       const fallbackStepModel = (() => {
-        if (largeTrajectoryFallbackReason) return '';
-        for (let sIdx = steps.length - 1; sIdx >= 0; sIdx--) {
-          const st = steps[sIdx];
+        for (let sIdx = cpScanSteps.length - 1; sIdx >= 0; sIdx--) {
+          const st = cpScanSteps[sIdx];
+          if (isCheckpointTrajectoryStep(st)) continue;
           const mid = st?.metadata?.modelUsage?.model || st?.modelUsage?.model || st?.metadata?.generatorModel || st?.userInput?.userConfig?.plannerConfig?.planModel || '';
           if (mid) return String(mid);
         }
@@ -1515,39 +1704,41 @@ async function collect(origin, id, options = {}) {
         referenceLatest?.budget ?? latest?.budget
       );
 
-      const inspectStepsBySig = (sig) => {
-        if (!sig || largeTrajectoryFallbackReason) return { index: -1, count: 0 };
+      const inspectStepsBySig = (sig, scanList = steps, baseOff = 0) => {
+        if (!sig || !Array.isArray(scanList) || !scanList.length) return { index: -1, count: 0 };
         let hit = -1;
         let hitCount = 0;
-        for (let sIdx = 0; sIdx < steps.length; sIdx++) {
-          const st = steps[sIdx], meta = st?.metadata || st;
-          const mu = meta?.modelUsage || st?.modelUsage || st?.checkpoint?.modelUsage || st?.checkpoint?.usage || meta?.checkpoint?.modelUsage || meta?.checkpoint?.usage || st?.usage || null;
+        for (let sIdx = 0; sIdx < scanList.length; sIdx++) {
+          const st = scanList[sIdx];
+          if (isCheckpointTrajectoryStep(st)) continue;
+          const meta = st?.metadata || st;
+          const mu = meta?.modelUsage || st?.modelUsage || st?.usage || null;
           const sm = (mu && (mu.model || mu.modelId)) || meta?.generatorModel || st?.model || '';
           if (!isCollectorShadowOrImageModel(sm) && extractUsageTriplet(mu) === sig) {
             hitCount += 1;
-            if (hitCount === 1) hit = sIdx;
+            if (hitCount === 1) hit = baseOff + sIdx;
             else hit = -1;
           }
         }
         return { index: hitCount === 1 ? hit : -1, count: hitCount };
       };
-      const resolveUniqueStepBySig = (sig) => inspectStepsBySig(sig).index;
+      const resolveUniqueStepBySig = (sig) => inspectStepsBySig(sig, cpScanSteps, cpScanBaseOffset).index;
 
-      if (!largeTrajectoryFallbackReason && lastCheckpointStepIdx >= 0) {
+      if (localCpIdx >= 0 && lastCheckpointStepIdx >= 0) {
         const rawMetaStep = extractGeneratorRowMaxStepIndex(latestMetaRow);
         const metaUsageObj = latestModel?.usage || latestMetaRow?.usage || null;
         const metaMaxStep = rawMetaStep >= 0 ? rawMetaStep : resolveUniqueStepBySig(extractUsageTriplet(metaUsageObj));
-        const cpStep = steps[lastCheckpointStepIdx];
+        const cpStep = cpScanSteps[localCpIdx];
         const cpTimeMs = parseTrajectoryTimestampMs(cpStep?.metadata?.createdAt || cpStep?.createdAt || cpStep?.metadata?.completedAt);
         const metaTimeMs = parseTrajectoryTimestampMs(latestModel?.chatStartMetadata?.createdAt || latestMetaRow?.createdAt);
         const metaPredatesCheckpoint = !latestMetaRow || (
           metaMaxStep >= 0
             ? metaMaxStep <= lastCheckpointStepIdx
-            : ((metaTimeMs > 0 && cpTimeMs > 0) ? metaTimeMs <= cpTimeMs : !doesMetaMatchPostCheckpointStep(metaUsageObj, steps, lastCheckpointStepIdx))
+            : ((metaTimeMs > 0 && cpTimeMs > 0) ? metaTimeMs <= cpTimeMs : !doesMetaMatchPostCheckpointStep(metaUsageObj, cpScanSteps, localCpIdx))
         );
         if (metaPredatesCheckpoint) {
           const priorUsed = Number(latest?.actual ?? latest?.used ?? 0) || 0;
-          const postEval = evaluatePostCheckpointSlice(steps.slice(lastCheckpointStepIdx));
+          const postEval = evaluatePostCheckpointSlice(cpScanSteps.slice(localCpIdx), true, { priorUsed });
           const { postUsed, postInput, postCached, postCacheCreate, postOutput, postHitRate, postSpeed, postSpeedStepOffset, postSpeedCreatedMs, postSpeedUsageSig, exactRelIdx } = postEval;
           const effBudget = resolvedLimits.compressionBudget || 512000;
           const postPct = effBudget > 0 ? (postUsed / effBudget) * 100 : null;
@@ -1562,13 +1753,15 @@ async function collect(origin, id, options = {}) {
             speedCreatedAtMs: postSpeed ? postSpeedCreatedMs : 0, speedUsageSignature: postSpeed ? postSpeedUsageSig : '',
             metaMaxStepIndex: -1, exactUsageStepIndex: lastCheckpointStepIdx + exactRelIdx, percent: postPct,
             model: activeModelStr,
-            modelId: latest?.modelId || resolveStableModelId(activeModelId || activeModelStr, mergedCascadeConfigs) || null,
-            modelRaw: latest?.modelRaw || activeModelId || activeModelStr,
+            modelId: referenceLatest?.modelId || latest?.modelId || resolveStableModelId(activeModelId || activeModelStr, mergedCascadeConfigs) || null,
+            modelRaw: referenceLatest?.modelRaw || latest?.modelRaw || activeModelId || activeModelStr,
             status: 'reported', compressionDetected: true,
             compressionBefore: priorUsed > postUsed ? priorUsed : 0, compressionAfter: postUsed,
             compressionDrop: priorUsed > postUsed ? (priorUsed - postUsed) : 0,
             cacheDropDetected: false, cacheCliffRisk: postUsed >= 328000 ? 'critical' : (postUsed >= 240000 ? 'warn' : 'none'),
-            postCompactAtGeneratorCount: count, lastCheckpointStepIdx, stepCount: steps.length, updatedAtMs: scannedNow
+            postCompactAtGeneratorCount: count, lastCheckpointStepIdx,
+            stepCount: largeTrajectoryFallbackReason ? Number(session.steps || 0) : steps.length,
+            updatedAtMs: scannedNow
           };
         }
       }
@@ -1578,29 +1771,33 @@ async function collect(origin, id, options = {}) {
         const rawGmStep = extractGeneratorRowMaxStepIndex(latestMetaRow);
         const gmTimeMs = parseTrajectoryTimestampMs(latestModel?.chatStartMetadata?.createdAt || latestMetaRow?.createdAt);
         const gmSig = extractUsageTriplet(latestModel?.usage || latestMetaRow?.usage);
-        const gmSigMatch = inspectStepsBySig(gmSig);
+        const gmSigMatch = inspectStepsBySig(gmSig, cpScanSteps, cpScanBaseOffset);
         const gmMaxStep = rawGmStep >= 0 ? rawGmStep : gmSigMatch.index;
         let lastInlineUsageIdx = -1, plannerTurnCount = 0;
         if (!largeTrajectoryFallbackReason) {
           for (let sIdx = Math.max(0, lastCheckpointStepIdx + 1); sIdx < steps.length; sIdx++) {
-            const st = steps[sIdx], meta = st?.metadata || st, mu = meta?.modelUsage || st?.modelUsage || st?.usage || null;
+            const st = steps[sIdx];
+            if (isCheckpointTrajectoryStep(st)) continue;
+            const meta = st?.metadata || st, mu = meta?.modelUsage || st?.modelUsage || st?.usage || null;
             const sm = (mu && (mu.model || mu.modelId)) || meta?.generatorModel || st?.model || '';
             if (extractUsageTriplet(mu) && !isCollectorShadowOrImageModel(sm)) { lastInlineUsageIdx = sIdx; plannerTurnCount += 1; continue; }
             const sType = String(st?.type || st?.role || (st?.plannerResponse ? 'PLANNER_RESPONSE' : '')).toUpperCase();
-            if (!isCheckpointTrajectoryStep(st) && (sType.includes('PLANNER') || sType.includes('MODEL') || sType.includes('ASSISTANT') || Boolean(st?.plannerResponse))) plannerTurnCount += 1;
+            if (sType.includes('PLANNER') || sType.includes('MODEL') || sType.includes('ASSISTANT') || Boolean(st?.plannerResponse)) plannerTurnCount += 1;
           }
         }
         let laterUsageIdx = -1;
         if (!largeTrajectoryFallbackReason && gmMaxStep >= 0) {
           for (let sIdx = gmMaxStep + 1; sIdx < steps.length; sIdx++) {
-            const st = steps[sIdx], meta = st?.metadata || st, mu = meta?.modelUsage || st?.modelUsage || st?.usage || null;
+            const st = steps[sIdx];
+            if (isCheckpointTrajectoryStep(st)) continue;
+            const meta = st?.metadata || st, mu = meta?.modelUsage || st?.modelUsage || st?.usage || null;
             const sm = (mu && (mu.model || mu.modelId)) || meta?.generatorModel || st?.model || '';
             if (extractUsageTriplet(mu) && !isCollectorShadowOrImageModel(sm)) { laterUsageIdx = sIdx; break; }
           }
           if (laterUsageIdx < 0 && gmMaxStep < steps.length - 1) {
             const stAtGm = steps[gmMaxStep], metaAtGm = stAtGm?.metadata || stAtGm;
             const muAtGm = metaAtGm?.modelUsage || stAtGm?.modelUsage || stAtGm?.usage || null;
-            if (extractUsageTriplet(muAtGm) && steps.slice(gmMaxStep + 1).some((s) => Boolean(estimatePostCheckpointStepText(s)))) {
+            if (extractUsageTriplet(muAtGm) && steps.slice(gmMaxStep + 1).some((s) => !isCheckpointTrajectoryStep(s) && Boolean(estimatePostCheckpointStepText(s)))) {
               laterUsageIdx = gmMaxStep;
             }
           }

@@ -4874,8 +4874,8 @@
   const range = value => value ? `≈ ${short(value.low)}–${short(value.high)}` : '—';
   const token = value => value == null ? '未提供' : `${fmt(value)} tokens`;
   const state = {
-    route: null, count: 0, scanGeneratorCount: -1, latest: null, requestAt: 0, requestError: '',
-    requestBusy: false, requestNext: 0, scanBusy: false, scanNext: 0,
+    route: null, count: 0, scanGeneratorCount: -1, latest: null, requestAt: 0, lastPollOkAt: 0, lastTailCpCheckAt: 0, requestError: '',
+    requestBusy: false, requestNext: 0, scanBusy: false, scanSilent: false, scanNext: 0,
     scanError: '', scan: null, generation: 0, controllers: new Set(),
     disposed: false, layoutMode: 'wide', tooltipOpen: false,
     reportedFinalCallIds: new Set(), reportedFinalCallOutputs: new Map()
@@ -6802,6 +6802,8 @@
   function withStepError(value, metadata) {
     const error = state.scan?.session?.currentError;
     if (!error || value?.error) return value;
+    if (value?.compressionDetected && typeof value?.lastCheckpointStepIdx === 'number' && value.lastCheckpointStepIdx >= error.index) return value;
+    if (typeof value?.exactUsageStepIndex === 'number' && value.exactUsageStepIndex > error.index) return value;
     const lastStep = Math.max(-1, ...(metadata?.stepIndices || []), metadata?.chatModel?.chatStartMetadata?.startStepIndex ?? -1);
     if (lastStep > error.index) return value;
     const failure = summarize({ chatModel: { retryInfos: [{ error: error.text }] } }, {
@@ -12074,7 +12076,7 @@ function shouldShowApiRefCost() {
       if (waitSvgWrap) waitSvgWrap.hidden = true;
       speedAmount.textContent = isCompact ? `${sp.tps}` : `${sp.tps} tok/s`;
       if (overflowSpeedVal) overflowSpeedVal.textContent = `${sp.tps} tok/s`;
-    } else if (state.requestBusy) {
+    } else if (state.requestBusy && !(state.latest?.compressionDetected && !state.latest?.speed)) {
       bSpeed?.setAttribute?.('data-speed-phase', 'waiting');
       if (waitSvgWrap) waitSvgWrap.hidden = false;
       speedAmount.textContent = '';
@@ -12108,7 +12110,8 @@ function shouldShowApiRefCost() {
 
     const d = state.latest, session = state.scan?.session;
     const disp = resolveDisplayStatus(d, session);
-    const stale = state.requestError || state.requestAt && Date.now() - state.requestAt > 20000;
+    const lastOkAt = Math.max(state.requestAt || 0, state.lastPollOkAt || 0);
+    const stale = state.requestError || lastOkAt && Date.now() - lastOkAt > 20000;
     const incomplete = session?.unknownFiles > 0;
     const danger = disp.isError || d?.exceeded;
 
@@ -12320,9 +12323,10 @@ function shouldShowApiRefCost() {
     el('system').textContent = session ? range({ low: (session.groups.system?.low || 0) + (session.groups.definitions?.low || 0), high: (session.groups.system?.high || 0) + (session.groups.definitions?.high || 0) }) : '—';
     el('attachment-total').textContent = session ? range(session.attachmentTotal) + (incomplete ? ' ＋ 未知' : '') : '—';
     el('steps').textContent = session ? `${fmt(session.steps)} 条；${session.userMessages} 条用户消息／${session.assistantMessages} 条回复` : '尚未完成全量读取';
-    el('coverage').textContent = session ? `${session.attachments.length} 个附件条目（${session.attachments.filter(f => f.source === 'user').length} 个上传、${session.attachments.filter(f => f.source === 'assistant').length} 个模型/工具输出）；${session.attachments.filter(f => f.chars > 0).length} 个已读到文本，${session.unknownFiles} 个含未计内容。${state.scanBusy ? ' 正在重新扫描…' : ''}${state.scanError ? ' 最近重扫失败，当前为旧结果：' + state.scanError : ''}` : state.scanError || '正在扫描整段归档，不依赖页面已加载的聊天条数。';
+    const showScanBusy = state.scanBusy && !state.scanSilent;
+    el('coverage').textContent = session ? `${session.attachments.length} 个附件条目（${session.attachments.filter(f => f.source === 'user').length} 个上传、${session.attachments.filter(f => f.source === 'assistant').length} 个模型/工具输出）；${session.attachments.filter(f => f.chars > 0).length} 个已读到文本，${session.unknownFiles} 个含未计内容。${showScanBusy ? ' 正在重新扫描…' : ''}${state.scanError ? ' 最近重扫失败，当前为旧结果：' + state.scanError : ''}` : state.scanError || '正在扫描整段归档，不依赖页面已加载的聊天条数。';
     el('updated').textContent = `请求统计 ${state.requestAt ? new Date(state.requestAt).toLocaleTimeString() : '未读取'} · 全量扫描 ${state.scan ? new Date(state.scan.scannedAt).toLocaleTimeString() : '未完成'}`;
-    el('refresh').disabled = state.scanBusy;
+    el('refresh').disabled = showScanBusy;
   }
 
   function resolveSessionCsrfToken() {
@@ -12348,6 +12352,7 @@ function shouldShowApiRefCost() {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json(); if (generation !== state.generation || state.disposed) return;
       const rows = data.generatorMetadata || [];
+      const prevGenCount = state.count;
       state.count = rows.length ? offset + rows.length : 0;
       if (!state.sessionCallsMap) state.sessionCallsMap = new Map();
       const parsedCalls = [];
@@ -12477,6 +12482,60 @@ function shouldShowApiRefCost() {
         state.requestAt = Date.now();
       }
       state.requestError = '';
+      state.lastPollOkAt = Date.now();
+      // 当 generatorMetadata 未新增时（例如 /compact 仅追加 CHECKPOINT 步骤），定期对已知尾部步骤做 O(1) 轻量探测
+      const pollKnownStepCount = Math.max(
+        Number(state.latest?.stepCount || 0),
+        Number(state.scan?.session?.steps || 0),
+        Number(state.postCompactFloor?.latest?.stepCount || 0)
+      );
+      const latestAdopted = Boolean(latestVal && state.latest === latestVal);
+      if (typeof document !== 'undefined' && !document.hidden && !state.scanBusy && pollKnownStepCount > 0 && (Date.now() - (state.lastTailCpCheckAt || 0)) >= 6000 && (!latestAdopted || state.count <= prevGenCount)) {
+        state.lastTailCpCheckAt = Date.now();
+        void (async () => {
+          const cpCtrl = new AbortController();
+          state.controllers.add(cpCtrl);
+          const cpTimer = setTimeout(() => cpCtrl.abort(), 3500);
+          try {
+            let tailCursor = Math.max(0, pollKnownStepCount - 1);
+            let foundCompletedCpIdx = -1;
+            for (let page = 0; page < 3; page++) {
+              const tailResp = await fetch('/exa.language_server_pb.LanguageServerService/GetCascadeTrajectorySteps', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-codeium-csrf-token': csrf },
+                body: JSON.stringify({ cascadeId: id, stepOffset: tailCursor, trajectoryVerbosity: 3 }),
+                signal: cpCtrl.signal
+              });
+              if (!tailResp?.ok) break;
+              const tailData = await tailResp.json().catch(() => null);
+              if (generation !== state.generation || state.disposed) return;
+              const tailSteps = Array.isArray(tailData?.steps) ? tailData.steps : [];
+              if (!tailSteps.length) break;
+              for (let si = tailSteps.length - 1; si >= 0; si--) {
+                const st = tailSteps[si];
+                const isCp = Boolean(st && typeof st === 'object' && ((st.checkpoint && typeof st.checkpoint === 'object') || /CHECKPOINT/i.test(String(st.type || ''))));
+                if (!isCp || st.checkpoint?.modelSummarizationFailed === true) continue;
+                const rawStatus = String(st.status || st.metadata?.status || '').trim().toUpperCase();
+                if (rawStatus && /(?:^|_)(?:RUNNING|PENDING|GENERATING|IN_PROGRESS|STREAMING|QUEUED|ERROR|FAILED|CANCELED|CANCELLED|ABORTED)$/.test(rawStatus)) continue;
+                foundCompletedCpIdx = Math.max(foundCompletedCpIdx, tailCursor + si);
+                break;
+              }
+              tailCursor += tailSteps.length;
+              if (tailSteps.length < 20) break;
+            }
+            const knownCpIdx = Math.max(
+              typeof state.latest?.lastCheckpointStepIdx === 'number' ? state.latest.lastCheckpointStepIdx : -1,
+              typeof state.scan?.latest?.lastCheckpointStepIdx === 'number' ? state.scan.latest.lastCheckpointStepIdx : -1,
+              typeof state.postCompactFloor?.lastCheckpointStepIdx === 'number' ? state.postCompactFloor.lastCheckpointStepIdx : -1
+            );
+            const curExactStep = typeof state.latest?.exactUsageStepIndex === 'number' ? state.latest.exactUsageStepIndex : -1;
+            if (foundCompletedCpIdx >= 0 && foundCompletedCpIdx > Math.max(knownCpIdx, curExactStep) && !state.scanBusy) {
+              void scan(generation, id, false, { bypassShortCache: true, silent: true });
+            }
+          } catch {}
+          finally { clearTimeout(cpTimer); state.controllers.delete(cpCtrl); }
+        })();
+      }
     } catch (e) {
       if (generation === state.generation && !state.disposed && !(state.requestAt > startedAt && state.latest)) {
         state.requestError = e.name === 'AbortError' ? '读取超时' : e.message;
@@ -12485,15 +12544,21 @@ function shouldShowApiRefCost() {
     finally { clearTimeout(timeout); state.controllers.delete(controller); if (generation === state.generation && !state.disposed) { state.requestBusy = false; state.requestNext = Date.now() + (document.hidden ? 15000 : 3000); render(); } }
   }
 
-  async function scan(generation, id, force = false) {
-    state.scanBusy = true; render();
+  async function scan(generation, id, force = false, scanOpts = {}) {
+    const isSilent = Boolean(scanOpts?.silent);
+    state.scanBusy = true;
+    state.scanSilent = isSilent;
+    if (!isSilent) render();
     try {
       let result;
-      if (window.contextMeterAPI?.scan) result = await window.contextMeterAPI.scan(id, force);
-      else if (window.__AGContextMeterLive) {
+      if (window.contextMeterAPI?.scan) {
+        result = (scanOpts && Object.keys(scanOpts).length > 0)
+          ? await window.contextMeterAPI.scan(id, force, scanOpts)
+          : await window.contextMeterAPI.scan(id, force);
+      } else if (window.__AGContextMeterLive) {
         const live = window.__AGContextMeterLive, controller = new AbortController(); state.controllers.add(controller);
         const timeout = setTimeout(() => controller.abort(), 180000);
-        try { const response = await fetch(`http://127.0.0.1:${live.port}/scan`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AG-Context-Token': live.token }, body: JSON.stringify({ id, force }), signal: controller.signal }); if (!response.ok) throw new Error('刷新会话统计失败，稍后将自动重试'); result = await response.json(); }
+        try { const response = await fetch(`http://127.0.0.1:${live.port}/scan`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AG-Context-Token': live.token }, body: JSON.stringify({ id, force, bypassShortCache: Boolean(scanOpts?.bypassShortCache) }), signal: controller.signal }); if (!response.ok) throw new Error('刷新会话统计失败（不影响当前对话），稍后将自动重试'); result = await response.json(); }
         finally { clearTimeout(timeout); state.controllers.delete(controller); }
       } else throw new Error('完整重启 Antigravity 后启用附件扫描');
       if (generation !== state.generation || state.disposed) return;
@@ -12518,12 +12583,14 @@ function shouldShowApiRefCost() {
         state.postCompactFloor = { route: id, generatorCount: scanLat.postCompactAtGeneratorCount, lastCheckpointStepIdx: scanCp, latest: scanLat };
         state.latest = scanLat;
         state.requestAt = result.data.scannedAt || Date.now();
+        state.lastPollOkAt = Date.now();
         state.requestError = '';
       } else if (!staleCompactScan && !scanBehindCur && !scanBlockedByFloor && scanLat && (scanExact > curExact || result.data.scannedAt >= state.requestAt)) {
         state.scanGeneratorCount = Number.isFinite(genCount) ? Math.max(genCount, state.count) : state.count;
         if (state.postCompactFloor && state.postCompactFloor.route === id && scanExact > state.postCompactFloor.lastCheckpointStepIdx) state.postCompactFloor = null;
         state.latest = scanLat;
         state.requestAt = Math.max(state.requestAt, result.data.scannedAt || Date.now());
+        state.lastPollOkAt = Date.now();
         state.requestError = '';
       }
       state.latest = withStepError(state.latest);
@@ -12532,13 +12599,14 @@ function shouldShowApiRefCost() {
       if (generation === state.generation && !state.disposed) {
         const rawErrMsg = String(e?.message || '').trim();
         state.scanError = (!rawErrMsg || /^(?:Failed to fetch|NetworkError|Load failed|AbortError|TypeError|HTTP\s*\d+)/i.test(rawErrMsg))
-          ? '刷新会话统计失败，稍后将自动重试'
+          ? '刷新会话统计失败（不影响当前对话），稍后将自动重试'
           : rawErrMsg;
       }
     }
     finally {
       if (generation === state.generation && !state.disposed) {
         state.scanBusy = false;
+        state.scanSilent = false;
         const stepCntNow = Number(state.scan?.latest?.stepCount || state.scan?.session?.steps || state.latest?.stepCount || 0);
         const fgScanIntervalMs = stepCntNow >= 1000 ? 180000 : 20000;
         state.scanNext = Date.now() + (document.hidden ? Math.max(60000, fgScanIntervalMs) : (state.scanError && !state.scan ? 4000 : fgScanIntervalMs));
@@ -12562,8 +12630,8 @@ function shouldShowApiRefCost() {
       if (state.reportedFinalCallOutputs) state.reportedFinalCallOutputs.clear();
       Object.assign(state, {
         route: id, count: 0, scanGeneratorCount: -1, latest: null, postCompactFloor: null, sessionCalls: [], sessionCostTotal: 0,
-        requestAt: 0, requestError: '', requestBusy: false, requestNext: 0,
-        scanBusy: false, scanNext: 0, scanError: '', scan: null,
+        requestAt: 0, lastPollOkAt: 0, lastTailCpCheckAt: 0, requestError: '', requestBusy: false, requestNext: 0,
+        scanBusy: false, scanSilent: false, scanNext: 0, scanError: '', scan: null,
         reportedFinalCallIds: state.reportedFinalCallIds || new Set(),
         reportedFinalCallOutputs: state.reportedFinalCallOutputs || new Map()
       });
@@ -12571,7 +12639,7 @@ function shouldShowApiRefCost() {
       void syncTokenHistoryFromHost(false);
     }
     if (id && !state.requestBusy && Date.now() >= state.requestNext) void requestPoll(state.generation, id);
-    if (id && !state.scanBusy && Date.now() >= state.scanNext) void scan(state.generation, id);
+    if (id && !state.scanBusy && Date.now() >= state.scanNext) void scan(state.generation, id, false, { silent: Boolean(state.scan) });
     const isTokensOpen = Boolean(typeof el === 'function' && el('panel-tokens') && !el('panel-tokens').hidden);
     const historySyncIntervalMs = (typeof document !== 'undefined' && document.hidden)
       ? 120000
@@ -17277,7 +17345,8 @@ function shouldShowApiRefCost() {
       const curActual = Number(state.latest?.actual ?? state.latest?.used ?? 0) || 0;
       const regrown = Number(compactInfo.compressionAfter || 0) > 0 && compactedUsed > Number(compactInfo.compressionAfter) + 50000;
       if (regrown) return false;
-      if (curActual > 0 && !state.latest?.compressionDetected && curActual <= compactedUsed + 5000) return false;
+      const hasProvenNewerCp = compactCpIdx >= 0 && (curExactStep < 0 || compactCpIdx >= curExactStep);
+      if (curActual > 0 && !state.latest?.compressionDetected && !(hasProvenNewerCp && compactInfo.compressionDetected && compactedUsed < curActual) && curActual <= compactedUsed + 5000) return false;
       const effBudget = Math.round(Number(compactInfo.contextLimit ?? compactInfo.limitTokens ?? state.latest?.budget ?? 512000) || 512000);
       const inTok = Math.max(0, Math.round(Number(compactInfo.inputTokens ?? 0) || 0));
       const cRead = Math.max(0, Math.round(Number(compactInfo.cacheReadTokens ?? 0) || 0));
@@ -17289,8 +17358,8 @@ function shouldShowApiRefCost() {
         used: compactedUsed, actual: compactedUsed, estimate: compactedUsed, budget: effBudget,
         runtimeBudget: Number(compactInfo.runtimeBudget || state.latest?.runtimeBudget || 0) || null,
         physicalMaxTokens: Number(compactInfo.physicalMaxTokens || state.latest?.physicalMaxTokens || 0) || null,
-        estimated: false, exceeded: false, network: false, error: '',
-        input: totalIn, cached: cRead, uncachedInput: inTok,
+        estimated: false, exceeded: false, network: false, error: '', errorClassification: { kind: 'none' },
+        input: totalIn, cached: cRead, cacheCreation: 0, uncachedInput: inTok,
         cacheHitRate: typeof compactInfo.cacheHitRate === 'number' ? Number(compactInfo.cacheHitRate.toFixed(1)) : (totalIn > 0 ? Number(((cRead / totalIn) * 100).toFixed(1)) : 100),
         output: outTok,
         speed: postTps > 0 ? {
@@ -17298,12 +17367,14 @@ function shouldShowApiRefCost() {
           ttft: Number(compactInfo.ttftSec || 0) || null, streamingSec: null, outputTokens: outTok, thinkingTokens: 0, responseTokens: outTok
         } : null,
         speedStepIndex: postTps > 0 ? Math.max(0, Number(compactInfo.stepCount || 1) - 1) : -1,
+        speedCreatedAtMs: 0, speedUsageSignature: '',
         metaMaxStepIndex: -1, exactUsageStepIndex: compactCpIdx,
         percent: effBudget > 0 ? (compactedUsed / effBudget) * 100 : null,
         model: compactInfo.modelDisplayName || state.latest?.model || '', modelId: compactInfo.modelId || state.latest?.modelId || null,
         status: 'reported', compressionDetected: true,
         compressionBefore: Number(compactInfo.compressionBefore || curActual || 0) || 0,
         compressionAfter: Number(compactInfo.compressionAfter || compactedUsed) || compactedUsed,
+        compressionDrop: Math.max(0, Number(compactInfo.compressionDrop || ((compactInfo.compressionBefore || curActual || 0) - compactedUsed)) || 0),
         cacheDropDetected: false, cacheCliffRisk: compactedUsed >= 328000 ? 'critical' : (compactedUsed >= 240000 ? 'warn' : 'none'),
         postCompactAtGeneratorCount: state.count, lastCheckpointStepIdx: compactCpIdx,
         stepCount: Number(compactInfo.stepCount || state.latest?.stepCount || 0) || 0,
@@ -17312,6 +17383,8 @@ function shouldShowApiRefCost() {
       state.postCompactFloor = { route: state.route, generatorCount: state.count, lastCheckpointStepIdx: nextLatest.lastCheckpointStepIdx, latest: nextLatest };
       state.latest = nextLatest;
       state.requestAt = Date.now();
+      state.lastPollOkAt = Date.now();
+      state.requestError = '';
       render();
       return true;
     },

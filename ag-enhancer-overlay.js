@@ -13537,11 +13537,13 @@
       const capProvenAfterCp = cpIdx >= 0 && cap.exactUsageStepIndex > cpIdx;
       const capRegrown = cap.compressionAfter > 0 && cap.usedTokens > cap.compressionAfter + 50000;
       const metRegrown = met.compressionAfter > 0 && met.usedTokens > met.compressionAfter + 50000;
-      if (cap.compressionDetected && !capRegrown && !met.compressionDetected && !metProvenAfterCp && cap.usedTokens > 0 && met.usedTokens > cap.usedTokens + 5000) {
+      const capHasNewerCp = cap.lastCheckpointStepIdx >= 0 && (met.exactUsageStepIndex < 0 || cap.lastCheckpointStepIdx >= met.exactUsageStepIndex);
+      const metHasNewerCp = met.lastCheckpointStepIdx >= 0 && (cap.exactUsageStepIndex < 0 || met.lastCheckpointStepIdx >= cap.exactUsageStepIndex);
+      if (cap.compressionDetected && !capRegrown && !met.compressionDetected && !metProvenAfterCp && cap.usedTokens > 0 && (met.usedTokens > cap.usedTokens + 5000 || (capHasNewerCp && cap.usedTokens < met.usedTokens))) {
         try { window.__AGContextMeter?.invalidateAfterCompact?.(targetCid, capRaw); } catch {}
         return cap;
       }
-      if (met.compressionDetected && !metRegrown && !cap.compressionDetected && !capProvenAfterCp && met.usedTokens > 0 && cap.usedTokens > met.usedTokens + 5000) return met;
+      if (met.compressionDetected && !metRegrown && !cap.compressionDetected && !capProvenAfterCp && met.usedTokens > 0 && (cap.usedTokens > met.usedTokens + 5000 || (metHasNewerCp && met.usedTokens < cap.usedTokens))) return met;
       if (metProvenAfterCp && !capProvenAfterCp) return met;
       if (capProvenAfterCp && !metProvenAfterCp) return cap;
       if (cap.exactUsageStepIndex >= 0 && met.exactUsageStepIndex >= 0 && cap.exactUsageStepIndex !== met.exactUsageStepIndex) {
@@ -14714,10 +14716,20 @@
         if (cand && (cand.chatModel || cand.usage)) { validMeta = cand; validMetaIdx = i; break; }
       }
 
+      const isCpStepFn = (st) => Boolean(st && typeof st === 'object' && ((st.checkpoint && typeof st.checkpoint === 'object') || /CHECKPOINT/i.test(String(st.type || ''))));
+      const isCompletedCpStepFn = (st) => {
+        if (!isCpStepFn(st)) return false;
+        if (st.checkpoint && st.checkpoint.modelSummarizationFailed === true) return false;
+        const rawStatus = String(st.status || st.metadata?.status || '').trim().toUpperCase();
+        if (rawStatus && /(?:^|_)(?:RUNNING|PENDING|GENERATING|IN_PROGRESS|STREAMING|QUEUED|ERROR|FAILED|CANCELED|CANCELLED|ABORTED)$/.test(rawStatus)) {
+          return false;
+        }
+        return true;
+      };
+
       let lastCheckpointStepIdx = -1;
       for (let sIdx = steps.length - 1; sIdx >= 0; sIdx--) {
-        const st = steps[sIdx];
-        if (st && ((st.checkpoint && typeof st.checkpoint === 'object') || /CHECKPOINT/i.test(String(st.type || '')))) {
+        if (isCompletedCpStepFn(steps[sIdx])) {
           lastCheckpointStepIdx = sIdx; break;
         }
       }
@@ -14807,9 +14819,9 @@
       const metaTimeMs = parseIsoOrTsMs(cm?.chatStartMetadata?.createdAt || validMeta?.createdAt);
       const gmUsageSig = usageSig(cm?.usage || validMeta?.usage);
       const matchGmSig = (st) => {
-        if (!gmUsageSig || !st || typeof st !== 'object') return false;
+        if (!gmUsageSig || !st || typeof st !== 'object' || isCpStepFn(st)) return false;
         const meta = st.metadata || st;
-        const mu = meta.modelUsage || st.modelUsage || st.checkpoint?.modelUsage || st.checkpoint?.usage || meta.checkpoint?.modelUsage || meta.checkpoint?.usage || st.usage || null;
+        const mu = meta.modelUsage || st.modelUsage || st.usage || null;
         const m = (mu && (mu.model || mu.modelId)) || meta.generatorModel || st.model || '';
         return !isShadowStepModel(m) && usageSig(mu) === gmUsageSig;
       };
@@ -14832,23 +14844,26 @@
 
       let lastIsoInlineUsageIdx = -1, isoPlannerCount = 0;
       for (let sIdx = Math.max(0, lastCheckpointStepIdx + 1); sIdx < steps.length; sIdx++) {
-        const st = steps[sIdx], meta = st?.metadata || st, mu = meta?.modelUsage || st?.modelUsage || st?.usage || null;
+        const st = steps[sIdx];
+        if (isCpStepFn(st)) continue;
+        const meta = st?.metadata || st, mu = meta?.modelUsage || st?.modelUsage || st?.usage || null;
         const m = (mu && (mu.model || mu.modelId)) || meta?.generatorModel || st?.model || '';
         if (usageSig(mu) && !isShadowStepModel(m)) { lastIsoInlineUsageIdx = sIdx; isoPlannerCount += 1; continue; }
         const sType = String(st?.type || st?.role || (st?.plannerResponse ? 'PLANNER_RESPONSE' : '')).toUpperCase();
-        const isCpSt = Boolean((st?.checkpoint && typeof st.checkpoint === 'object') || /CHECKPOINT/i.test(String(st?.type || '')));
-        if (!isCpSt && (sType.includes('PLANNER') || sType.includes('MODEL') || sType.includes('ASSISTANT') || Boolean(st?.plannerResponse))) isoPlannerCount += 1;
+        if (sType.includes('PLANNER') || sType.includes('MODEL') || sType.includes('ASSISTANT') || Boolean(st?.plannerResponse)) isoPlannerCount += 1;
       }
       let laterUsageStepIdx = -1;
       if (!metaInvalidatedByCheckpoint && metaMaxStep >= 0) {
         const metaMaxLocal = metaMaxStep - stepBaseOffset;
         const startLocal = Math.max(0, metaMaxLocal + 1);
         for (let sIdx = startLocal; sIdx < steps.length; sIdx++) {
-          const st = steps[sIdx], meta = st?.metadata || st, mu = meta?.modelUsage || st?.modelUsage || st?.usage || null;
+          const st = steps[sIdx];
+          if (isCpStepFn(st)) continue;
+          const meta = st?.metadata || st, mu = meta?.modelUsage || st?.modelUsage || st?.usage || null;
           const m = (mu && (mu.model || mu.modelId)) || meta?.generatorModel || st?.model || '';
           if (usageSig(mu) && !isShadowStepModel(m)) { laterUsageStepIdx = sIdx; break; }
         }
-        if (laterUsageStepIdx < 0 && metaMaxLocal >= 0 && metaMaxLocal < steps.length - 1 && matchGmSig(steps[metaMaxLocal]) && steps.slice(metaMaxLocal + 1).some((s) => Boolean(extractStepEstimateTextUnified(s)))) {
+        if (laterUsageStepIdx < 0 && metaMaxLocal >= 0 && metaMaxLocal < steps.length - 1 && matchGmSig(steps[metaMaxLocal]) && steps.slice(metaMaxLocal + 1).some((s) => !isCpStepFn(s) && Boolean(extractStepEstimateTextUnified(s)))) {
           laterUsageStepIdx = metaMaxLocal;
         }
       } else if (!metaInvalidatedByCheckpoint && rawMetaStep < 0 && metaMaxStep < 0 && lastIsoInlineUsageIdx >= 0) {
@@ -14871,9 +14886,16 @@
           const st = postSlice[idx];
           if (!st || typeof st !== 'object') continue;
           const meta = st.metadata || st;
-          const isCp = (idx === 0 && metaInvalidatedByCheckpoint) || Boolean((st.checkpoint && typeof st.checkpoint === 'object') || /CHECKPOINT/i.test(String(st.type || '')));
-          const mu = meta.modelUsage || st.modelUsage || st.checkpoint?.modelUsage || st.checkpoint?.usage || meta.checkpoint?.modelUsage || meta.checkpoint?.usage || st.usage || null;
-          const stepModel = (mu && (mu.model || mu.modelId)) || meta.generatorModel || st.model || '';
+          const isAnyCp = (idx === 0 && metaInvalidatedByCheckpoint) || isCpStepFn(st);
+          const isCp = (idx === 0 && metaInvalidatedByCheckpoint) || isCompletedCpStepFn(st);
+          if (isAnyCp && !isCp) continue;
+          // 真实 Language Server 的 CHECKPOINT.metadata.modelUsage 记录的是摘要器读取旧历史的账单，绝不能混作压缩后占用
+          const mu = isCp
+            ? (st.checkpoint?.modelUsage || st.checkpoint?.usage || meta.checkpoint?.modelUsage || meta.checkpoint?.usage || null)
+            : (meta.modelUsage || st.modelUsage || st.usage || null);
+          const stepModel = isCp
+            ? ((mu && (mu.model || mu.modelId)) || '')
+            : ((mu && (mu.model || mu.modelId)) || meta.generatorModel || st.model || '');
           const hasFields = Boolean(mu && typeof mu === 'object' && (
             mu.inputTokens !== undefined || mu.promptTokens !== undefined || mu.cacheReadTokens !== undefined || mu.cachedTokens !== undefined ||
             mu.cacheCreationTokens !== undefined || mu.outputTokens !== undefined || mu.completionTokens !== undefined ||
@@ -14891,7 +14913,7 @@
               const totFallback = Math.max(0, parseInt(mu.totalTokens || '0', 10) || 0);
               if (totFallback > 0) { inTok = totFallback; tot = totFallback; }
             }
-            if (tot > 0) {
+            if (tot > 0 && !(isCp && priorTotal > 0 && tot >= priorTotal)) {
               baseIn = inTok; baseCached = cRead; baseCreate = cCreate; baseOut = outTok; baseUsed = tot; deltaTok = 0; adoptedMu = true;
               if (!isCp) { tokPerSec = null; effectiveDur = null; effectiveTtft = null; }
               if (!isCp && outTok >= 30) {

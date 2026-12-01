@@ -1344,13 +1344,20 @@ async function startEmbeddedLiveBridge(options = {}) {
           res.end(JSON.stringify(result));
           return;
         }
+        if (!request || typeof request !== 'object' || Array.isArray(request)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+          return;
+        }
         let scanOrigin = resolveOrigin();
         if (!scanOrigin) {
           const a = await connect();
           scanOrigin = a.origin;
           currentOrigin = scanOrigin;
         }
-        const data = await collect(scanOrigin, request.id, { force: request.force === true });
+        const collectOpts = { force: request.force === true };
+        if (request.bypassShortCache === true) collectOpts.shortCacheTtlMs = 0;
+        const data = await collect(scanOrigin, request.id, collectOpts);
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ ok: true, data }));
       }
