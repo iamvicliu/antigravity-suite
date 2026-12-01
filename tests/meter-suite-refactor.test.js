@@ -40598,7 +40598,7 @@ test('P1 #56: ask_question 选项框高度自适应、底栏常显、主题色�
   assert.equal(loadingObserved, true, '提交进行中按钮必须禁用、带 .is-loading 且显示「正在提交…」');
   assert.equal(submitBtn.disabled, false, '失败后按钮必须恢复可用');
   assert.equal(submitBtn.classList.contains('is-loading'), false, '失败后必须移除 .is-loading');
-  assert.equal(submitBtn.textContent, 'Submit', '失败后必须还原按钮原文案');
+  assert.equal(submitBtn.textContent, '提交', '失败后必须还原按钮原文案');
   assert.equal(fakeDock.hidden, false, '失败后不得隐藏选项框');
 
   // 3b) 提交异常路径：同样必须恢复按钮可用、移除 .is-loading 并还原文案
@@ -40606,7 +40606,7 @@ test('P1 #56: ask_question 选项框高度自适应、底栏常显、主题色�
   await submitBtn.onclick();
   assert.equal(submitBtn.disabled, false, '异常后按钮必须恢复可用');
   assert.equal(submitBtn.classList.contains('is-loading'), false, '异常后必须移除 .is-loading');
-  assert.equal(submitBtn.textContent, 'Submit', '异常后必须还原按钮原文案');
+  assert.equal(submitBtn.textContent, '提交', '异常后必须还原按钮原文案');
 
   // 3c) 提交成功路径：立即隐藏 dock、写入乐观卡片与独立防回弹记录；上翻历史补载与无关系统消息不得误清乐观卡片
   apiBehavior = async () => ({ ok: true });
@@ -48047,6 +48047,243 @@ test('隔离会话与草稿快照严禁继承桌面忙碌信号导致点谁谁�
     assert.ok(errMatch && errMatch[0].includes("busySignal: ''") && errMatch[0].includes('strongDomBusy: false'));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('PR #23 合并加固回归：端点防泄露/RPC范围限制/轮询保活/超长会话尾刷/高危规则与层级隔离', async () => {
+  const remoteMod = require('../mobile-remote');
+  const remoteSrc = fs.readFileSync(path.join(__dirname, '..', 'mobile-remote.js'), 'utf8');
+  const html = remoteMod.buildMobileAppHtml();
+
+  // 1. UI-1/2/5/6/7: CSS 变量修复、层级顺序、高危命令滚动区、右滑拦截 5 新浮层与软键盘补全限高
+  assert.equal(html.includes('var(--surface)'), false, 'UI-5: HTML CSS 不得残留未定义变量 var(--surface)');
+  assert.equal(html.includes('var(--drawer-shadow)'), false, 'UI-5: HTML CSS 不得残留未定义变量 var(--drawer-shadow)');
+  assert.ok(html.includes('.conv-dialog-backdrop{position:fixed;inset:0;z-index:125;'), 'UI-1: 对话确认弹窗层级必须高于 110 BTW/代理抽屉');
+  assert.ok(html.includes('.sheet-backdrop{\n      position:fixed;top:0;left:0;right:0;height:var(--modal-h,100dvh);z-index:90;'), 'UI-2: .sheet-backdrop z-index 必须高于 80 悬浮左栏');
+  assert.ok(html.includes("openCreateProjectModal() {\n      const backdrop = $('proj-modal-backdrop');\n      if (!backdrop) return;\n      if (typeof isLeftSidebarDocked === 'function' && !isLeftSidebarDocked() && typeof closeDrawer === 'function') closeDrawer();"), 'UI-2: 悬浮左栏打开新建项目时必须自动收起左抽屉');
+  assert.ok(html.includes('.app.kb-open .composer-ac-menu{max-height:min(34dvh,220px)}'), 'UI-7: 软键盘弹出时应限制自动补全弹窗高度');
+  assert.ok(html.includes('.approval-card.is-risk .approval-ctx{') && html.includes('max-height:140px;overflow-y:auto'), 'UI-8: 高危命令确认卡片应支持滚动展示完整命令');
+  assert.ok(html.includes("$('btw-backdrop')") && html.includes("$('agents-backdrop')") && html.includes("$('conv-dialog-backdrop')") && html.includes("$('context-drawer')") && html.includes("$('media-lightbox')"), 'UI-6: 手机右滑手势必须拦截 5 类新浮层');
+
+  // 2. SEC-1: 恶意 ?endpoints= 跨域域名不得发送 Token 或跳转；私网/Tailscale/同源/服务端授权域名正常放行
+  const evilEps = remoteMod.encodeEndpointsParam([
+    { kind: 'tunnel', url: 'https://evil.com', priority: 1 },
+    { kind: 'lan', url: 'http://192.168.1.25:18765', priority: 2 },
+    { kind: 'tailscale', url: 'https://mac.tail1234.ts.net', priority: 3 }
+  ]);
+  const b64Start = html.indexOf('function b64UrlDecodeJson(raw) {');
+  const decEnd = html.indexOf('function encodeEndpointsClient(list) {', b64Start);
+  const navStart = html.indexOf('function navigateEntryUrl(targetUrl, useReplace) {', decEnd);
+  const navEnd = html.indexOf('try {\n      window.addEventListener(\'pageshow\'', navStart);
+  assert.ok(b64Start > 0 && decEnd > b64Start && navStart > decEnd && navEnd > navStart, 'SEC-1 客户端校验与跳转函数应完整存在于 HTML');
+  const replacedUrls = [];
+  const hrefAssigned = [];
+  const sec1Sandbox = {
+    URL,
+    TextDecoder,
+    atob: (b64) => Buffer.from(b64, 'base64').toString('binary'),
+    location: {
+      origin: 'http://192.168.1.25:18765',
+      href: `http://192.168.1.25:18765/?token=tok-sec1&endpoints=${evilEps}`,
+      replace(v) { replacedUrls.push(String(v)); }
+    },
+    navigatingAway: false,
+    pollTimer: null,
+    navigatingAwayTimer: null,
+    clearTimeout,
+    setTimeout: () => 1,
+    resetNavigationGuard() {}
+  };
+  Object.defineProperty(sec1Sandbox.location, 'href', {
+    get: () => `http://192.168.1.25:18765/?token=tok-sec1&endpoints=${evilEps}`,
+    set: (v) => { hrefAssigned.push(String(v)); }
+  });
+  vm.runInNewContext(
+    `${html.slice(b64Start, decEnd)}\n${html.slice(navStart, navEnd)}\nthis.__sec1Exports = { decodeEndpointsClient, isAllowedClientEndpointUrl, registerServerApprovedEndpoints, navigateEntryUrl };`,
+    sec1Sandbox
+  );
+  const { decodeEndpointsClient, isAllowedClientEndpointUrl, registerServerApprovedEndpoints, navigateEntryUrl } = sec1Sandbox.__sec1Exports;
+  const decodedUrls = Array.from(decodeEndpointsClient(evilEps), (x) => x.url);
+  assert.deepEqual(decodedUrls, ['http://192.168.1.25:18765', 'https://mac.tail1234.ts.net'], 'SEC-1: 必须丢弃 URL 注入的第三方域名并放行私网与 Tailscale');
+  assert.equal(isAllowedClientEndpointUrl('https://evil.com'), false, 'SEC-1: 未授权第三方域名必须拦截');
+  assert.equal(isAllowedClientEndpointUrl('https://demo.trycloudflare.com'), true, 'SEC-1: trycloudflare.com 临时隧道域名应放行');
+  registerServerApprovedEndpoints([{ kind: 'tunnel', url: 'https://custom.example.com', priority: 2 }]);
+  assert.equal(isAllowedClientEndpointUrl('https://custom.example.com'), true, 'SEC-1: 服务端签发的自定义隧道域名登记后应放行');
+  navigateEntryUrl('https://evil.com/?token=tok', true);
+  assert.equal(replacedUrls.length, 0, 'SEC-1: 严禁 replace 跳转至不受信任第三方域名');
+  assert.equal(hrefAssigned.length, 0, 'SEC-1: 严禁 href 跳转至不受信任第三方域名');
+
+  // 3. SEC-2: buildCascadeUserInteractionRequest ID 与权限范围 scope 校验
+  assert.equal(
+    remoteMod.buildCascadeUserInteractionRequest('click-approval', { cascadeId: 'c1', trajectoryId: 't1', stepIndex: 3, allow: true, scope: 4 }),
+    null,
+    'SEC-2: 必须拒绝 scope=4(GLOBAL) 永久提权'
+  );
+  assert.equal(
+    remoteMod.buildCascadeUserInteractionRequest('click-approval', { cascadeId: 'c1', trajectoryId: 't1', stepIndex: 3, allow: true, scope: 5 }),
+    null,
+    'SEC-2: 必须拒绝 scope=5(PROJECT) 越界范围'
+  );
+  assert.equal(
+    remoteMod.buildCascadeUserInteractionRequest('click-approval', { cascadeId: 'c1', trajectoryId: 't1', stepIndex: 3, allow: true, scope: 0 }),
+    null,
+    'SEC-2: 必须拒绝 scope=0'
+  );
+  assert.equal(
+    remoteMod.buildCascadeUserInteractionRequest('click-approval', { cascadeId: 'bad id with space', trajectoryId: 't1', stepIndex: 3, allow: true, scope: 1 }),
+    null,
+    'SEC-2: 必须拒绝非法格式的 cascadeId'
+  );
+  assert.equal(
+    remoteMod.buildCascadeUserInteractionRequest('click-approval', { cascadeId: 'c-valid-1', trajectoryId: 't-valid-1', stepIndex: 3, allow: true, scope: 2 })?.interaction?.permission?.scope,
+    2,
+    'SEC-2: 合法 scope(1..3) 应正常放行'
+  );
+
+  // 4. SEC-3 & FUNC-7: catalogStore 拦截子代理变更，归档清空 manualUnread
+  const tmpSec3 = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-pr23-sec3-'));
+  try {
+    const cat3 = remoteMod.createSessionCatalogStore();
+    await cat3.enrichSnapshot({
+      ok: true,
+      sessionId: 'root-sec3',
+      conversations: [
+        { id: 'root-sec3', title: 'Root Conv', active: true },
+        { id: 'sub-sec3', title: 'Subagent Conv', parentConversationId: 'root-sec3' }
+      ],
+      projects: []
+    }, { stateDir: tmpSec3, configDir: tmpSec3, bypassCache: true });
+    assert.equal(cat3.isSubagentId('sub-sec3', { stateDir: tmpSec3, configDir: tmpSec3 }), true);
+    assert.equal(cat3.applyConversationMutation('sub-sec3', { archived: true }, { stateDir: tmpSec3, configDir: tmpSec3 }).ok, false, 'SEC-3: 不得通过主列表修改 subagent 会话');
+    assert.equal(cat3.removeConversationFromCatalog('sub-sec3', { stateDir: tmpSec3, configDir: tmpSec3 }).ok, false, 'SEC-3: 不得通过主列表删除 subagent 会话');
+
+    cat3.setConversationUnread('root-sec3', true, { stateDir: tmpSec3, configDir: tmpSec3 });
+    cat3.applyConversationMutation('root-sec3', { archived: true }, { stateDir: tmpSec3, configDir: tmpSec3 });
+    const afterArch = cat3.getCatalogSnapshotForDir({ stateDir: tmpSec3, configDir: tmpSec3 }).items.find((c) => c.id === 'root-sec3');
+    assert.equal(afterArch?.manualUnread, false, 'FUNC-7: 归档对话时必须同步重置 manualUnread 为 false');
+  } finally {
+    fs.rmSync(tmpSec3, { recursive: true, force: true });
+  }
+
+  // 5. FUNC-1: 切模型/切权限后不得永久停止后台轮询
+  assert.ok(remoteSrc.includes('if (snapApplied && isStateMutAct) invalidateInflightSnapshotPolls({ skipReschedule: isNavAction });'), 'FUNC-1: select-model / select-permission 不得传入 skipReschedule: true');
+  assert.ok(!remoteSrc.includes('invalidateInflightSnapshotPolls({ skipReschedule: true });\n          minAcceptableReqStartEpoch'), 'FUNC-1: applyModelSelection 不得阻塞后续 schedulePoll()');
+
+  // 6. FUNC-2 & UI-4: missing 会话清空后端 session.conversationId；strictProdRoots 且无 scoped 上下文维持 403，scoped 空工作区返回 200 emptyProject
+  const emptyStrictCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-pr23-ui4-'));
+  try {
+    assert.equal(
+      remoteMod.listSafeProjectTree('', { strictProdRoots: true, configDir: emptyStrictCfg, homeDir: emptyStrictCfg }).status,
+      403,
+      'UI-4: 无作用域且无工作区时仍必须 strict fail-closed 返回 403'
+    );
+    const scopedEmpty = remoteMod.listSafeProjectTree('', { strictProdRoots: true, scoped: true, projectRoots: [], configDir: emptyStrictCfg, homeDir: emptyStrictCfg });
+    assert.equal(scopedEmpty.ok, true);
+    assert.equal(scopedEmpty.emptyProject, true);
+  } finally {
+    fs.rmSync(emptyStrictCfg, { recursive: true, force: true });
+  }
+  assert.ok(remoteSrc.includes("if (session && session.conversationId === reqConvId) {\n                session.conversationId = '';"), 'FUNC-2: conversationMissing 时必须同步清空服务端 session.conversationId');
+
+  // 7. FUNC-3: >=600 步超长会话二次增量尾刷不丢失待确认问题、高危审批、waiting 态与后台任务/子代理提示
+  const longSteps = [];
+  for (let i = 0; i < 610; i++) {
+    longSteps.push(
+      i % 2 === 0
+        ? { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: `Turn ${i}` } }
+        : { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: `Reply ${i}` } }
+    );
+  }
+  longSteps.push(
+    {
+      type: 'CORTEX_STEP_TYPE_SCHEDULE',
+      status: 'CORTEX_STEP_STATUS_RUNNING',
+      schedule: { taskId: 'sched-tail-1', durationSeconds: 60, prompt: '尾刷定时任务' }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      askQuestion: { questions: [{ question: '长会话尾刷确认？', options: [{ text: 'Yes', label: 'Yes', recommended: true }], isMultiSelect: false }] }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      runCommand: { commandLine: 'git reset --hard HEAD~1' },
+      requestedInteraction: { permission: { toolName: 'run_command', commandLine: 'git reset --hard HEAD~1' } }
+    }
+  );
+  const tailMgr = remoteMod.createConversationHistoryManager();
+  let fullFetchCount = 0;
+  let stepTailFetchCount = 0;
+  const tailConnect = async (method, body) => {
+    if (method === 'GetCascadeTrajectory') {
+      fullFetchCount += 1;
+      return {
+        numTotalSteps: longSteps.length,
+        trajectory: { trajectoryId: 'traj-long-600', steps: longSteps.slice(0, 610) }
+      };
+    }
+    if (method === 'GetCascadeTrajectorySteps') {
+      stepTailFetchCount += 1;
+      const off = Number(body?.stepOffset || 0);
+      return { steps: longSteps.slice(off, off + 50) };
+    }
+    return {};
+  };
+  await tailMgr.enrichMessages({
+    ok: true,
+    sessionId: 'conv-tail-600',
+    busy: true,
+    status: 'waiting',
+    _activeTrajSig: 'CORTEX_STEP_STATUS_WAITING|613|t1',
+    messages: [],
+    conversations: [{ id: 'conv-tail-600', status: 'running', stepCount: 613 }]
+  }, {
+    bypassCache: true,
+    enableIncrementalTail: true,
+    localApiConnect: { call: tailConnect },
+    fetchPendingAgentMessages: async () => null
+  });
+  assert.equal(fullFetchCount, 1);
+  stepTailFetchCount = 0;
+  longSteps.push({
+    type: 'CORTEX_STEP_TYPE_USER_INPUT',
+    userInput: { userResponse: '尾刷追问' }
+  });
+  const tailUpdated = await tailMgr.enrichMessages({
+    ok: true,
+    sessionId: 'conv-tail-600',
+    busy: true,
+    status: 'waiting',
+    _activeTrajSig: 'CORTEX_STEP_STATUS_WAITING|614|t2',
+    messages: [],
+    conversations: [{ id: 'conv-tail-600', status: 'running', stepCount: 614 }]
+  }, {
+    bypassCache: true,
+    enableIncrementalTail: true,
+    localApiConnect: { call: tailConnect },
+    fetchPendingAgentMessages: async () => null
+  });
+  assert.equal(fullFetchCount, 1, 'FUNC-3: 二次刷新必须命中增量尾刷锚点，不重拉全量 GetCascadeTrajectory');
+  assert.ok(stepTailFetchCount >= 1, 'FUNC-3: 必须实际执行 GetCascadeTrajectorySteps 尾段分页');
+  assert.equal(tailUpdated.busy, false, 'FUNC-3: 超长会话增量尾刷发现等待确认时必须保持 awaiting 状态且 busy=false');
+  assert.equal(tailUpdated.conversations?.[0]?.status, 'waiting', 'FUNC-3: 超长会话增量尾刷必须将对应会话状态推进为 waiting');
+  assert.equal(tailUpdated.pendingPrompts?.length, 1, 'FUNC-3: 超长会话增量尾刷必须保留 pendingPrompts');
+  assert.equal(tailUpdated.pendingApprovals?.some((a) => a.highRisk), true, 'FUNC-3: 超长会话增量尾刷必须保留高危 pendingApprovals');
+  assert.equal(tailUpdated.backgroundTasks?.some((t) => t.taskId === 'sched-tail-1'), true, 'FUNC-3: 超长会话增量尾刷必须保留后台任务倒计时');
+
+  // 8. UI-3: 轨迹模式高危正则对齐 HIGH_RISK_RULES
+  const riskSamples = ['rm -r /tmp/foo', 'git reset --hard', 'git push origin main', 'DELETE FROM users;', 'sudo apt update'];
+  for (const cmd of riskSamples) {
+    const res = remoteMod.extractInteractionsFromTrajectorySteps([
+      {
+        type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        runCommand: { commandLine: cmd },
+        requestedInteraction: { permission: { commandLine: cmd } }
+      }
+    ], { cascadeId: 'c-risk', trajectoryId: 't-risk' });
+    assert.equal(res.pendingApprovals?.[0]?.highRisk, true, `UI-3: 高危命令 "${cmd}" 必须被识别为 highRisk`);
   }
 });
 

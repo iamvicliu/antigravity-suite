@@ -10138,12 +10138,22 @@
     listEl.className = 'ag-search-results';
     renderSearchHitsIntoList(listEl, [], tr('输入关键词开始搜索（英文至少 2 个字符）', 'Type at least 2 characters to search'));
 
-    const runModalQuery = () => void runDesktopSearchQuery(inp.value, activeSearchScope, listEl, {
-      projectId: activeSearchProjectId,
-      onFacets: (facets) => {
-        if (!activeSearchProjectId) renderProjectsRow(facets);
+    const runModalQuery = () => {
+      void runDesktopSearchQuery(inp.value, activeSearchScope, listEl, {
+        projectId: activeSearchProjectId,
+        onFacets: (facets) => {
+          if (!activeSearchProjectId) renderProjectsRow(facets);
+        }
+      });
+      if (activeSearchProjectId && isSearchQueryReady(inp.value)) {
+        const tmpFacetList = document.createElement('div');
+        void runDesktopSearchQuery(inp.value, activeSearchScope, tmpFacetList, {
+          projectId: '',
+          limit: 1,
+          onFacets: (facets) => renderProjectsRow(facets)
+        });
       }
-    });
+    };
 
     const moveSelectedHit = (delta) => {
       const hits = Array.from(listEl.querySelectorAll?.('.ag-search-hit') || []);
@@ -13885,7 +13895,11 @@
       ).trim();
       const toolName = String(step.metadata?.toolCall?.name || reqInter.permission?.toolName || '').trim();
       const contextText = cmdLine ? `待执行命令: ${cmdLine}` : (toolName ? `等待授权工具: ${toolName}` : '等待你的操作确认');
-      const isHighRisk = Boolean(cmdLine && /\b(rm\s+-rf|sudo|mkfs|dd\s+if=|git\s+push\s+--force|drop\s+table|chmod\s+777)\b/i.test(cmdLine));
+      const isHighRisk = (
+        typeof detectHighRiskLabels === 'function'
+          ? detectHighRiskLabels(cmdLine).length > 0
+          : /(?:^|[\s;|&`(])rm\s+(?:-[a-zA-Z]*[rRfF][a-zA-Z]*|--recursive|--force)\b|\bgit\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*f|push|checkout\s+--|restore)\b|(?:^|[\s;|&`(])(?:sudo|mkfs(?:\.\w+)?|kill\s+-9|pkill|killall)\b|\bdd\s+if=|\b(?:DROP\s+(?:TABLE|DATABASE)|TRUNCATE\s+TABLE|DELETE\s+FROM)\b|\bop\s+item\s+(?:delete|edit|create)\b/i.test(cmdLine)
+      ) || /\b(?:chmod\s+777|chown\s+-R|DROP\s+SCHEMA|TRUNCATE\b)\b/i.test(cmdLine);
       const baseIdx = pendingApprovals.length;
       pendingApprovals.push(
         {

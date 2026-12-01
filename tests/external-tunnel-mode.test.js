@@ -16,7 +16,9 @@ const {
 test('AGY Remote 外部托管隧道模式（tunnelMode: external）免 Token 生效、跨进程读状态且不启动内置 cloudflared', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ext-tunnel-'));
   const prevStateDir = process.env.AG_CONTEXT_METER_STATE_DIR;
+  const prevMeterDir = process.env.AG_METER_STATE_DIR;
   process.env.AG_CONTEXT_METER_STATE_DIR = tmpDir;
+  process.env.AG_METER_STATE_DIR = tmpDir;
 
   try {
     const ctrl = createCloudflareTunnelController(() => 18765);
@@ -121,6 +123,8 @@ test('AGY Remote 外部托管隧道模式（tunnelMode: external）免 Token 生
   } finally {
     if (prevStateDir === undefined) delete process.env.AG_CONTEXT_METER_STATE_DIR;
     else process.env.AG_CONTEXT_METER_STATE_DIR = prevStateDir;
+    if (prevMeterDir === undefined) delete process.env.AG_METER_STATE_DIR;
+    else process.env.AG_METER_STATE_DIR = prevMeterDir;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

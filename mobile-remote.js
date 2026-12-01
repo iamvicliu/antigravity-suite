@@ -337,12 +337,36 @@ function validateTunnelHostname(raw) {
   if (!/^https?:\/\//i.test(text)) text = `https://${text}`;
   try {
     const u = new URL(text);
-    const host = String(u.hostname || '').toLowerCase();
-    if (u.protocol !== 'https:' || !host || !host.includes('.')) {
+    const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+    if (
+      u.protocol !== 'https:'
+      || !host
+      || !host.includes('.')
+      || u.username
+      || u.password
+      || u.search
+      || u.hash
+    ) {
       return {
         ok: false,
         origin: '',
-        error: '请填写有效的 Cloudflare HTTPS 固定域名（例如 https://ag.example.com）'
+        error: '请填写有效的 Cloudflare HTTPS 固定域名（不含凭据或查询参数，例如 https://ag.example.com）'
+      };
+    }
+    const isIpv4Lit = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+    const isIpv6Lit = host.includes(':');
+    if (
+      isIpv4Lit
+      || isIpv6Lit
+      || host === 'localhost'
+      || host.endsWith('.localhost')
+      || host.endsWith('.local')
+      || host.endsWith('.internal')
+    ) {
+      return {
+        ok: false,
+        origin: '',
+        error: '固定域名不支持 IP、localhost 或内网域名，请填写公网可解析的 HTTPS 域名'
       };
     }
     if (host === 'cloudflareaccess.com' || host.endsWith('.cloudflareaccess.com')) {
@@ -3661,7 +3685,9 @@ function createSessionCatalogStore() {
         Number(prev?.lastViewedAt) || 0,
         isActive ? Math.max(updatedAt, 1) : 0
       );
-      const manualUnread = Boolean(prev?.manualUnread);
+      const manualUnread = t?.annotations?.markedAsUnread !== undefined
+        ? Boolean(t.annotations.markedAsUnread)
+        : Boolean(prev?.manualUnread);
 
       const pinned = Boolean(
         sc?.pinned !== undefined ? sc.pinned
@@ -4696,7 +4722,7 @@ function createSessionCatalogStore() {
     const cid = String(conversationId || '').trim();
     if (!cid) return { ok: false, updated: false };
     const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
-    if (store.sideQuestionIds?.has(cid)) return { ok: false, updated: false };
+    if (store.sideQuestionIds?.has(cid) || store.subagentIds?.has(cid)) return { ok: false, updated: false };
     trajCache.at = 0;
     trajCache.data = null;
     const prev = store.map.get(cid);
@@ -4713,7 +4739,10 @@ function createSessionCatalogStore() {
       }
       if (typeof patch.archived === 'boolean' && Boolean(next.archived) !== patch.archived) {
         next.archived = patch.archived;
-        if (patch.archived) next.pinned = false;
+        if (patch.archived) {
+          next.pinned = false;
+          next.manualUnread = false;
+        }
         changed = true;
       }
       if (typeof patch.pinned === 'boolean' && Boolean(next.pinned) !== patch.pinned) {
@@ -4754,7 +4783,7 @@ function createSessionCatalogStore() {
     const cid = String(conversationId || '').trim();
     if (!cid) return { ok: false, removed: false };
     const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
-    if (store.sideQuestionIds?.has(cid)) return { ok: false, updated: false };
+    if (store.sideQuestionIds?.has(cid) || store.subagentIds?.has(cid)) return { ok: false, removed: false };
     trajCache.at = 0;
     trajCache.data = null;
     invalidateWaitingProbe(cid);
@@ -4811,6 +4840,13 @@ function createSessionCatalogStore() {
     return false;
   }
 
+  function isSubagentId(conversationId, options = {}) {
+    const cid = String(conversationId || '').trim();
+    if (!cid) return false;
+    const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
+    return Boolean(store.subagentIds?.has?.(cid));
+  }
+
   return {
     enrichSnapshot,
     listConversations,
@@ -4820,6 +4856,7 @@ function createSessionCatalogStore() {
     setConversationUnread,
     listSubagentsForRoot,
     assertSubagentOwnership,
+    isSubagentId,
     isSideQuestionId,
     getSideQuestionsForParent,
     upsertSideQuestion,
@@ -6829,7 +6866,7 @@ async function createSideQuestion(payload = {}, options = {}) {
       .catch((err) => ({ ok: false, error: err?.message }));
     const rbDel = await invokeConversationLsRpc('DeleteCascadeTrajectory', { cascadeId: sideQuestionId }, options, 3500)
       .catch((err) => ({ ok: false, error: err?.message }));
-    const suffix = (!rbAnn?.ok ? '（父会话注释回滚失败）' : '') + (!rbDel?.ok ? '（清理临时副问题轨迹失败）' : '');
+    const suffix = (!rbAnn?.ok ? '（同步主对话记录失败）' : '') + (!rbDel?.ok ? '（清理临时副问题记录失败）' : '');
     throw Object.assign(new Error((sendOutcome.error || '发送副问题消息失败，请重试') + suffix), {
       status: resolveSideQuestionErrorStatus(sendOutcome),
       rollbackAnnotationFailed: !rbAnn?.ok,
@@ -7585,11 +7622,25 @@ const TREE_HIDDEN_NOISE_DIRS = new Set(['.git', 'node_modules', '.next', '.nuxt'
 function listSafeProjectTree(rawDir, options = {}) {
   const showAll = Boolean(options.showAll);
   const realRoots = resolveMediaAllowedRoots(options);
+  const scoped = options.scoped === true || Array.isArray(options.projectRoots);
+  const trimmedRawDir = normalizeLocalFileUriToPath(rawDir || '');
+  const rawWsRoot = String(options.workspaceRoot || '').trim();
   if (!realRoots.length) {
+    if (scoped && !trimmedRawDir && !rawWsRoot) {
+      return {
+        ok: true,
+        emptyProject: true,
+        workspaceRoots: [],
+        activeRoot: '',
+        dir: '',
+        parentDir: '',
+        entries: [],
+        truncated: false
+      };
+    }
     return { ok: false, status: 403, error: '当前暂无已注册项目工作区，已禁止默认浏览系统主目录' };
   }
 
-  const scoped = options.scoped === true || Array.isArray(options.projectRoots);
   const projectRoots = [];
   if (Array.isArray(options.projectRoots)) {
     for (const pr of options.projectRoots) {
@@ -7606,8 +7657,6 @@ function listSafeProjectTree(rawDir, options = {}) {
     }
   }
 
-  const trimmedRawDir = normalizeLocalFileUriToPath(rawDir || '');
-  const rawWsRoot = String(options.workspaceRoot || '').trim();
   if (scoped && !projectRoots.length) {
     if (trimmedRawDir || rawWsRoot) {
       return { ok: false, status: 403, error: '当前对话未绑定项目工作区目录，已拦截跨项目目录访问' };
@@ -9146,11 +9195,13 @@ function parseValidRawStepIndex(raw) {
   return -1;
 }
 
+const SAFE_TRAJ_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
 function buildCascadeUserInteractionRequest(actionName, payload = {}, fallbackCascadeId = '') {
   const cascadeId = String(payload?.cascadeId || payload?.conversationId || fallbackCascadeId || '').trim();
   const trajectoryId = String(payload?.trajectoryId || '').trim();
   const stepIndex = parseValidRawStepIndex(payload?.stepIndex);
-  if (!cascadeId || !trajectoryId || stepIndex < 0) {
+  if (!SAFE_TRAJ_ID_RE.test(cascadeId) || !SAFE_TRAJ_ID_RE.test(trajectoryId) || stepIndex < 0) {
     return null;
   }
 
@@ -9260,9 +9311,14 @@ function buildCascadeUserInteractionRequest(actionName, payload = {}, fallbackCa
     const allow = typeof payload?.allow === 'boolean'
       ? payload.allow
       : (String(payload?.kind || '').toLowerCase() !== 'reject' && !/^(拒绝|reject|deny|cancel)/i.test(String(payload?.label || '').trim()));
-    // Antigravity 2.35.2 /main.js (offset 1223471 & 8017254):
     // K.PermissionScope = { UNSPECIFIED:0, ONCE:1, CONVERSATION:2, WORKSPACE:3, GLOBAL:4, PROJECT:5 }
-    // case "permission": CascadeUserInteractionSchema { trajectoryId, stepIndex, permission: { allow, scope: ONCE(1) } }
+    // 远程端仅允许 ONCE(1) / CONVERSATION(2) / WORKSPACE(3)，拒绝 GLOBAL/PROJECT/UNSPECIFIED 等永久提权
+    const rawScope = (payload?.scope === undefined || payload?.scope === null || payload?.scope === '')
+      ? 1
+      : Number(payload.scope);
+    if (!Number.isInteger(rawScope) || rawScope < 1 || rawScope > 3) {
+      return null;
+    }
     return {
       cascadeId,
       interaction: {
@@ -9270,13 +9326,32 @@ function buildCascadeUserInteractionRequest(actionName, payload = {}, fallbackCa
         stepIndex,
         permission: {
           allow,
-          scope: Number(payload?.scope) || 1
+          scope: rawScope
         }
       }
     };
   }
 
   return null;
+}
+
+const TRAJ_HIGH_RISK_RULES = [
+  /(?:^|[\s;|&`(])rm\s+(?:-[a-zA-Z]*[rRfF][a-zA-Z]*|--recursive|--force)\b/,
+  /\bgit\s+reset\s+--hard\b/,
+  /\bgit\s+clean\s+-[a-zA-Z]*f/,
+  /\bgit\s+push\b/,
+  /\bgit\s+(?:checkout\s+--|restore)\b/,
+  /(?:^|[\s;|&`(])(?:sudo|mkfs(?:\.\w+)?)\b|\bdd\s+if=/,
+  /(?:^|[\s;|&`(])(?:kill\s+-9|pkill|killall)\b/,
+  /\bchmod\s+777\b|\bchown\s+-R\b/,
+  /\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)|TRUNCATE(?:\s+TABLE)?|DELETE\s+FROM)\b/i,
+  /\bop\s+item\s+(?:delete|edit|create)\b/
+];
+
+function isTrajHighRiskCommand(cmdLine) {
+  const s = String(cmdLine || '').trim();
+  if (!s) return false;
+  return TRAJ_HIGH_RISK_RULES.some((re) => re.test(s));
 }
 
 function extractInteractionsFromTrajectorySteps(steps, options = {}) {
@@ -9342,7 +9417,7 @@ function extractInteractionsFromTrajectorySteps(steps, options = {}) {
             }))
           })),
           hasOtherInput: true,
-          otherPlaceholder: 'Other · 输入自定义回答…',
+          otherPlaceholder: '其他（输入自定义回答）',
           otherValue: '',
           actions: [
             { index: 0, label: 'Skip', kind: 'secondary', actionType: 'skip' },
@@ -9376,7 +9451,7 @@ function extractInteractionsFromTrajectorySteps(steps, options = {}) {
     const contextText = cmdLine
       ? `待执行命令: ${cmdLine}`
       : (toolName ? `等待授权工具: ${toolName}` : '等待你的操作确认');
-    const isHighRisk = Boolean(cmdLine && /\b(rm\s+-rf|sudo|mkfs|dd\s+if=|git\s+push\s+--force|drop\s+table|chmod\s+777)\b/i.test(cmdLine));
+    const isHighRisk = isTrajHighRiskCommand(cmdLine);
     const baseIdx = pendingApprovals.length;
     pendingApprovals.push(
       {
@@ -11605,22 +11680,67 @@ function createConversationHistoryManager() {
               }
               const tailMsgs = extractMessagesFromTrajectorySteps(tailSteps, { lazyHtml: true, stepOffset: tailMeta.anchorStep });
               const queuedMessages = extractQueuedMessagesFromTrajectorySteps(tailSteps, null, { stepOffset: tailMeta.anchorStep });
-              const pendingPrompts = extractPendingPromptsFromTrajectorySteps(tailSteps, { stepOffset: tailMeta.anchorStep });
+              const tailInteractions = extractInteractionsFromTrajectorySteps(tailSteps, {
+                cascadeId: sid,
+                trajectoryId: tailMeta.trajectoryId || '',
+                stepOffset: tailMeta.anchorStep
+              });
+              const pendingPrompts = tailInteractions.pendingPrompts.length > 0
+                ? tailInteractions.pendingPrompts
+                : extractPendingPromptsFromTrajectorySteps(tailSteps, { stepOffset: tailMeta.anchorStep });
+              const tailSubTasks = extractSubagentsAndTasksFromSteps(tailSteps, { nowMs: Date.now() });
+              const mergedSubMap = new Map();
+              for (const sh of (Array.isArray(tailMeta.prefixSubagentHints) ? tailMeta.prefixSubagentHints : [])) {
+                if (sh && sh.id) mergedSubMap.set(sh.id, sh);
+              }
+              for (const sh of (tailSubTasks.subagentHints || [])) {
+                if (sh && sh.id) mergedSubMap.set(sh.id, sh);
+              }
+              const mergedTaskMap = new Map();
+              for (const bt of (Array.isArray(tailMeta.prefixBackgroundTasks) ? tailMeta.prefixBackgroundTasks : [])) {
+                const key = String(bt?.taskId || bt?.id || '');
+                if (key) mergedTaskMap.set(key, bt);
+              }
+              for (const bt of (tailSubTasks.backgroundTasks || [])) {
+                const key = String(bt?.taskId || bt?.id || '');
+                if (key) mergedTaskMap.set(key, bt);
+              }
               const fullMsgs = tailMeta.prefixMessages.concat(tailMsgs);
               if (tailSteps.length > 600) {
                 const relAnchor = pickTurnAnchorInSteps(tailSteps, 200, tailMeta.anchorStep);
                 if (relAnchor > 0) {
+                  const promotedSteps = tailSteps.slice(0, relAnchor);
                   const promotedPrefix = tailMeta.prefixMessages.concat(
-                    extractMessagesFromTrajectorySteps(tailSteps.slice(0, relAnchor), {
+                    extractMessagesFromTrajectorySteps(promotedSteps, {
                       lazyHtml: true,
                       stepOffset: tailMeta.anchorStep,
                       endFlushTag: String(tailMeta.anchorStep + relAnchor)
                     })
                   );
+                  const promotedSubTasks = extractSubagentsAndTasksFromSteps(promotedSteps, { nowMs: Date.now() });
+                  const nextPrefSubMap = new Map();
+                  for (const sh of (Array.isArray(tailMeta.prefixSubagentHints) ? tailMeta.prefixSubagentHints : [])) {
+                    if (sh && sh.id) nextPrefSubMap.set(sh.id, sh);
+                  }
+                  for (const sh of (promotedSubTasks.subagentHints || [])) {
+                    if (sh && sh.id) nextPrefSubMap.set(sh.id, sh);
+                  }
+                  const nextPrefTaskMap = new Map();
+                  for (const bt of (Array.isArray(tailMeta.prefixBackgroundTasks) ? tailMeta.prefixBackgroundTasks : [])) {
+                    const key = String(bt?.taskId || bt?.id || '');
+                    if (key) nextPrefTaskMap.set(key, bt);
+                  }
+                  for (const bt of (promotedSubTasks.backgroundTasks || [])) {
+                    const key = String(bt?.taskId || bt?.id || '');
+                    if (key) nextPrefTaskMap.set(key, bt);
+                  }
                   setIncrementalTailMeta(sid, {
                     anchorStep: tailMeta.anchorStep + relAnchor,
                     anchorSig: buildStepAnchorSig(tailSteps[relAnchor]),
-                    prefixMessages: promotedPrefix
+                    trajectoryId: tailMeta.trajectoryId || '',
+                    prefixMessages: promotedPrefix,
+                    prefixSubagentHints: Array.from(nextPrefSubMap.values()),
+                    prefixBackgroundTasks: Array.from(nextPrefTaskMap.values())
                   });
                 }
               }
@@ -11628,6 +11748,10 @@ function createConversationHistoryManager() {
                 messages: fullMsgs,
                 queuedMessages,
                 pendingPrompts,
+                pendingApprovals: tailInteractions.pendingApprovals,
+                hasWaitingStep: tailInteractions.hasWaitingStep,
+                subagentHints: Array.from(mergedSubMap.values()),
+                backgroundTasks: Array.from(mergedTaskMap.values()),
                 fetchedSig: reqSig,
                 gen,
                 startedAt
@@ -11730,15 +11854,20 @@ function createConversationHistoryManager() {
         if (enableTail && allSteps.length >= 600) {
           const anchorStep = pickTurnAnchorInSteps(allSteps, 200, 0);
           if (anchorStep >= 200 && anchorStep < allSteps.length) {
-            const prefixMessages = extractMessagesFromTrajectorySteps(allSteps.slice(0, anchorStep), {
+            const prefixSlice = allSteps.slice(0, anchorStep);
+            const prefixMessages = extractMessagesFromTrajectorySteps(prefixSlice, {
               lazyHtml: true,
               stepOffset: 0,
               endFlushTag: String(anchorStep)
             });
+            const prefixSubTasks = extractSubagentsAndTasksFromSteps(prefixSlice, { nowMs: Date.now() });
             setIncrementalTailMeta(sid, {
               anchorStep,
               anchorSig: buildStepAnchorSig(allSteps[anchorStep]),
-              prefixMessages
+              trajectoryId: trajId,
+              prefixMessages,
+              prefixSubagentHints: prefixSubTasks.subagentHints,
+              prefixBackgroundTasks: prefixSubTasks.backgroundTasks
             });
           }
         }
@@ -13347,10 +13476,14 @@ function buildMobileAppHtml() {
       display:flex;flex-direction:column;gap:7px;
     }
     .approval-card.is-risk{background:var(--risk-bg);border-color:var(--risk-border)}
+    .approval-card.is-risk .prompt-badge{background:var(--risk-bg);border-color:var(--risk-border);color:var(--risk-fg)}
     .approval-ctx{
       font-size:12.5px;line-height:1.45;color:var(--fg-secondary);
       display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;
       font-family:ui-monospace,Menlo,monospace;
+    }
+    .approval-card.is-risk .approval-ctx{
+      display:block;-webkit-line-clamp:unset;max-height:140px;overflow-y:auto;word-break:break-all;overscroll-behavior:contain;
     }
     .approval-btns{display:flex;gap:8px;flex-wrap:wrap}
     .ap-btn{
@@ -13428,9 +13561,10 @@ function buildMobileAppHtml() {
     }
     .prompt-collapsed-bar.is-risk .prompt-expand-pill{background:var(--card);border-color:var(--risk-border);color:var(--risk-fg)}
     .prompt-collapse-btn{
-      appearance:none;flex-shrink:0;font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:999px;
+      position:relative;appearance:none;flex-shrink:0;font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:999px;
       border:1px solid var(--border);background:var(--surface-subtle);color:var(--fg-secondary);cursor:pointer;white-space:nowrap;
     }
+    .prompt-collapse-btn::after{content:'';position:absolute;inset:-9px -6px}
     .prompt-collapse-btn:active{background:var(--surface-hover);color:var(--fg-strong)}
     .queue-dock{
       flex-shrink:0;padding:6px 10px 4px;background:var(--approval-dock-bg);border-top:1px solid var(--border);
@@ -13711,6 +13845,7 @@ function buildMobileAppHtml() {
       box-shadow:var(--pop-shadow);display:flex;flex-direction:column;
       max-height:min(280px,42dvh);overflow:hidden;
     }
+    .app.kb-open .composer-ac-menu{max-height:min(34dvh,220px)}
     .composer-ac-menu[hidden]{display:none}
     .composer-ac-head{
       display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;
@@ -13781,7 +13916,7 @@ function buildMobileAppHtml() {
     .send-circle:disabled:active{transform:none}
     [hidden],.sheet-speed-btn[hidden],.sheet-sub-text[hidden],.sheet-back-btn[hidden]{display:none!important}
     .sheet-backdrop{
-      position:fixed;top:0;left:0;right:0;height:var(--modal-h,100dvh);z-index:75;background:var(--backdrop-bg);box-shadow:0 0 0 100vmax var(--backdrop-bg);display:flex;align-items:flex-end;justify-content:center;
+      position:fixed;top:0;left:0;right:0;height:var(--modal-h,100dvh);z-index:90;background:var(--backdrop-bg);box-shadow:0 0 0 100vmax var(--backdrop-bg);display:flex;align-items:flex-end;justify-content:center;
     }
     .sheet-backdrop[hidden]{display:none}
     .sheet{
@@ -14208,7 +14343,7 @@ function buildMobileAppHtml() {
     .conv-menu-item.accent-item{color:var(--accent-strong-fg)}
     .conv-menu-item.danger-item{color:var(--red)}
     .conv-menu-divider{height:1px;background:var(--border-subtle);margin:4px}
-    .conv-dialog-backdrop{position:fixed;inset:0;z-index:96;background:var(--backdrop-bg);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:18px}
+    .conv-dialog-backdrop{position:fixed;inset:0;z-index:125;background:var(--backdrop-bg);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:18px}
     .conv-dialog-backdrop[hidden]{display:none}
     .conv-dialog-backdrop.is-sheet-bottom{align-items:flex-end;padding:0}
     .conv-action-sheet{width:100%;max-width:440px;background:var(--drawer-bg);border:1px solid var(--border-strong);border-top-left-radius:20px;border-top-right-radius:20px;padding:10px 14px calc(16px + env(safe-area-inset-bottom,0px));box-shadow:var(--sheet-shadow);display:flex;flex-direction:column;gap:4px}
@@ -14592,23 +14727,23 @@ function buildMobileAppHtml() {
     .btw-meta-bar[hidden]{display:none!important}
     .btw-meta-title{font-size:12px;font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
     .btw-meta-acts{display:flex;align-items:center;gap:5px;flex-shrink:0}
-    .btw-messages{flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+    .btw-messages{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px;display:flex;flex-direction:column;gap:10px}
     .btw-composer{padding:8px 12px 10px;border-top:1px solid var(--border);background:var(--surface-subtle);display:flex;gap:8px;align-items:flex-end;flex-shrink:0}
-    .btw-input{flex:1;min-height:38px;max-height:110px;resize:none;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--fg);padding:8px 10px;font:inherit;font-size:13.5px;outline:none}
+    .btw-input{flex:1;min-height:38px;max-height:110px;resize:none;border-radius:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--fg);padding:8px 10px;font:inherit;font-size:13.5px;outline:none}
     .btw-input:focus{border-color:var(--accent)}
-    @media (min-width:1180px){.btw-backdrop,.agents-backdrop{position:relative;top:auto;left:auto;right:auto;bottom:auto;width:368px;min-width:300px;max-width:460px;height:100%;flex-shrink:0;z-index:12;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0}.btw-panel,.agents-panel{width:100%;border-radius:0;border-left:1px solid var(--sidebar-border);background:var(--sidebar-bg);box-shadow:none;padding-top:0;padding-bottom:0}}
     .agents-top-count{padding:0 5px;border-radius:999px;background:var(--accent-bg);border:1px solid var(--accent-border);color:var(--accent-strong-fg);font-size:10.5px;line-height:1.4}
     .agents-top-btn.is-running .agents-top-count{background:var(--accent);color:var(--send-ready-fg);border-color:transparent}
     .agents-backdrop{position:fixed;top:0;left:0;right:0;height:var(--modal-h,100dvh);z-index:110;background:var(--backdrop-bg);display:flex;align-items:stretch;justify-content:flex-end;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
     .agents-backdrop[hidden]{display:none!important}
     .agents-panel{position:relative;width:min(94vw,420px);max-width:100%;height:100%;max-height:100%;background:var(--card);border-left:1px solid var(--border-strong);padding-top:env(safe-area-inset-top,0px);padding-bottom:var(--safe-bottom);display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--sheet-shadow)}
+    @media (min-width:1180px){.btw-backdrop,.agents-backdrop{position:relative;top:auto;left:auto;right:auto;bottom:auto;width:368px;min-width:300px;max-width:460px;height:100%;flex-shrink:0;z-index:12;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0}.btw-panel,.agents-panel{width:100%;border-radius:0;border-left:1px solid var(--sidebar-border);background:var(--sidebar-bg);box-shadow:none;padding-top:0;padding-bottom:0}}
     .agents-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:8px 12px 0;padding:3px;border-radius:10px;background:var(--seg-track);flex-shrink:0}
     .agents-tab{appearance:none;border:none;background:transparent;color:var(--muted);border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px}
     .agents-tab.active{background:var(--seg-active-bg);color:var(--accent-strong-fg);box-shadow:var(--seg-active-shadow)}
     .agents-detail-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--surface-subtle);flex-shrink:0}
     .agents-detail-bar[hidden]{display:none!important}
     .agents-detail-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:700;color:var(--fg-strong)}
-    .agents-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+    .agents-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
     .agent-card,.task-card{
       position:relative;width:100%;text-align:left;appearance:none;border:none;border-radius:10px;
       background:var(--surface-subtle);color:var(--fg);padding:10px 12px;display:flex;flex-direction:column;gap:6px;
@@ -14637,11 +14772,12 @@ function buildMobileAppHtml() {
     }
     .quota-drawer-tab.active{background:var(--seg-active-bg);color:var(--accent-strong-fg);box-shadow:var(--seg-active-shadow)}
     .top-panel-btn{
-      appearance:none;border:1px solid var(--border);background:var(--surface-subtle);color:var(--fg);
+      position:relative;appearance:none;border:1px solid var(--border);background:var(--surface-subtle);color:var(--fg);
       border-radius:10px;height:32px;padding:0 8px;display:inline-flex;align-items:center;gap:4px;
       font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;flex-shrink:0;white-space:nowrap;
       transition:border-color .15s ease,background-color .15s ease,color .15s ease;
     }
+    .top-panel-btn::after{content:'';position:absolute;inset:-6px -3px}
     .top-panel-btn:active{background:var(--surface-hover)}
     .top-panel-btn.active{border-color:transparent;background:var(--accent-bg);color:var(--accent-strong-fg)}
     .top-panel-btn[hidden]{display:none!important}
@@ -14759,7 +14895,7 @@ function buildMobileAppHtml() {
     body.left-sidebar-float .drawer{
       width:min(82vw,320px);height:100%;background:var(--drawer-bg);border-right:1px solid var(--border);
       padding:calc(14px + env(safe-area-inset-top,0px)) 12px calc(14px + var(--safe-bottom,0px));
-      transform:translateX(-100%)!important;transition:transform .24s var(--ease-out);box-shadow:var(--drawer-shadow);
+      transform:translateX(-100%)!important;transition:transform .24s var(--ease-out);box-shadow:var(--sheet-shadow);
     }
     body.left-sidebar-float .drawer-backdrop.open .drawer{transform:translateX(0)!important}
     body.left-sidebar-float .drawer-backdrop.dragging .drawer{transition:none}
@@ -14838,6 +14974,9 @@ function buildMobileAppHtml() {
     }
     body.compact-topbar .topbar-actions::-webkit-scrollbar{display:none}
     body.compact-topbar .topbar-actions .top-panel-btn{height:30px;border-radius:8px;padding:0 9px;gap:4px;font-size:11.5px}
+    body.left-sidebar-docked .pwa-top-cap,body.right-sidebar-docked .pwa-top-cap{display:none!important}
+    body.compact-topbar .quota-drawer{top:calc(env(safe-area-inset-top) + 92px)}
+    body.compact-topbar .toast{top:calc(env(safe-area-inset-top) + 98px)}
     body.compact-topbar.has-ctx-btn .quota-pill #ctx-badge{display:none}
     @supports (corner-shape:superellipse(1.25)){
       .composer-card,.quota-drawer,.sheet,.fv-modal,.mode-entry-card,.approval-card,.prompt-card,.prompt-opt,.queue-card,.msg.user,.qcard,.ctx-stat-box,.sheet-opt,.conv-item,.proj-head,.proj-item,.ap-btn,.proj-primary-btn,.empty-state-card{corner-shape:superellipse(1.25)}
@@ -15290,9 +15429,68 @@ function buildMobileAppHtml() {
         return '';
       }
     }
+    const serverApprovedOrigins = new Set();
+    function isPrivateOrLocalEndpointHost(rawHost) {
+      const h = String(rawHost || '').replace(/^\\[|\\]$/g, '').trim().toLowerCase();
+      if (!h) return false;
+      if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
+      if (h.endsWith('.local') || h.endsWith('.ts.net') || h.endsWith('.trycloudflare.com')) return true;
+      const m4 = h.match(/^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/);
+      if (m4) {
+        const a = Number(m4[1]), b = Number(m4[2]), c = Number(m4[3]), d = Number(m4[4]);
+        if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+        if (a === 10 || a === 127) return true;
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 100 && b >= 64 && b <= 127) return true;
+        return false;
+      }
+      if (h.includes(':')) {
+        return /^(?:fe80:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|::1$)/i.test(h);
+      }
+      return false;
+    }
+    function isAllowedClientEndpointUrl(rawUrl) {
+      try {
+        const s = String(rawUrl || '').trim();
+        if (!s || !/^https?:\\/\\//i.test(s)) return false;
+        const u = new URL(s);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+        if (u.username || u.password) return false;
+        if ((u.pathname && u.pathname !== '/') || u.search || u.hash) return false;
+        const cleanOrigin = u.origin.replace(/\\/+$/, '');
+        const pageOrigin = (typeof location === 'object' && location && location.origin)
+          ? String(location.origin).replace(/\\/+$/, '')
+          : '';
+        if (pageOrigin && cleanOrigin === pageOrigin) return true;
+        if (serverApprovedOrigins.has(cleanOrigin)) return true;
+        return isPrivateOrLocalEndpointHost(u.hostname);
+      } catch {
+        return false;
+      }
+    }
+    function registerServerApprovedEndpoints(list) {
+      if (!Array.isArray(list)) return [];
+      const out = [];
+      for (const item of list) {
+        if (!item || typeof item.url !== 'string') continue;
+        try {
+          const u = new URL(item.url.trim());
+          if ((u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password && (!u.pathname || u.pathname === '/') && !u.search && !u.hash) {
+            const cleanOrigin = u.origin.replace(/\\/+$/, '');
+            serverApprovedOrigins.add(cleanOrigin);
+            out.push(Object.assign({}, item, { url: cleanOrigin }));
+          }
+        } catch {}
+      }
+      return out;
+    }
     function decodeEndpointsClient(raw) {
       const list = b64UrlDecodeJson(raw);
-      return Array.isArray(list) ? list.filter((x) => x && typeof x.url === 'string' && /^https?:\\/\\//i.test(x.url)) : [];
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter((x) => x && typeof x.url === 'string' && isAllowedClientEndpointUrl(x.url))
+        .map((x) => Object.assign({}, x, { url: String(x.url).trim().replace(/\\/+$/, '') }));
     }
     function encodeEndpointsClient(list) {
       return b64UrlEncodeJson(Array.isArray(list) ? list : []);
@@ -16035,6 +16233,7 @@ function buildMobileAppHtml() {
     const promptDockExpandState = new Map();
     let recentModelSwitchLock = null;
     let promptSubmittingSig = '';
+    let approvalSubmittingSig = '';
     let optimisticAskFeedback = null;
     const submittedPromptSuppressMap = new Map();
     let queueActionBusy = false;
@@ -16085,6 +16284,9 @@ function buildMobileAppHtml() {
     async function probeEndpointOnce(ep, timeoutMs) {
       const isHttpsPage = location.protocol === 'https:';
       const cleanUrl = String(ep?.url || '').replace(/\\/+$/, '');
+      if (!isAllowedClientEndpointUrl(cleanUrl)) {
+        return { ok: false, ms: null, reason: 'untrusted', data: null };
+      }
       const epIsHttp = cleanUrl.toLowerCase().startsWith('http://');
       const effectiveTimeout = (isHttpsPage && epIsHttp) ? Math.min(600, timeoutMs) : timeoutMs;
       const nonce = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -16230,6 +16432,13 @@ function buildMobileAppHtml() {
     }
     function navigateEntryUrl(targetUrl, useReplace) {
       if (navigatingAway) return;
+      try {
+        const baseHref = (typeof location === 'object' && location && location.href) ? location.href : 'http://localhost/';
+        const parsed = new URL(String(targetUrl || ''), baseHref);
+        if (!isAllowedClientEndpointUrl(parsed.origin)) return;
+      } catch {
+        return;
+      }
       navigatingAway = true;
       clearTimeout(pollTimer);
       clearTimeout(navigatingAwayTimer);
@@ -16288,10 +16497,16 @@ function buildMobileAppHtml() {
             url: merged.url,
             testedAt: merged.testedAt
           };
-          if (res.data && Array.isArray(res.data.endpoints) && res.data.endpoints.length) {
-            pairState.endpoints = res.data.endpoints;
-            if (Array.isArray(res.data.hosts)) pairState.hosts = res.data.hosts;
-            refreshedMeta = true;
+          const cleanProbeOrigin = String(res.url || '').replace(/\\/+$/, '');
+          const curPageOrigin = String(location.origin || '').replace(/\\/+$/, '');
+          const probeTrustedAuthority = Boolean(cleanProbeOrigin && (cleanProbeOrigin === curPageOrigin || serverApprovedOrigins.has(cleanProbeOrigin)));
+          if (probeTrustedAuthority && res.data && Array.isArray(res.data.endpoints) && res.data.endpoints.length) {
+            const approvedEps = registerServerApprovedEndpoints(res.data.endpoints);
+            if (approvedEps.length) {
+              pairState.endpoints = approvedEps;
+              if (Array.isArray(res.data.hosts)) pairState.hosts = res.data.hosts;
+              refreshedMeta = true;
+            }
           }
         }
         if (refreshedMeta) saveStoredPair(pairState);
@@ -16416,9 +16631,14 @@ function buildMobileAppHtml() {
         if (!winner) return false;
 
         if (startModeSeq !== modeSwitchSeq) return false;
-        if (Array.isArray(winner.data?.endpoints) && winner.data.endpoints.length) {
-          pairState.endpoints = winner.data.endpoints;
-          if (Array.isArray(winner.data.hosts)) pairState.hosts = winner.data.hosts;
+        const cleanWinnerOrigin = String(winner.url || '').replace(/\\/+$/, '');
+        const winnerTrustedAuthority = Boolean(cleanWinnerOrigin && (cleanWinnerOrigin === curOriginFail || serverApprovedOrigins.has(cleanWinnerOrigin)));
+        if (winnerTrustedAuthority && Array.isArray(winner.data?.endpoints) && winner.data.endpoints.length) {
+          const approvedEps = registerServerApprovedEndpoints(winner.data.endpoints);
+          if (approvedEps.length) {
+            pairState.endpoints = approvedEps;
+            if (Array.isArray(winner.data.hosts)) pairState.hosts = winner.data.hosts;
+          }
         }
         saveStoredPair(pairState);
         if (winner.url !== curOriginFail && shouldBlockInsecureDowngrade(curOriginFail, winner.url, isStandalonePwa)) {
@@ -16538,6 +16758,10 @@ function buildMobileAppHtml() {
       const mySeq = ++modeSwitchSeq;
       saveStoredPair(pairState);
       const cleanTarget = String(ep.url).replace(/\\/+$/, '');
+      if (!isAllowedClientEndpointUrl(cleanTarget)) {
+        showToast('已拦截不受信任的目标连接地址');
+        return false;
+      }
       const cleanPageOrigin = String(location.origin || '').replace(/\\/+$/, '');
       const cleanActiveOrigin = String(apiBase || cleanPageOrigin).replace(/\\/+$/, '');
       const targetKind = ep.kind || detectKindFromOrigin(cleanTarget);
@@ -17721,7 +17945,7 @@ function buildMobileAppHtml() {
             reqStartEpoch: actionStartEpoch,
             advanceFloorOnApply: isStateMutAct
           });
-          if (snapApplied && isStateMutAct) invalidateInflightSnapshotPolls({ skipReschedule: true });
+          if (snapApplied && isStateMutAct) invalidateInflightSnapshotPolls({ skipReschedule: isNavAction });
         }
         return data;
       } catch (err) {
@@ -19335,9 +19559,18 @@ function buildMobileAppHtml() {
           try { sessionStorage.setItem(TARGET_ID_SESSION_KEY, currentTargetId); } catch {}
         }
         if (Array.isArray(snap.endpoints) && snap.endpoints.length) {
-          pairState.endpoints = snap.endpoints;
-          if (Array.isArray(snap.hosts) && snap.hosts.length) pairState.hosts = snap.hosts;
-          saveStoredPair(pairState);
+          const curApiClean = String(apiBase || location.origin || '').replace(/\\/+$/, '');
+          const curPageClean = String(location.origin || '').replace(/\\/+$/, '');
+          const fromSameOrApprovedOrigin = !curApiClean || curApiClean === curPageClean || serverApprovedOrigins.has(curApiClean);
+          const nextEps = fromSameOrApprovedOrigin
+            ? registerServerApprovedEndpoints(snap.endpoints)
+            : snap.endpoints.filter((x) => x && typeof x.url === 'string' && isAllowedClientEndpointUrl(x.url));
+          if (nextEps.length) {
+            snap.endpoints = nextEps;
+            pairState.endpoints = snap.endpoints;
+            if (Array.isArray(snap.hosts) && snap.hosts.length) pairState.hosts = snap.hosts;
+            saveStoredPair(pairState);
+          }
           if (!manualLocked && !isAutoSwitched && !autoSwitchChecked && getEnabledModeEntries().length > 1) {
             autoSwitchChecked = true;
             void runSpeedTest({ autoSwitch: true, silent: true });
@@ -19395,6 +19628,9 @@ function buildMobileAppHtml() {
               showToast('原对话已不存在，已切换至最近对话');
             } else {
               applySelectedConversation('', { clearPersisted: true });
+              if (typeof apiAction === 'function') {
+                void apiAction({ action: 'switch-conversation', conversationId: '' }, { skipAutoRender: true }).catch(() => {});
+              }
             }
             setTimeout(() => { void fetchSnapshot(); }, 0);
           }
@@ -19546,6 +19782,7 @@ function buildMobileAppHtml() {
         dock.innerHTML = '';
         dock.dataset.promptSig = '';
         promptSubmittingSig = '';
+        approvalSubmittingSig = '';
         promptDraftState.clear();
         promptDockExpandState.clear();
       } else if (effectivePrompts.length > 0) {
@@ -19587,15 +19824,20 @@ function buildMobileAppHtml() {
           const curAns = draft.qAnswers[qIdx] || (draft.qAnswers[qIdx] = { selectedIds: new Set(), otherText: '', skipped: false });
           const hasExpandStore = typeof promptDockExpandState !== 'undefined' && promptDockExpandState && typeof promptDockExpandState.has === 'function';
           const isExpanded = (!hasExpandStore || !promptDockExpandState.has(promptSig)) ? true : Boolean(promptDockExpandState.get(promptSig));
+          const safeHighRiskApprovals = (typeof highRiskApprovals !== 'undefined' && Array.isArray(highRiskApprovals)) ? highRiskApprovals : [];
+          const safeApprovals = (typeof approvals !== 'undefined' && Array.isArray(approvals)) ? approvals : [];
+          const hasCoexistRisk = safeHighRiskApprovals.length > 0;
           if (!isExpanded) {
             let answeredCnt = 0;
             for (let qi = 0; qi < qs.length; qi++) {
               const qa = draft.qAnswers[qi];
               if (qa && ((qa.selectedIds && qa.selectedIds.size > 0) || String(qa.otherText || '').trim())) answeredCnt++;
             }
-            const progressLabel = answeredCnt > 0 ? ('已答 ' + answeredCnt + '/' + qs.length) : (qs.length + ' 题待答');
-            dock.innerHTML = '<button class="prompt-collapsed-bar" type="button" aria-expanded="false">'
-              + '<span class="prompt-collapsed-dot" aria-hidden="true"></span>'
+            const progressLabel = hasCoexistRisk
+              ? '高危待确认'
+              : (answeredCnt > 0 ? ('已答 ' + answeredCnt + '/' + qs.length) : (qs.length + ' 题待答'));
+            dock.innerHTML = '<button class="prompt-collapsed-bar' + (hasCoexistRisk ? ' is-risk' : '') + '" type="button" aria-expanded="false">'
+              + (hasCoexistRisk ? '<span class="prompt-collapsed-icon" aria-hidden="true">🛡️</span>' : '<span class="prompt-collapsed-dot" aria-hidden="true"></span>')
               + '<span class="prompt-collapsed-text">' + esc(curQ.question || activePrompt.title || '需要你的确认') + '</span>'
               + '<span class="prompt-collapsed-meta">' + esc(progressLabel) + '</span>'
               + '<span class="prompt-expand-pill">展开 ▴</span>'
@@ -19603,7 +19845,7 @@ function buildMobileAppHtml() {
             const expandBtn = dock.querySelector('.prompt-collapsed-bar');
             if (expandBtn) {
               expandBtn.onclick = () => {
-                promptDockExpandState.set(promptSig, true);
+                if (hasExpandStore) promptDockExpandState.set(promptSig, true);
                 renderTrajAskPrompt();
               };
             }
@@ -19634,18 +19876,81 @@ function buildMobileAppHtml() {
                   + recHtml + '</button>';
               }).join('') + '</div>')
             : '';
-          const otherHtml = '<input class="prompt-other-input" type="text" placeholder="' + esc(activePrompt.otherPlaceholder || 'Other · 输入自定义回答…') + '" value="' + esc(curAns.otherText || '') + '" />';
+          const rawTrajOtherPh = String(activePrompt.otherPlaceholder || '').trim();
+          const trajOtherPh = (!rawTrajOtherPh || /^(?:other|type\\s+your|write\\s+your|enter\\s+custom)/i.test(rawTrajOtherPh))
+            ? '其他（输入自定义回答）'
+            : rawTrajOtherPh;
+          const otherHtml = '<input class="prompt-other-input" type="text" placeholder="' + esc(trajOtherPh) + '" value="' + esc(curAns.otherText || '') + '" />';
           const actsHtml = '<div class="approval-btns">'
-            + '<button class="ap-btn skip secondary prompt-act-btn" data-act-idx="0" data-act-type="skip" data-act-label="Skip" type="button">Skip</button>'
-            + '<button class="ap-btn approve prompt-act-btn" data-act-idx="1" data-act-type="submit" data-act-label="Submit" type="button">Submit</button>'
+            + '<button class="ap-btn skip secondary prompt-act-btn" data-act-idx="0" data-act-type="skip" data-act-label="Skip" data-orig-label="跳过" type="button">跳过</button>'
+            + '<button class="ap-btn approve prompt-act-btn" data-act-idx="1" data-act-type="submit" data-act-label="Submit" data-orig-label="提交" type="button">提交</button>'
             + '</div>';
+          const coexistRiskHtml = safeHighRiskApprovals.length
+            ? ('<div class="approval-card is-risk" style="margin-top:6px">'
+              + '<div style="font-size:12px;font-weight:700;color:var(--risk-fg)">' + esc(safeHighRiskApprovals[0].riskText || '🛡️ 高危操作确认') + '</div>'
+              + '<div class="approval-ctx">' + esc(safeHighRiskApprovals[0].contextText || '桌面端存在高危操作等待你的确认') + '</div>'
+              + '<div class="approval-btns">' + safeApprovals.map((a) =>
+                  '<button class="ap-btn ' + (a.kind === 'reject' ? 'reject' : 'approve') + ' ap-coexist-btn" data-idx="' + a.index + '" data-label="' + esc(a.label) + '" type="button">'
+                  + (a.kind === 'reject' ? '❌ ' : '✅ ') + esc(a.label) + '</button>'
+                ).join('') + '</div></div>')
+            : '';
           dock.innerHTML = '<div class="prompt-card">'
             + '<div class="prompt-head"><span class="prompt-title">' + esc(curQ.question || activePrompt.title || '需要你的确认') + '</span>'
             + '<span class="prompt-badges"><span class="prompt-badge">' + esc(modeLabel) + '</span>'
             + '<button class="prompt-collapse-btn" type="button" aria-expanded="true">收起 ▾</button></span></div>'
             + tabsHtml
             + '<div class="prompt-body">' + optsHtml + otherHtml + '</div>'
-            + actsHtml + '</div>';
+            + actsHtml + '</div>' + coexistRiskHtml;
+
+          const isPromptBusy = typeof promptSubmittingSig !== 'undefined' && promptSubmittingSig === promptSig;
+          if (isPromptBusy) {
+            dock.querySelectorAll('.prompt-act-btn').forEach((b) => {
+              b.disabled = true;
+              if (b.dataset.actType === 'submit') b.classList?.add?.('is-loading');
+            });
+          }
+          const curApprovalLocked = typeof approvalSubmittingSig !== 'undefined' && approvalSubmittingSig === promptSig;
+          if (curApprovalLocked) {
+            dock.querySelectorAll('.ap-coexist-btn').forEach((b) => { b.disabled = true; b.classList?.add?.('is-loading'); });
+          }
+          dock.querySelectorAll('.ap-coexist-btn').forEach((btn) => {
+            btn.onclick = async () => {
+              if (typeof approvalSubmittingSig !== 'undefined' && approvalSubmittingSig === promptSig) return;
+              if (typeof approvalSubmittingSig !== 'undefined') approvalSubmittingSig = promptSig;
+              dock.querySelectorAll('.ap-coexist-btn').forEach((b) => { b.disabled = true; });
+              btn.classList?.add?.('is-loading');
+              try {
+                const idxNum = Number(btn.dataset.idx);
+                const matchedAp = safeApprovals.find((a) => Number(a.index) === idxNum) || null;
+                const res = await apiAction({
+                  action: 'click-approval',
+                  index: idxNum,
+                  label: btn.dataset.label,
+                  ...(matchedAp?.source === 'trajectory' ? {
+                    source: 'trajectory',
+                    interactionType: matchedAp.interactionType || 'permission',
+                    isolated: Boolean(snap?.isolated),
+                    cascadeId: matchedAp.cascadeId || snapSid,
+                    trajectoryId: matchedAp.trajectoryId || '',
+                    stepIndex: matchedAp.stepIndex,
+                    allow: matchedAp.allow,
+                    scope: matchedAp.scope || 1
+                  } : {})
+                });
+                if (res?.ok) showToast('已确认：' + (btn.dataset.label || '完成'));
+                else {
+                  showToast(humanizeRemoteError(res?.error || res?.actionResult?.error, '操作未生效，请检查电脑端状态后重试'));
+                }
+              } catch (e) {
+                showToast(humanizeRemoteError(e?.message, '操作未生效，请检查电脑端状态后重试'));
+              } finally {
+                if (typeof approvalSubmittingSig !== 'undefined' && approvalSubmittingSig === promptSig) approvalSubmittingSig = '';
+                if (dock.dataset.promptSig === promptSig) {
+                  dock.querySelectorAll('.ap-coexist-btn').forEach((b) => { b.disabled = false; b.classList?.remove?.('is-loading'); });
+                }
+              }
+            };
+          });
 
           const collapseBtn = dock.querySelector('.prompt-collapse-btn');
           if (collapseBtn && hasExpandStore) {
@@ -19801,7 +20106,8 @@ function buildMobileAppHtml() {
                       if (typeof promptDraftState !== 'undefined' && promptDraftState && typeof promptDraftState.clear === 'function') {
                         promptDraftState.clear();
                       }
-                      if (typeof syncDockTopRule === 'function') syncDockTopRule();
+                      if (typeof syncUpperDockStackState === 'function') syncUpperDockStackState();
+                      else if (typeof syncDockTopRule === 'function') syncDockTopRule();
                     }
                     if (typeof stickBottom !== 'undefined') stickBottom = true;
                     if (typeof renderMessagesView === 'function') {
@@ -19810,7 +20116,7 @@ function buildMobileAppHtml() {
                   }
                   showToast(isSkip && qs.length === 1 ? '已跳过确认' : '已提交确认');
                 } else {
-                  showToast(res?.error || res?.actionResult?.error || '提交失败，请检查电脑端连接后重试');
+                  showToast(humanizeRemoteError(res?.error || res?.actionResult?.error, '提交失败，请检查电脑端连接后重试'));
                 }
               } catch (e) {
                 showToast(humanizeRemoteError(e?.message, '提交失败，请检查电脑端连接后重试'));
@@ -19821,7 +20127,7 @@ function buildMobileAppHtml() {
                 }
                 if (dock.dataset.promptSig === promptSig) {
                   actBtn.classList?.remove?.('is-loading');
-                  actBtn.textContent = prevBtnLabel || actBtn.dataset.actLabel || 'Submit';
+                  actBtn.textContent = prevBtnLabel || actBtn.dataset.origLabel || (isSkip ? '跳过' : '提交');
                 }
               }
             };
@@ -19831,9 +20137,10 @@ function buildMobileAppHtml() {
         if (dock.dataset.promptSig !== promptSig) {
           dock.dataset.promptSig = promptSig;
           promptSubmittingSig = '';
+          approvalSubmittingSig = '';
           if (isTrajAsk) {
             if (!promptDockExpandState.has(promptSig)) {
-              promptDockExpandState.set(promptSig, Boolean(isPromptRisk));
+              promptDockExpandState.set(promptSig, Boolean(isPromptRisk || highRiskApprovals.length > 0));
             }
             renderTrajAskPrompt();
           } else {
@@ -19959,7 +20266,12 @@ function buildMobileAppHtml() {
               .map((o) => o.label);
             const hasSkipAct = actionsList.some((a) => a && a.isSkip);
             const syncPromptSubmitState = () => {
-              if (promptSubmittingSig === promptSig) return;
+              if (promptSubmittingSig === promptSig) {
+                dock.querySelectorAll('.prompt-act-btn').forEach((b) => { b.disabled = true; });
+                dock.querySelectorAll('.prompt-opt').forEach((b) => { b.disabled = true; });
+                if (otherInp) otherInp.disabled = true;
+                return;
+              }
               const hasAnswer = draft.selected.size > 0 || Boolean(String(draft.otherText || '').trim());
               const hasOpts = Boolean((activePrompt.options || []).length);
               dock.querySelectorAll('.prompt-act-btn').forEach((btn) => {
@@ -20076,9 +20388,15 @@ function buildMobileAppHtml() {
               };
             });
 
+            if (typeof approvalSubmittingSig !== 'undefined' && approvalSubmittingSig === promptSig) {
+              dock.querySelectorAll('.ap-coexist-btn').forEach((b) => { b.disabled = true; b.classList?.add?.('is-loading'); });
+            }
             dock.querySelectorAll('.ap-coexist-btn').forEach((btn) => {
               btn.onclick = async () => {
-                btn.disabled = true;
+                if (typeof approvalSubmittingSig !== 'undefined' && approvalSubmittingSig === promptSig) return;
+                if (typeof approvalSubmittingSig !== 'undefined') approvalSubmittingSig = promptSig;
+                dock.querySelectorAll('.ap-coexist-btn').forEach((b) => { b.disabled = true; });
+                btn.classList?.add?.('is-loading');
                 try {
                   const idxNum = Number(btn.dataset.idx);
                   const matchedAp = approvals.find((a) => Number(a.index) === idxNum) || null;
@@ -20097,14 +20415,17 @@ function buildMobileAppHtml() {
                       scope: matchedAp.scope || 1
                     } : {})
                   });
-                  if (res?.ok) showToast('已触发: ' + btn.dataset.label);
+                  if (res?.ok) showToast('已确认：' + (btn.dataset.label || '完成'));
                   else {
-                    btn.disabled = false;
-                    showToast(res?.error || res?.actionResult?.error || '操作未生效，请检查电脑端状态后重试');
+                    showToast(humanizeRemoteError(res?.error || res?.actionResult?.error, '操作未生效，请检查电脑端状态后重试'));
                   }
                 } catch (e) {
-                  btn.disabled = false;
                   showToast(humanizeRemoteError(e?.message, '操作未生效，请检查电脑端状态后重试'));
+                } finally {
+                  if (typeof approvalSubmittingSig !== 'undefined' && approvalSubmittingSig === promptSig) approvalSubmittingSig = '';
+                  if (dock.dataset.promptSig === promptSig) {
+                    dock.querySelectorAll('.ap-coexist-btn').forEach((b) => { b.disabled = false; b.classList?.remove?.('is-loading'); });
+                  }
                 }
               };
             });
@@ -20121,6 +20442,7 @@ function buildMobileAppHtml() {
           + approvals.map((a) => String(a.index) + ':' + String(a.label || '')).join(',');
         if (dock.dataset.promptSig !== approvalSig) {
           dock.dataset.promptSig = approvalSig;
+          approvalSubmittingSig = '';
           if (!promptDockExpandState.has(approvalSig)) {
             promptDockExpandState.set(approvalSig, Boolean(firstRisk));
           }
@@ -20158,9 +20480,15 @@ function buildMobileAppHtml() {
                 renderApprovalCard();
               };
             }
+            if (typeof approvalSubmittingSig !== 'undefined' && approvalSubmittingSig === approvalSig) {
+              dock.querySelectorAll('.ap-btn').forEach((b) => { b.disabled = true; b.classList?.add?.('is-loading'); });
+            }
             dock.querySelectorAll('.ap-btn').forEach((btn) => {
               btn.onclick = async () => {
-                btn.disabled = true;
+                if (typeof approvalSubmittingSig !== 'undefined' && approvalSubmittingSig === approvalSig) return;
+                if (typeof approvalSubmittingSig !== 'undefined') approvalSubmittingSig = approvalSig;
+                dock.querySelectorAll('.ap-btn').forEach((b) => { b.disabled = true; });
+                btn.classList?.add?.('is-loading');
                 try {
                   const idxNum = Number(btn.dataset.idx);
                   const matchedAp = approvals.find((a) => Number(a.index) === idxNum) || null;
@@ -20179,14 +20507,17 @@ function buildMobileAppHtml() {
                       scope: matchedAp.scope || 1
                     } : {})
                   });
-                  if (res?.ok) showToast('已触发: ' + btn.dataset.label);
+                  if (res?.ok) showToast('已确认：' + (btn.dataset.label || '完成'));
                   else {
-                    btn.disabled = false;
-                    showToast(res?.error || res?.actionResult?.error || '操作未生效，请检查电脑端状态后重试');
+                    showToast(humanizeRemoteError(res?.error || res?.actionResult?.error, '操作未生效，请检查电脑端状态后重试'));
                   }
                 } catch (e) {
-                  btn.disabled = false;
                   showToast(humanizeRemoteError(e?.message, '操作未生效，请检查电脑端状态后重试'));
+                } finally {
+                  if (typeof approvalSubmittingSig !== 'undefined' && approvalSubmittingSig === approvalSig) approvalSubmittingSig = '';
+                  if (dock.dataset.promptSig === approvalSig) {
+                    dock.querySelectorAll('.ap-btn').forEach((b) => { b.disabled = false; b.classList?.remove?.('is-loading'); });
+                  }
                 }
               };
             });
@@ -21456,7 +21787,7 @@ function buildMobileAppHtml() {
             const isUngroupedProj = isNonProjectBucket(p.id);
             const insideEmptySec = Boolean(renderOpts.insideEmptySec);
             const groupCls = 'proj-group' + (isCurrentProj ? ' is-current' : '') + (isUngroupedProj ? ' is-ungrouped' : '') + (isEmptyProj ? ' is-empty' : '');
-            const groupAttrs = !isUngroupedProj
+            const groupAttrs = (!isUngroupedProj && !insideEmptySec)
               ? (' data-proj-group-id="' + esc(p.id) + '" data-orderable-proj="1"')
               : (' data-proj-group-id="' + esc(p.id) + '"');
             const headDragAttr = (!isUngroupedProj && !insideEmptySec && allowDesktopHeadDrag && orderableTotal >= 2) ? ' draggable="true"' : '';
@@ -21503,7 +21834,8 @@ function buildMobileAppHtml() {
             const activeProjects = [];
             const emptyProjects = [];
             orderedProjects.forEach((p) => {
-              if (isProjectGroupEmpty(p)) emptyProjects.push(p);
+              const isCurSelectedProj = Boolean(effProj.id && p.id === effProj.id);
+              if (isProjectGroupEmpty(p) && !isCurSelectedProj) emptyProjects.push(p);
               else activeProjects.push(p);
             });
             html = activeProjects.map((p) => renderProjectGroupHtml(p)).join('');
@@ -21810,8 +22142,19 @@ function buildMobileAppHtml() {
       if (!document.hidden) {
         lastResumeAt = Date.now();
         void fetchSnapshot();
+        if (typeof btwPanelOpen !== 'undefined' && btwPanelOpen && typeof btwComposeNew !== 'undefined' && !btwComposeNew && typeof activeBtwId !== 'undefined' && activeBtwId && typeof scheduleBtwPoll === 'function') {
+          scheduleBtwPoll();
+        }
+        if (typeof agentsPanelOpen !== 'undefined' && agentsPanelOpen) {
+          if (typeof ensureAgentsTickRunning === 'function') ensureAgentsTickRunning();
+          if (typeof activeSubagentId !== 'undefined' && activeSubagentId && typeof scheduleAgentsSubPoll === 'function') {
+            scheduleAgentsSubPoll();
+          }
+        }
       } else {
         invalidateInflightSnapshotPolls({ skipReschedule: true });
+        if (typeof clearBtwPollTimer === 'function') clearBtwPollTimer();
+        if (typeof clearAgentsTimers === 'function') clearAgentsTimers();
       }
     });
     window.addEventListener('pageshow', () => {
@@ -22199,7 +22542,7 @@ function buildMobileAppHtml() {
                 until: Date.now() + 2500
               }
             : null;
-          invalidateInflightSnapshotPolls({ skipReschedule: true });
+          invalidateInflightSnapshotPolls();
           minAcceptableReqStartEpoch = Math.max(minAcceptableReqStartEpoch, ++clientSyncEpoch);
           if (r.snapshot && typeof renderSnapshot === 'function') {
             renderSnapshot(r.snapshot, { advanceFloorOnApply: true });
@@ -24106,6 +24449,9 @@ function buildMobileAppHtml() {
           fvState.autoDockInitialized = false;
           syncSidebarDockLayout();
         }
+        return false;
+      }
+      if (!latestSnap) {
         return false;
       }
       if (fvState.autoDockInitialized) return false;
@@ -26124,6 +26470,7 @@ function buildMobileAppHtml() {
     async function openCreateProjectModal() {
       const backdrop = $('proj-modal-backdrop');
       if (!backdrop) return;
+      if (typeof isLeftSidebarDocked === 'function' && !isLeftSidebarDocked() && typeof closeDrawer === 'function') closeDrawer();
       projBrowserState.mode = 'create';
       projBrowserState.editingProjectId = '';
       projBrowserState.detailSeq++;
@@ -26225,6 +26572,7 @@ function buildMobileAppHtml() {
       if (!pid || isNonProjectBucket(pid)) return;
       const backdrop = $('proj-modal-backdrop');
       if (!backdrop) return;
+      if (typeof isLeftSidebarDocked === 'function' && !isLeftSidebarDocked() && typeof closeDrawer === 'function') closeDrawer();
       const snapProj = (Array.isArray(latestSnap?.projects) ? latestSnap.projects : []).find((p) => p && p.id === pid) || null;
       const browseHintRaw = (Array.isArray(snapProj?.workspacePaths) && snapProj.workspacePaths[0]) || snapProj?.path || '';
       const browseHint = normalizeClientFolderEntryPath(browseHintRaw);
@@ -26866,7 +27214,10 @@ function buildMobileAppHtml() {
       if (res.status === 401) { location.reload(); return null; }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data || data.ok === false) {
-        throw new Error(data?.error || ('操作失败 (HTTP ' + res.status + ')'));
+        const err = new Error(data?.error || ('操作失败 (HTTP ' + res.status + ')'));
+        err.data = data;
+        err.status = res.status;
+        throw err;
       }
       return data;
     }
@@ -27116,8 +27467,8 @@ function buildMobileAppHtml() {
       const nextUnread = !prevUnread;
       const nextCompletedUnread = Boolean(nextUnread && (conv.status || 'idle') === 'idle');
       const pid = conv.projectId || 'ungrouped';
-      const snapProjects = Array.isArray(latestSnap?.projects) ? latestSnap.projects : [];
-      const projObj = snapProjects.find((p) => p && p.id === pid);
+      const findCurProj = () => (Array.isArray(latestSnap?.projects) ? latestSnap.projects : []).find((p) => p && p.id === pid) || null;
+      const projObj = findCurProj();
       const prevProjUnreadCount = projObj ? Number(projObj.unreadCount || 0) : 0;
       const prevGlobalCompleted = latestSnap?.completedUnreadCount;
       const deltaProj = (nextUnread ? 1 : 0) - (prevUnread ? 1 : 0);
@@ -27146,8 +27497,9 @@ function buildMobileAppHtml() {
           completedUnread: Boolean(data.completedUnread),
           manualUnread: Boolean(data.manualUnread)
         });
-        if (projObj && typeof data.projectUnreadCount === 'number') {
-          projObj.unreadCount = data.projectUnreadCount;
+        const liveProjObj = findCurProj();
+        if (liveProjObj && typeof data.projectUnreadCount === 'number') {
+          liveProjObj.unreadCount = data.projectUnreadCount;
         }
         if (latestSnap && typeof data.completedUnreadCount === 'number') {
           latestSnap.completedUnreadCount = data.completedUnreadCount;
@@ -27162,7 +27514,8 @@ function buildMobileAppHtml() {
           completedUnread: prevCompletedUnread,
           manualUnread: prevManualUnread
         });
-        if (projObj) projObj.unreadCount = prevProjUnreadCount;
+        const rollbackProjObj = findCurProj();
+        if (rollbackProjObj) rollbackProjObj.unreadCount = prevProjUnreadCount;
         if (latestSnap && prevGlobalCompleted !== undefined) {
           latestSnap.completedUnreadCount = prevGlobalCompleted;
         }
@@ -27390,7 +27743,11 @@ function buildMobileAppHtml() {
       if (e.key !== 'Escape') return;
       if (openMenuConvId) closeConvActionMenu();
       const bd = $('conv-dialog-backdrop');
-      if (bd && !bd.hidden) closeConvDialog();
+      if (bd && !bd.hidden) {
+        closeConvDialog();
+        e.stopImmediatePropagation();
+        return;
+      }
     });
 
     const convViewTabsEl = $('conv-view-tabs');
@@ -28141,7 +28498,13 @@ function buildMobileAppHtml() {
       try {
         let url = (apiBase || '') + '/api/search/transcripts?q=' + encodeURIComponent(q) + '&scope=' + encodeURIComponent(convSearchScope) + '&limit=30';
         if (convSearchProjectId) url += '&projectId=' + encodeURIComponent(convSearchProjectId);
-        const res = await fetchWithTimeout(url, { headers: authHeaders(), cache: 'no-store' }, 8000, ctrl);
+        const facetUrl = convSearchProjectId
+          ? ((apiBase || '') + '/api/search/transcripts?q=' + encodeURIComponent(q) + '&scope=' + encodeURIComponent(convSearchScope) + '&limit=1')
+          : '';
+        const [res, facetRes] = await Promise.all([
+          fetchWithTimeout(url, { headers: authHeaders(), cache: 'no-store' }, 8000, ctrl),
+          facetUrl ? fetchWithTimeout(facetUrl, { headers: authHeaders(), cache: 'no-store' }, 8000, ctrl).catch(() => null) : Promise.resolve(null)
+        ]);
         if (ctrl && convSearchAbort !== ctrl) return;
         if (res.status === 401) {
           location.reload();
@@ -28149,6 +28512,10 @@ function buildMobileAppHtml() {
         }
         let data = null;
         try { data = await res.json(); } catch {}
+        let facetData = null;
+        if (facetRes && facetRes.ok) {
+          try { facetData = await facetRes.json(); } catch {}
+        }
         if (q !== convSearchQuery.trim()) return;
         if (!res.ok || data?.ok === false) {
           renderSearchResultsList(q, [], {
@@ -28158,8 +28525,11 @@ function buildMobileAppHtml() {
           });
           return;
         }
-        if (!convSearchProjectId && Array.isArray(data?.projectFacets)) {
-          convSearchFacets = data.projectFacets;
+        const nextFacets = Array.isArray(facetData?.projectFacets)
+          ? facetData.projectFacets
+          : (!convSearchProjectId && Array.isArray(data?.projectFacets) ? data.projectFacets : null);
+        if (nextFacets) {
+          convSearchFacets = nextFacets;
           syncConvSearchUiControls();
         }
         renderSearchResultsList(q, Array.isArray(data?.results) ? data.results : [], {
@@ -28350,7 +28720,17 @@ function buildMobileAppHtml() {
         return;
       }
       if (!isOpen) {
-        if (!$('quota-drawer').hidden || !$('sheet-backdrop').hidden || !$('proj-modal-backdrop').hidden || (!isRightSidebarDocked() && $('file-viewer-backdrop') && !$('file-viewer-backdrop').hidden)) return;
+        if (
+          !$('quota-drawer').hidden ||
+          !$('context-drawer').hidden ||
+          !$('sheet-backdrop').hidden ||
+          !$('proj-modal-backdrop').hidden ||
+          ($('conv-dialog-backdrop') && !$('conv-dialog-backdrop').hidden) ||
+          ($('media-lightbox') && !$('media-lightbox').hidden) ||
+          (!isRightSidebarDocked() && $('file-viewer-backdrop') && !$('file-viewer-backdrop').hidden) ||
+          (!isRightSidebarDocked() && $('btw-backdrop') && !$('btw-backdrop').hidden) ||
+          (!isRightSidebarDocked() && $('agents-backdrop') && !$('agents-backdrop').hidden)
+        ) return;
         if (target?.closest?.('.topbar, .topbar-actions, .topbar-metrics, .btw-tabs, .conv-search-projects, pre, .md-table-wrap, .chips, textarea, select, #msg-rail, .fv-ws-bar, .fv-ws-persistent-bar, .fv-preview-toolbar, .fv-resize-handle')) return;
         if (t.clientX > window.innerWidth * 0.85) return;
       }
@@ -28587,13 +28967,31 @@ function buildMobileAppHtml() {
       try {
         const res = await fetchWithTimeout((apiBase || '') + '/api/composer-completions?' + qs.join('&'), { headers: authHeaders(), cache: 'no-store' }, 4500, acAbort);
         if (seq !== acFetchSeq || !acOpen) return;
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (trig.mode !== 'slash') acItems = [];
+          acActiveIdx = 0;
+          renderComposerAcMenu(false);
+          return;
+        }
         const data = await res.json().catch(() => null);
-        if (seq !== acFetchSeq || !acOpen || !data || data.ok === false) return;
+        if (seq !== acFetchSeq || !acOpen) return;
+        if (!data || data.ok === false) {
+          if (trig.mode !== 'slash') acItems = [];
+          acActiveIdx = 0;
+          renderComposerAcMenu(false);
+          return;
+        }
         acItems = Array.isArray(data.items) ? data.items : [];
         acActiveIdx = 0;
         renderComposerAcMenu(false);
-      } catch {}
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        if (seq === acFetchSeq && acOpen) {
+          if (trig.mode !== 'slash') acItems = [];
+          acActiveIdx = 0;
+          renderComposerAcMenu(false);
+        }
+      }
     }
 
     function updateComposerAutocompleteFromInput() {
@@ -28607,10 +29005,19 @@ function buildMobileAppHtml() {
       if (modeChanged) acCategory = 'all';
       acTrigger = trig;
       acOpen = true;
-      if (trig.mode === 'slash' && modeChanged) {
+      if (trig.mode === 'slash') {
         const ql = trig.query.toLowerCase();
         acItems = CLIENT_BUILTIN_SLASH.filter((c) => !ql || c.label.toLowerCase().includes(ql) || (c.description || '').toLowerCase().includes(ql));
         acActiveIdx = 0;
+      } else if (modeChanged) {
+        acItems = [];
+        acActiveIdx = 0;
+      } else {
+        const ql = trig.query.toLowerCase();
+        if (ql && acItems.length) {
+          acItems = acItems.filter((it) => (it.label || '').toLowerCase().includes(ql) || (it.description || '').toLowerCase().includes(ql));
+          acActiveIdx = 0;
+        }
       }
       renderComposerAcMenu(true);
       clearTimeout(acDebounceTimer);
@@ -29039,6 +29446,8 @@ function buildMobileAppHtml() {
           const data = await postConversationApi('/api/side-questions', { parentId: reqParentId, text }, 10000);
           if (!data) return false;
           if (mySendSeq !== btwSendSeq || btwParentId !== reqParentId) return false;
+          minAcceptableReqStartEpoch = Math.max(minAcceptableReqStartEpoch, ++clientSyncEpoch);
+          btwFetchSeq += 1;
           if (explicitText === undefined && inp && btwInputEditRev === origBtwInputRev && inp.value === origBtwInputVal) {
             inp.value = '';
           }
@@ -29055,6 +29464,8 @@ function buildMobileAppHtml() {
         const data = await postConversationApi('/api/side-questions/' + encodeURIComponent(reqSqId) + '/send', { parentId: reqParentId, text }, 10000);
         if (!data) return false;
         if (mySendSeq !== btwSendSeq || btwParentId !== reqParentId || activeBtwId !== reqSqId || btwComposeNew) return false;
+        minAcceptableReqStartEpoch = Math.max(minAcceptableReqStartEpoch, ++clientSyncEpoch);
+        btwFetchSeq += 1;
         if (inp && btwInputEditRev === origBtwInputRev && inp.value === origBtwInputVal) {
           inp.value = '';
         }
@@ -29113,6 +29524,8 @@ function buildMobileAppHtml() {
             confirm: true
           }, 8000);
           if (btwParentId !== delParentId || btwSendSeq !== delSeq) return;
+          minAcceptableReqStartEpoch = Math.max(minAcceptableReqStartEpoch, ++clientSyncEpoch);
+          btwFetchSeq += 1;
           closeConvDialog(dialogToken);
           btwList = btwList.filter((x) => x.id !== sq.id);
           if (activeBtwId === sq.id) {
@@ -29126,6 +29539,22 @@ function buildMobileAppHtml() {
           showToast('已删除副问题');
         } catch (err) {
           if (btwParentId === delParentId && btwSendSeq === delSeq) {
+            if (err?.data?.deleted === true) {
+              minAcceptableReqStartEpoch = Math.max(minAcceptableReqStartEpoch, ++clientSyncEpoch);
+              btwFetchSeq += 1;
+              closeConvDialog(dialogToken);
+              btwList = btwList.filter((x) => x.id !== sq.id);
+              if (activeBtwId === sq.id) {
+                activeBtwId = btwList.length ? btwList[0].id : '';
+                btwComposeNew = !activeBtwId;
+                btwDetailCache = null;
+              }
+              updateBtwTopbarButton();
+              renderBtwPanel();
+              if (!btwComposeNew && activeBtwId) void loadBtwMessages(activeBtwId);
+              showToast('已从列表清理（远端记录已删除）');
+              return;
+            }
             if (delBtn && bd.dataset.dialogToken === dialogToken) delBtn.disabled = false;
             showToast(humanizeRemoteError(err?.message, '删除副问题失败，请重试', { context: 'conversation' }));
           }
@@ -29213,8 +29642,16 @@ function buildMobileAppHtml() {
       return set.size ? set : null;
     }
 
+    const cronNextCache = new Map();
     function computeNextCronMs(cronExpr, fromMs) {
-      const fields = String(cronExpr || '').trim().split(/\\s+/);
+      const exprKey = String(cronExpr || '').trim();
+      const baseMs = Number(fromMs) || Date.now();
+      if (!exprKey) return 0;
+      const cached = cronNextCache.get(exprKey);
+      if (cached && cached.nextMs > baseMs && (baseMs + 60000) >= cached.fromFloorMs) {
+        return cached.nextMs;
+      }
+      const fields = exprKey.split(/\\s+/);
       if (fields.length !== 5) return 0;
       const mins = parseCronFieldValues(fields[0], 0, 59);
       const hrs = parseCronFieldValues(fields[1], 0, 23);
@@ -29224,7 +29661,8 @@ function buildMobileAppHtml() {
       if (!mins || !hrs || !doms || !mons || !dows) return 0;
       const domWild = fields[2].trim() === '*';
       const dowWild = fields[4].trim() === '*';
-      const base = new Date(Math.floor((Number(fromMs) || Date.now()) / 60000) * 60000 + 60000);
+      const base = new Date(Math.floor(baseMs / 60000) * 60000 + 60000);
+      let nextMs = 0;
       for (let i = 0; i < 60 * 24 * 32; i++) {
         const d = new Date(base.getTime() + i * 60000);
         if (!mons.has(d.getMonth() + 1) || !hrs.has(d.getHours()) || !mins.has(d.getMinutes())) continue;
@@ -29232,9 +29670,14 @@ function buildMobileAppHtml() {
         const dowHit = dows.has(dowVal) || (dowVal === 0 && dows.has(7));
         const domHit = doms.has(d.getDate());
         const dayOk = (domWild && dowWild) ? true : (domWild ? dowHit : (dowWild ? domHit : (domHit || dowHit)));
-        if (dayOk) return d.getTime();
+        if (dayOk) {
+          nextMs = d.getTime();
+          break;
+        }
       }
-      return 0;
+      if (cronNextCache.size >= 64) cronNextCache.clear();
+      cronNextCache.set(exprKey, { fromFloorMs: base.getTime() - 60000, nextMs });
+      return nextMs;
     }
 
     function formatCountdownClock(ms) {
@@ -29413,7 +29856,7 @@ function buildMobileAppHtml() {
           icon: EMPTY_CHAT_ICON_SVG,
           compact: true,
           title: '当前对话暂无后台任务',
-          desc: '定时调度（schedule）或异步后台命令运行后，将在此实时显示剩余倒计时。'
+          desc: '定时任务或后台命令运行后，将在此实时显示剩余倒计时。'
         });
         return;
       }
@@ -29428,7 +29871,7 @@ function buildMobileAppHtml() {
           '</div>' +
           '<div class="task-card-meta">' +
             '<span class="task-countdown-val">--:--</span>' +
-            (task.cronExpression ? '<span>cron: ' + esc(task.cronExpression) + '</span>' : '') +
+            (task.cronExpression ? '<span>执行周期：' + esc(task.cronExpression) + '</span>' : '') +
           '</div>' +
           (hasBar ? '<div class="task-progress-bar"><div class="task-progress-fill" style="width:100%"></div></div>' : '') +
         '</div>';
@@ -29517,6 +29960,9 @@ function buildMobileAppHtml() {
       renderAgentsPanel();
       ensureAgentsTickRunning();
       void refreshAgentsPanelData({ quiet: true });
+      if (activeSubagentId) {
+        void loadSubagentDetail(activeSubagentId, { quiet: true });
+      }
       return true;
     }
 
@@ -31373,7 +31819,6 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           usageRefreshPromise,
           new Promise((resolve) => {
             timerId = setTimeout(() => resolve(null), waitMs);
-            if (typeof timerId.unref === 'function') timerId.unref();
           })
         ]);
         if (data && typeof data === 'object') {
@@ -31745,7 +32190,6 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             fetchAllPromise,
             new Promise((resolve) => {
               raceTimerId = setTimeout(() => { timedOut = true; resolve(); }, maxWaitMs);
-              if (typeof raceTimerId.unref === 'function') raceTimerId.unref();
             })
           ]);
         } finally {
@@ -32959,6 +33403,10 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             }
             if (isExplicitConvNotFound || missingInCatalog) {
               snap = { ...snap, conversationMissing: true };
+              if (session && session.conversationId === reqConvId) {
+                session.conversationId = '';
+                session.navEpoch = (session.navEpoch || 0) + 1;
+              }
             }
           }
         }
@@ -33094,18 +33542,38 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         const clientId = extractRequestClientId(req, urlObj, payload);
         const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
         const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const catOpts = options.catalogOptions || {};
         const rawTargetCid = String(payload?.conversationId || payload?.id || '').trim();
-        if (payload?.archived === true && rawTargetCid && activeCatStore.isSideQuestionId?.(rawTargetCid, options.catalogOptions || {})) {
-          throw Object.assign(new Error('副问题不支持单独归档，请在父会话的 BTW 面板中查看或删除'), { status: 400 });
+        if (rawTargetCid && activeCatStore.isSideQuestionId?.(rawTargetCid, catOpts)) {
+          throw Object.assign(new Error('副问题不支持在主会话列表修改或归档，请在父会话的 BTW 面板中查看或删除'), { status: 400 });
+        }
+        if (rawTargetCid && activeCatStore.isSubagentId?.(rawTargetCid, catOpts)) {
+          throw Object.assign(new Error('子任务会话不支持从主会话列表单独修改或归档'), { status: 400 });
         }
         const result = await updateRemoteConversation(payload, {
           ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
           ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
         });
         const cid = result.conversationId;
+        let safeSeedItem = null;
+        if (payload?.seedItem && typeof payload.seedItem === 'object') {
+          const rawSeed = payload.seedItem;
+          const catSnap = activeCatStore.getCatalogSnapshotForDir?.(catOpts);
+          const rawPid = String(rawSeed.projectId || '').trim();
+          const trustedPid = (rawPid === 'ungrouped' || (catSnap?.projectNames && catSnap.projectNames.has(rawPid)))
+            ? rawPid
+            : 'ungrouped';
+          safeSeedItem = {
+            ...(typeof rawSeed.title === 'string' && rawSeed.title.trim() ? { title: rawSeed.title.trim().slice(0, 100) } : {}),
+            projectId: trustedPid,
+            ...(typeof rawSeed.pinned === 'boolean' ? { pinned: rawSeed.pinned } : {}),
+            ...(Number.isFinite(Number(rawSeed.updatedAt)) ? { updatedAt: Number(rawSeed.updatedAt) } : {}),
+            ...(Number.isFinite(Number(rawSeed.stepCount)) ? { stepCount: Number(rawSeed.stepCount) } : {})
+          };
+        }
         activeCatStore.applyConversationMutation?.(cid, result.annotations, {
-          ...(options.catalogOptions || {}),
-          ...(payload?.seedItem && typeof payload.seedItem === 'object' ? { seedItem: payload.seedItem } : {})
+          ...catOpts,
+          ...(safeSeedItem ? { seedItem: safeSeedItem } : {})
         });
         historyManager.invalidateSession?.(cid);
         if (result.annotations.archived === true && session && session.conversationId === cid) {
@@ -33145,6 +33613,14 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         const clientId = extractRequestClientId(req, urlObj, payload);
         const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
         const activeCatStore = options.catalogStore || defaultCatalogStore;
+        const catOpts = options.catalogOptions || {};
+        const rawTargetCid = String(payload?.conversationId || payload?.id || '').trim();
+        if (rawTargetCid && activeCatStore.isSideQuestionId?.(rawTargetCid, catOpts)) {
+          throw Object.assign(new Error('副问题请在父会话的 BTW 面板中删除'), { status: 400 });
+        }
+        if (rawTargetCid && activeCatStore.isSubagentId?.(rawTargetCid, catOpts)) {
+          throw Object.assign(new Error('子任务会话不支持从主会话列表单独删除'), { status: 400 });
+        }
         const result = await deleteRemoteConversation(payload, {
           ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
           ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
@@ -33722,7 +34198,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           if (hasAnyTrajectoryHint && !rpcBody) {
             sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
               ok: false,
-              error: '轨迹交互缺少有效定位字段（cascadeId/trajectoryId/stepIndex）或响应内容为空，已取消提交'
+              error: '轨迹交互缺少有效定位字段、权限范围越界或响应内容为空，已取消提交'
             }));
             return;
           }

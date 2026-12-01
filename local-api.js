@@ -133,7 +133,7 @@ function requestConnectStreamFirstFrame(baseOrigin, method, body, token, timeout
     const timer = setTimeout(() => finish(null), Math.max(200, Number(timeoutMs) || 1500));
     if (typeof timer.unref === 'function') timer.unref();
     try {
-      const targetUrl = `${String(baseOrigin || '').replace(/\/+$/, '')}/exa.language_server_pb.LanguageServerService/${method}`;
+      const targetUrl = resolveConnectEndpoint(baseOrigin, method);
       const payloadBuf = Buffer.from(JSON.stringify(body || {}), 'utf8');
       const frame = Buffer.alloc(5 + payloadBuf.length);
       frame[0] = 0;
@@ -147,7 +147,8 @@ function requestConnectStreamFirstFrame(baseOrigin, method, body, token, timeout
         headers: {
           'Content-Type': 'application/connect+json',
           'Connect-Protocol-Version': '1',
-          'x-codeium-csrf-token': String(token || '')
+          'x-codeium-csrf-token': String(token || ''),
+          'x-antigravity-csrf-token': String(token || '')
         }
       }, (res) => {
         resRef = res;
