@@ -543,6 +543,8 @@ async function searchTranscripts(query, options = {}) {
       : 4500;
 
     const titleMap = options.titleMap && typeof options.titleMap === 'object' ? options.titleMap : {};
+    const projectMap = options.projectMap && typeof options.projectMap === 'object' ? options.projectMap : {};
+    const filterProjectId = options.projectId ? String(options.projectId).trim() : '';
     const allowedSet = options.allowedConversationIds instanceof Set
       ? options.allowedConversationIds
       : (Array.isArray(options.allowedConversationIds) ? new Set(options.allowedConversationIds.map(String)) : null);
@@ -557,6 +559,7 @@ async function searchTranscripts(query, options = {}) {
 
     const startedAt = Date.now();
     const results = [];
+    const projectFacetMap = new Map();
     let scannedConversations = 0;
     let truncated = false;
 
@@ -570,6 +573,15 @@ async function searchTranscripts(query, options = {}) {
       }
 
       const fileMeta = files[i];
+      const projInfo = Object.prototype.hasOwnProperty.call(projectMap, fileMeta.conversationId)
+        ? projectMap[fileMeta.conversationId]
+        : null;
+      const convProjectId = String(projInfo?.projectId || '').trim();
+      const convProjectName = String(projInfo?.projectName || '').trim();
+      const convArchived = Boolean(projInfo?.archived);
+      if (filterProjectId && !options.facetsAll && convProjectId !== filterProjectId) {
+        continue;
+      }
       let parsed;
       try {
         parsed = extractEntriesFromTranscript(fileMeta.filePath, fileMeta.stat);
@@ -627,6 +639,9 @@ async function searchTranscripts(query, options = {}) {
         hits.push({
           conversationId: fileMeta.conversationId,
           title: convTitle,
+          projectId: convProjectId,
+          projectName: convProjectName,
+          archived: convArchived,
           stepIndex: entry.stepIndex,
           turnIndex: entry.turnIndex,
           kind: hitKind,
@@ -635,6 +650,20 @@ async function searchTranscripts(query, options = {}) {
           matchLength: matched.matchLength,
           timestampMs: entry.timestampMs
         });
+      }
+
+      if (hits.length && convProjectId) {
+        const prevFacet = projectFacetMap.get(convProjectId) || {
+          projectId: convProjectId,
+          projectName: convProjectName || convProjectId,
+          count: 0
+        };
+        prevFacet.count += hits.length;
+        projectFacetMap.set(convProjectId, prevFacet);
+      }
+
+      if (filterProjectId && convProjectId !== filterProjectId) {
+        continue;
       }
 
       for (const hit of hits) {
@@ -646,11 +675,16 @@ async function searchTranscripts(query, options = {}) {
       }
     }
 
+    const projectFacets = Array.from(projectFacetMap.values())
+      .sort((a, b) => (b.count - a.count) || a.projectName.localeCompare(b.projectName));
+
     return {
       ok: true,
       query: rawQuery,
       scope,
+      projectId: filterProjectId,
       results,
+      projectFacets,
       scannedConversations,
       truncated
     };

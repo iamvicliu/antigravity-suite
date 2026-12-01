@@ -1284,13 +1284,35 @@ async function startEmbeddedLiveBridge(options = {}) {
           }
           const query = typeof request.query === 'string' ? request.query : '';
           const scope = typeof request.scope === 'string' ? request.scope : 'all';
+          const projectId = typeof request.projectId === 'string' ? request.projectId.trim() : '';
           const limit = Number.isFinite(Number(request.limit)) ? Number(request.limit) : 25;
           const conversationId = typeof request.conversationId === 'string' ? request.conversationId.trim() : '';
           const titleMap = getCustomConversationTitles();
+          const projectMap = {};
+          try {
+            const catFile = path.join(getStateDir(), 'session-catalog-v1.json');
+            if (fs.existsSync(catFile)) {
+              const catData = JSON.parse(fs.readFileSync(catFile, 'utf8'));
+              if (Array.isArray(catData?.conversations)) {
+                for (const c of catData.conversations) {
+                  if (c && c.id) {
+                    projectMap[c.id] = {
+                      projectId: String(c.projectId || ''),
+                      projectName: String(c.projectName || ''),
+                      archived: Boolean(c.archived)
+                    };
+                    if (c.title && !titleMap[c.id]) titleMap[c.id] = c.title;
+                  }
+                }
+              }
+            }
+          } catch {}
           const result = await searchTranscripts(query, {
             scope,
             limit,
             conversationId,
+            projectId,
+            projectMap,
             titleMap
           });
           if (result && result.busy) {
