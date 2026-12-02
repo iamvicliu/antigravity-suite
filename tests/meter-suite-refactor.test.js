@@ -45417,7 +45417,7 @@ test('手机发消息提速与附件发送后清理：后端暂存、长会话�
     let onSendBeforeResolve = null;
     const cfg = buildRemoteInfo({ tunnelStatus: { enabled: false, state: 'stopped' } });
     const handler = createRemoteHttpHandler(cfg, {
-      getSnapshot: async (_tid, opts = {}) => ({
+      fetchSnapshot: async (_tid, opts = {}) => ({
         ok: true,
         sessionId: opts.conversationId || 'conv-staged-a',
         activeConversationId: opts.conversationId || 'conv-staged-a',
@@ -48069,7 +48069,7 @@ test('PR #23 合并加固回归：端点防泄露/RPC范围限制/轮询保活/�
   const evilEps = remoteMod.encodeEndpointsParam([
     { kind: 'tunnel', url: 'https://evil.com', priority: 1 },
     { kind: 'lan', url: 'http://192.168.1.25:18765', priority: 2 },
-    { kind: 'tailscale', url: 'https://mac.tail1234.ts.net', priority: 3 }
+    { kind: 'tailscale', url: 'https://mac.tailnet123.ts.net', priority: 3 }
   ]);
   const b64Start = html.indexOf('function b64UrlDecodeJson(raw) {');
   const decEnd = html.indexOf('function encodeEndpointsClient(list) {', b64Start);
@@ -48104,7 +48104,7 @@ test('PR #23 合并加固回归：端点防泄露/RPC范围限制/轮询保活/�
   );
   const { decodeEndpointsClient, isAllowedClientEndpointUrl, registerServerApprovedEndpoints, navigateEntryUrl } = sec1Sandbox.__sec1Exports;
   const decodedUrls = Array.from(decodeEndpointsClient(evilEps), (x) => x.url);
-  assert.deepEqual(decodedUrls, ['http://192.168.1.25:18765', 'https://mac.tail1234.ts.net'], 'SEC-1: 必须丢弃 URL 注入的第三方域名并放行私网与 Tailscale');
+  assert.deepEqual(decodedUrls, ['http://192.168.1.25:18765', 'https://mac.tailnet123.ts.net'], 'SEC-1: 必须丢弃 URL 注入的第三方域名并放行私网与 Tailscale');
   assert.equal(isAllowedClientEndpointUrl('https://evil.com'), false, 'SEC-1: 未授权第三方域名必须拦截');
   assert.equal(isAllowedClientEndpointUrl('https://demo.trycloudflare.com'), true, 'SEC-1: trycloudflare.com 临时隧道域名应放行');
   registerServerApprovedEndpoints([{ kind: 'tunnel', url: 'https://custom.example.com', priority: 2 }]);
@@ -48830,6 +48830,1791 @@ test('CHECKPOINT 摘要器 metadata.modelUsage 隔离、未完成过滤、超长
       else process.env.AG_METER_STATE_DIR = prevStateDir;
     } catch {}
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+// =========================================================================
+// P1 #64: 近 2 天（48 小时）无互动对话的项目自动折叠
+// =========================================================================
+test('P1 #64: 近 48 小时无互动对话的项目默认自动折叠，排除当前/激活/运行/待确认及手动展开项', async () => {
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote.js');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-p64-stale-collapse-'));
+  try {
+    const stateDir = path.join(tmpRoot, 'state');
+    const configDir = path.join(tmpRoot, 'config');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(configDir, { recursive: true });
+
+    const nowMs = Date.now();
+    const hourMs = 3600 * 1000;
+    const oldConvIso = new Date(nowMs - 60 * hourMs).toISOString();
+    const freshConvIso = new Date(nowMs - 2 * hourMs).toISOString();
+
+    const exact48hIso = new Date(nowMs - 48 * hourMs - 1000).toISOString();
+    const justUnder48hIso = new Date(nowMs - 48 * hourMs + 60 * 1000).toISOString();
+
+    const dirRecent = path.join(tmpRoot, 'proj-recent');
+    const dirUnder48h = path.join(tmpRoot, 'proj-under48h');
+    const dirExact48h = path.join(tmpRoot, 'proj-exact48h');
+    const dirStale = path.join(tmpRoot, 'proj-stale');
+    const dirCur = path.join(tmpRoot, 'proj-cur');
+    const dirAct = path.join(tmpRoot, 'proj-act');
+    const dirRun = path.join(tmpRoot, 'proj-run');
+    const dirWait = path.join(tmpRoot, 'proj-wait');
+    const dirConflict = path.join(tmpRoot, 'proj-conflict');
+    for (const d of [dirRecent, dirUnder48h, dirExact48h, dirStale, dirCur, dirAct, dirRun, dirWait, dirConflict]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+
+    const store = remoteMod.createSessionCatalogStore();
+    const projDir = path.join(configDir, 'projects');
+    fs.mkdirSync(projDir, { recursive: true });
+    for (const [id, name, ws] of [
+      ['proj-recent', 'RecentProj', dirRecent],
+      ['proj-under48h', 'Under48hProj', dirUnder48h],
+      ['proj-exact48h', 'Exact48hProj', dirExact48h],
+      ['proj-stale', 'StaleProj', dirStale],
+      ['proj-cur', 'CurrentProj', dirCur],
+      ['proj-act', 'ActiveConvProj', dirAct],
+      ['proj-run', 'RunningProj', dirRun],
+      ['proj-wait', 'WaitingProj', dirWait],
+      ['proj-conflict', 'ConflictProj', dirConflict]
+    ]) {
+      fs.writeFileSync(path.join(projDir, `${id}.json`), JSON.stringify({
+        id,
+        name,
+        workspacePaths: [ws],
+        createdAt: oldConvIso
+      }), 'utf8');
+    }
+
+    const mockCall = async (method) => {
+      if (method === 'ListProjects') {
+        return { projectIds: ['proj-recent', 'proj-under48h', 'proj-exact48h', 'proj-stale', 'proj-cur', 'proj-act', 'proj-run', 'proj-wait', 'proj-conflict'] };
+      }
+      if (method === 'ListConversations') {
+        return {
+          conversations: [
+            { conversationId: 'conv-recent', projectId: 'proj-recent', title: 'Recent conv', lastUpdatedAt: freshConvIso },
+            { conversationId: 'conv-under48h', projectId: 'proj-under48h', title: 'Under 48h conv', lastUpdatedAt: justUnder48hIso },
+            { conversationId: 'conv-exact48h', projectId: 'proj-exact48h', title: 'Exact 48h conv', lastUpdatedAt: exact48hIso },
+            { conversationId: 'conv-stale', projectId: 'proj-stale', title: 'Stale conv', lastUpdatedAt: oldConvIso },
+            { conversationId: 'conv-cur', projectId: 'proj-cur', title: 'Current conv', lastUpdatedAt: oldConvIso },
+            { conversationId: 'conv-act', projectId: 'proj-act', title: 'Active conv', lastUpdatedAt: oldConvIso },
+            { conversationId: 'conv-run', projectId: 'proj-run', title: 'Running conv', lastUpdatedAt: oldConvIso },
+            { conversationId: 'conv-wait', projectId: 'proj-wait', title: 'Waiting conv', lastUpdatedAt: oldConvIso },
+            { conversationId: 'conv-conflict', projectId: 'proj-conflict', title: 'Conflict conv', lastUpdatedAt: freshConvIso }
+          ]
+        };
+      }
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            'conv-recent': { summary: 'Recent conv', lastModifiedTime: freshConvIso, trajectoryMetadata: { projectId: 'proj-recent', workspaces: [{ workspaceFolderAbsoluteUri: 'file://' + dirRecent }] } },
+            'conv-under48h': { summary: 'Under 48h conv', lastModifiedTime: justUnder48hIso, trajectoryMetadata: { projectId: 'proj-under48h', workspaces: [{ workspaceFolderAbsoluteUri: 'file://' + dirUnder48h }] } },
+            'conv-exact48h': { summary: 'Exact 48h conv', lastModifiedTime: exact48hIso, trajectoryMetadata: { projectId: 'proj-exact48h', workspaces: [{ workspaceFolderAbsoluteUri: 'file://' + dirExact48h }] } },
+            'conv-stale': { summary: 'Stale conv', lastModifiedTime: oldConvIso, trajectoryMetadata: { projectId: 'proj-stale', workspaces: [{ workspaceFolderAbsoluteUri: 'file://' + dirStale }] } },
+            'conv-cur': { summary: 'Current conv', lastModifiedTime: oldConvIso, trajectoryMetadata: { projectId: 'proj-cur', workspaces: [{ workspaceFolderAbsoluteUri: 'file://' + dirCur }] } },
+            'conv-act': { summary: 'Active conv', lastModifiedTime: oldConvIso, trajectoryMetadata: { projectId: 'proj-act', workspaces: [{ workspaceFolderAbsoluteUri: 'file://' + dirAct }] } },
+            'conv-run': { summary: 'Running conv', status: 'CASCADE_RUN_STATUS_RUNNING', lastModifiedTime: oldConvIso, trajectoryMetadata: { projectId: 'proj-run', workspaces: [{ workspaceFolderAbsoluteUri: 'file://' + dirRun }] } },
+            'conv-wait': { summary: 'Waiting conv', status: 'CASCADE_RUN_STATUS_WAITING_FOR_USER', lastModifiedTime: oldConvIso, trajectoryMetadata: { projectId: 'proj-wait', workspaces: [{ workspaceFolderAbsoluteUri: 'file://' + dirWait }] } },
+            'conv-conflict': { summary: 'Conflict conv', lastModifiedTime: freshConvIso, trajectoryMetadata: { projectId: 'proj-conflict', workspaces: [{ workspaceFolderAbsoluteUri: 'file://' + dirConflict }] } }
+          }
+        };
+      }
+      return {};
+    };
+    const mockConnect = async () => ({ call: mockCall });
+
+    const snap = await remoteMod.enrichSnapshotWithCatalog({
+      ok: true,
+      sessionId: 'conv-act',
+      currentProjectId: 'proj-cur',
+      currentProjectName: 'CurrentProj',
+      conversations: [],
+      projects: []
+    }, { stateDir, configDir, catalogStore: store, localApiConnect: mockConnect, bypassCache: true });
+    // 独立验证“当前选中项目”与“激活会话所在项目”两个豁免条件（即使均超过 48h 也都不折叠）
+    snap.currentProjectId = 'proj-cur';
+    snap.currentProjectName = 'CurrentProj';
+
+    const staleProjMeta = (snap.projects || []).find((p) => p.id === 'proj-stale');
+    assert.ok(staleProjMeta, '服务端应返回 proj-stale');
+    assert.ok(staleProjMeta.lastConvUpdatedAt > 0 && (nowMs - staleProjMeta.lastConvUpdatedAt) >= 48 * hourMs, 'lastConvUpdatedAt 必须按对话更新时间计算，不被目录 mtimeMs 覆盖');
+
+    const html = remoteMod.buildMobileAppHtml();
+    const mainMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+    assert.ok(mainMatch && bodyMatch);
+    assert.doesNotThrow(() => new Function(mainMatch[1]));
+
+    const envUi = createDomEnv();
+    const uiTimers = new Set();
+    envUi.doc.body.innerHTML = bodyMatch[1];
+    envUi.win.innerWidth = 1200;
+    envUi.win.innerHeight = 800;
+    envUi.win.AbortController = AbortController;
+    envUi.win.location = { pathname: '/', search: '?token=testtok', protocol: 'http:', reload() {} };
+    envUi.win.history = { replaceState() {} };
+    envUi.sandbox.location = envUi.win.location;
+    envUi.sandbox.history = envUi.win.history;
+    envUi.sandbox.AbortController = AbortController;
+    envUi.sandbox.URLSearchParams = URLSearchParams;
+    envUi.sandbox.setTimeout = (fn, ms) => {
+      const t = setTimeout(() => { uiTimers.delete(t); fn(); }, Math.min(Number(ms) || 0, 20));
+      uiTimers.add(t);
+      return t;
+    };
+    envUi.sandbox.clearTimeout = (t) => { uiTimers.delete(t); clearTimeout(t); };
+    envUi.sandbox.fetch = async (rawUrl) => {
+      const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+      const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+      if (u.pathname === '/api/snapshot') {
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => snap };
+      }
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+    };
+
+    // 验证两张持久化状态表冲突时：collapsedProjMap 优先且自动清洗 expandedProjMap 中冲突键
+    const sharedStorage = {
+      ag_remote_collapsed_projects_v1: JSON.stringify({ 'proj-conflict': true }),
+      ag_remote_expanded_projects_v1: JSON.stringify({ 'proj-conflict': true })
+    };
+    const makeBootedEnv = async () => {
+      const e = createDomEnv({ initialStorage: sharedStorage });
+      e.doc.body.innerHTML = bodyMatch[1];
+      e.win.innerWidth = 1200;
+      e.win.innerHeight = 800;
+      e.win.AbortController = AbortController;
+      e.win.location = { pathname: '/', search: '?token=testtok', protocol: 'http:', reload() {} };
+      e.win.history = { replaceState() {} };
+      e.sandbox.location = e.win.location;
+      e.sandbox.history = e.win.history;
+      e.sandbox.AbortController = AbortController;
+      e.sandbox.URLSearchParams = URLSearchParams;
+      e.sandbox.setTimeout = (fn, ms) => {
+        const t = setTimeout(() => { uiTimers.delete(t); fn(); }, Math.min(Number(ms) || 0, 20));
+        uiTimers.add(t);
+        return t;
+      };
+      e.sandbox.clearTimeout = (t) => { uiTimers.delete(t); clearTimeout(t); };
+      e.sandbox.fetch = async (rawUrl) => {
+        const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+        const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+        if (u.pathname === '/api/snapshot') {
+          return { ok: true, status: 200, headers: jsonHeaders, json: async () => snap };
+        }
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+      };
+      vm.runInContext(mainMatch[1], e.sandbox);
+      await new Promise((r) => setTimeout(r, 40));
+      return e;
+    };
+
+    try {
+      const envUi = await makeBootedEnv();
+      const convListEl = envUi.doc.getElementById('conv-list');
+      const assertProjExpanded = (rootEl, pid, expected, msg) => {
+        const btn = rootEl.querySelector(`button[data-proj-toggle="${pid}"]`);
+        assert.ok(btn, `${pid} 应存在于侧边栏`);
+        assert.equal(btn.getAttribute('aria-expanded'), expected ? 'true' : 'false', msg);
+      };
+
+      // 直接提取 shouldAutoCollapseProject 在恰好 48h 与 48h-1ms 边界行为
+      const fnStart = mainMatch[1].indexOf('function shouldAutoCollapseProject(');
+      const fnEnd = mainMatch[1].indexOf('function renderConversationList(');
+      assert.ok(fnStart >= 0 && fnEnd > fnStart);
+      const fnSandbox = { PROJ_AUTO_COLLAPSE_INACTIVE_MS: 48 * hourMs };
+      vm.runInNewContext(mainMatch[1].slice(fnStart, fnEnd), fnSandbox);
+      const boundaryNow = 1_800_000_000_000;
+      const boundaryExact = boundaryNow - 48 * hourMs;
+      const boundaryBefore = boundaryExact + 1;
+      assert.equal(fnSandbox.shouldAutoCollapseProject({ id: 'p-b1', lastConvUpdatedAt: boundaryExact }, [], { nowMs: boundaryNow }), true, '恰好满 48 小时应自动折叠');
+      assert.equal(fnSandbox.shouldAutoCollapseProject({ id: 'p-b2', lastConvUpdatedAt: boundaryBefore }, [], { nowMs: boundaryNow }), false, '差 1ms 未满 48 小时不得自动折叠');
+
+      assertProjExpanded(convListEl, 'proj-recent', true, '48 小时内有互动的项目保持展开');
+      assertProjExpanded(convListEl, 'proj-under48h', true, '不足 48 小时的项目保持展开');
+      assertProjExpanded(convListEl, 'proj-exact48h', false, '满 48 小时无互动项目默认自动折叠');
+      assertProjExpanded(convListEl, 'proj-stale', false, '超过 48 小时无互动且非活跃项目默认自动折叠');
+      assertProjExpanded(convListEl, 'proj-conflict', false, 'collapsedProjMap 与 expandedProjMap 同时存在同一项目时应以折叠为准并清洗冲突');
+      assert.equal(
+        convListEl.querySelector('[data-proj-group-id="proj-stale"]')?.getAttribute('data-auto-collapsed'),
+        '1',
+        '自动折叠的项目应带 data-auto-collapsed="1" 标记'
+      );
+      assert.equal(convListEl.querySelector('[data-cid="conv-stale"]'), null, '自动折叠项目内对话不应展开显示');
+
+      assertProjExpanded(convListEl, 'proj-cur', true, '当前选中项目即使超过 48 小时也不得自动折叠');
+      assertProjExpanded(convListEl, 'proj-act', true, '包含当前激活会话的项目即使超过 48 小时也不得自动折叠');
+      assertProjExpanded(convListEl, 'proj-run', true, '存在运行中对话的项目即使超过 48 小时也不得自动折叠');
+      assertProjExpanded(convListEl, 'proj-wait', true, '存在待确认对话的项目即使超过 48 小时也不得自动折叠');
+
+      // 手动点击展开自动折叠项目并持久化覆盖
+      convListEl.querySelector('button[data-proj-toggle="proj-stale"]').click();
+      assertProjExpanded(convListEl, 'proj-stale', true, '手动点击自动折叠项目后应立即展开');
+      assert.ok(convListEl.querySelector('[data-cid="conv-stale"]'), '展开后应渲染该项目下的历史对话');
+      const expandedStore = JSON.parse(envUi.win.localStorage.getItem('ag_remote_expanded_projects_v1') || '{}');
+      assert.equal(expandedStore['proj-stale'], true, '手动展开状态应写入 ag_remote_expanded_projects_v1');
+      assert.equal(Boolean(expandedStore['proj-conflict']), false, '启动时已将冲突键从 expandedProjMap 清除');
+
+      // 切换选中项目后，手动展开过的 proj-stale 仍保持展开
+      convListEl.querySelector('button[data-proj-toggle="proj-recent"]').click();
+      assertProjExpanded(convListEl, 'proj-stale', true, '已手动展开的项目在切换其他项目后仍应保持展开');
+
+      // 模拟整页刷新（重新执行页面脚本并继承同一 localStorage）：手动展开过的 proj-stale 仍保持展开
+      for (const k of ['ag_remote_collapsed_projects_v1', 'ag_remote_expanded_projects_v1']) {
+        sharedStorage[k] = envUi.win.localStorage.getItem(k);
+      }
+      const reloadEnv1 = await makeBootedEnv();
+      assertProjExpanded(reloadEnv1.doc.getElementById('conv-list'), 'proj-stale', true, '整页刷新后手动展开的 proj-stale 仍必须保持展开');
+
+      // 再次点击折叠角标手动折叠 proj-stale，清除 expanded 覆盖并写入 collapsed，刷新后保持折叠
+      reloadEnv1.doc.querySelector('button[data-proj-toggle="proj-stale"] .proj-chev').click();
+      assertProjExpanded(reloadEnv1.doc.getElementById('conv-list'), 'proj-stale', false, '再次点击应重新折叠项目');
+      const expandedAfter = JSON.parse(reloadEnv1.win.localStorage.getItem('ag_remote_expanded_projects_v1') || '{}');
+      const collapsedAfter = JSON.parse(reloadEnv1.win.localStorage.getItem('ag_remote_collapsed_projects_v1') || '{}');
+      assert.equal(Boolean(expandedAfter['proj-stale']), false);
+      assert.equal(collapsedAfter['proj-stale'], true);
+
+      sharedStorage.ag_remote_collapsed_projects_v1 = reloadEnv1.win.localStorage.getItem('ag_remote_collapsed_projects_v1');
+      sharedStorage.ag_remote_expanded_projects_v1 = reloadEnv1.win.localStorage.getItem('ag_remote_expanded_projects_v1');
+      const reloadEnv2 = await makeBootedEnv();
+      assertProjExpanded(reloadEnv2.doc.getElementById('conv-list'), 'proj-stale', false, '再次收起后刷新页面仍保持折叠');
+    } finally {
+      for (const t of uiTimers) clearTimeout(t);
+      uiTimers.clear();
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+// =========================================================================
+// P2 #15: 远程端选中回复文本 Quote 引用追问
+// =========================================================================
+test('P2 #15: 选中助手回复弹出 Quote 引用入口、挂载引用条、跨会话隔离与发送拼装清理', async () => {
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote.js');
+  const html = remoteMod.buildMobileAppHtml();
+  const cssMatch = html.match(/<style>([\s\S]*?)<\/style>/);
+  const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+  const mainMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(cssMatch && bodyMatch && mainMatch);
+  assert.doesNotThrow(() => new Function(mainMatch[1]), 'mobile-remote 客户端脚本必须无语法错误');
+
+  assert.ok(cssMatch[1].includes('.quote-pop-btn{') && cssMatch[1].includes('.quote-bar{'));
+  assert.ok(cssMatch[1].includes('.msg.user .msg-user-quote{') && cssMatch[1].includes('.msg.user .msg-user-body{'));
+  assert.ok(cssMatch[1].includes('var(--accent-bg)') && cssMatch[1].includes('var(--accent-border)'));
+  assert.ok(bodyMatch[1].includes('id="quote-pop-btn"') && bodyMatch[1].includes('id="quote-bar"'));
+
+  const snapA = {
+    ok: true,
+    sessionId: 'conv-a',
+    currentProjectId: 'proj-a',
+    currentProjectName: 'ProjA',
+    projects: [{ id: 'proj-a', name: 'ProjA', conversationCount: 2, lastConvUpdatedAt: Date.now() }],
+    conversations: [
+      { id: 'conv-a', title: 'Conv A', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() },
+      { id: 'conv-b', title: 'Conv B', projectId: 'proj-a', active: false, status: 'idle', updatedAt: Date.now() - 1000 }
+    ],
+    messages: [
+      { role: 'user', text: 'sample prompt a' },
+      { role: 'assistant', text: 'First reply line\nSecond reply line', thoughtText: 'internal thought summary' },
+      { role: 'assistant', text: 'Second assistant turn with code:\n```js\nconst a = 1;\n```' }
+    ]
+  };
+  const snapB = {
+    ok: true,
+    sessionId: 'conv-b',
+    currentProjectId: 'proj-a',
+    currentProjectName: 'ProjA',
+    projects: snapA.projects,
+    conversations: snapA.conversations.map((c) => ({ ...c, active: c.id === 'conv-b' })),
+    messages: [
+      { role: 'user', text: 'sample prompt b' },
+      { role: 'assistant', text: 'Another reply in conv B' }
+    ]
+  };
+
+  let curActiveId = 'conv-a';
+  let sendFailNext = false;
+  let holdSendPromise = null;
+  let holdBtwPromise = null;
+  let pointerCoarseMode = true;
+  let mockRect = { left: 40, right: 240, top: 220, bottom: 260, width: 200, height: 40 };
+  const sentPayloads = [];
+  const sentBtwPayloads = [];
+
+  const envUi = createDomEnv();
+  const uiTimers = new Set();
+  const sessMap = new Map();
+  const sessStorage = {
+    getItem: (k) => (sessMap.has(String(k)) ? sessMap.get(String(k)) : null),
+    setItem: (k, v) => { sessMap.set(String(k), String(v)); },
+    removeItem: (k) => { sessMap.delete(String(k)); },
+    clear: () => { sessMap.clear(); }
+  };
+  envUi.doc.body.innerHTML = bodyMatch[1];
+  envUi.win.innerWidth = 390;
+  envUi.win.innerHeight = 844;
+  envUi.win.matchMedia = (q) => ({ matches: pointerCoarseMode && String(q).includes('pointer: coarse'), addEventListener() {}, removeEventListener() {} });
+  envUi.win.AbortController = AbortController;
+  envUi.win.location = { pathname: '/', search: '?token=testtok', protocol: 'http:', reload() {} };
+  envUi.win.history = { replaceState() {} };
+  envUi.win.sessionStorage = sessStorage;
+
+  let mockSel = { isCollapsed: true, rangeCount: 0, toString: () => '', getRangeAt: () => null, removeAllRanges() { mockSel.isCollapsed = true; mockSel.rangeCount = 0; } };
+  envUi.win.getSelection = () => mockSel;
+
+  envUi.sandbox.location = envUi.win.location;
+  envUi.sandbox.history = envUi.win.history;
+  envUi.sandbox.sessionStorage = sessStorage;
+  envUi.sandbox.AbortController = AbortController;
+  envUi.sandbox.URLSearchParams = URLSearchParams;
+  envUi.sandbox.FileReader = class MockFileReader {
+    readAsDataURL(file) {
+      setTimeout(() => {
+        this.result = 'data:' + (file?.type || 'text/plain') + ';base64,c2FtcGxl';
+        if (typeof this.onload === 'function') this.onload();
+      }, 1);
+    }
+  };
+  envUi.sandbox.setTimeout = (fn, ms) => {
+    const t = setTimeout(() => { uiTimers.delete(t); fn(); }, Math.min(Number(ms) || 0, 25));
+    uiTimers.add(t);
+    return t;
+  };
+  envUi.sandbox.clearTimeout = (t) => { uiTimers.delete(t); clearTimeout(t); };
+  envUi.sandbox.fetch = async (rawUrl, reqInit) => {
+    const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+    const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+    if (u.pathname === '/api/snapshot') {
+      const qCid = u.searchParams.get('conversationId') || curActiveId;
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => (qCid === 'conv-b' ? snapB : snapA) };
+    }
+    if (u.pathname === '/api/side-questions') {
+      const body = JSON.parse(String(reqInit?.body || '{}'));
+      if (holdBtwPromise) {
+        const p = holdBtwPromise;
+        holdBtwPromise = null;
+        await p;
+      }
+      sentBtwPayloads.push(body);
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, id: 'sq-1', title: 'btw' }) };
+    }
+    if (u.pathname === '/api/action') {
+      const body = JSON.parse(String(reqInit?.body || '{}'));
+      if (body.action === 'upload-image') {
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, name: body.name }) };
+      }
+      if (body.action === 'switch-conversation') {
+        curActiveId = body.id;
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, snapshot: curActiveId === 'conv-b' ? snapB : snapA }) };
+      }
+      if (body.action === 'send') {
+        if (holdSendPromise) {
+          const p = holdSendPromise;
+          holdSendPromise = null;
+          await p;
+        }
+        sentPayloads.push({ convId: curActiveId, text: body.text });
+        if (sendFailNext) {
+          sendFailNext = false;
+          return { ok: false, status: 500, headers: jsonHeaders, json: async () => ({ ok: false, error: 'send failed' }) };
+        }
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, snapshot: curActiveId === 'conv-b' ? snapB : snapA }) };
+      }
+    }
+    return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+  };
+
+  try {
+    vm.runInContext(mainMatch[1], envUi.sandbox);
+    await new Promise((r) => setTimeout(r, 50));
+
+    const msgRoot = envUi.doc.getElementById('messages');
+    const popBtn = envUi.doc.getElementById('quote-pop-btn');
+    const quoteBar = envUi.doc.getElementById('quote-bar');
+    const inputEl = envUi.doc.getElementById('input');
+    const sendBtn = envUi.doc.getElementById('btn-send');
+    assert.ok(msgRoot && popBtn && quoteBar && inputEl && sendBtn);
+    assert.equal(popBtn.hidden, true);
+    assert.equal(quoteBar.hidden, true);
+
+    const dockEl = envUi.doc.querySelector('.composer-dock');
+    assert.ok(dockEl);
+    dockEl.getBoundingClientRect = () => ({ top: 700, bottom: 844, left: 0, right: envUi.win.innerWidth });
+    popBtn.offsetWidth = 104;
+    popBtn.offsetHeight = 34;
+
+    const msgNodes = Array.from(msgRoot.querySelectorAll('.msg'));
+    const userMsgEl = msgNodes.find((el) => el.classList.contains('user'));
+    const assistantEls = msgNodes.filter((el) => el.classList.contains('assistant'));
+    const assistantEl = assistantEls[0];
+    const assistantEl2 = assistantEls[1];
+    const assistantBodyEl = assistantEl?.querySelector('.md-body');
+    const assistantBodyEl2 = assistantEl2?.querySelector('.md-body');
+    const copyBtnEl = assistantEl?.querySelector('.msg-copy-btn');
+    const codeCopyBarEl = assistantEl2?.querySelector('.code-copy-bar');
+    assert.ok(userMsgEl && assistantBodyEl && assistantBodyEl2 && copyBtnEl && codeCopyBarEl);
+
+    const setMockSelection = (startEl, text, opts = {}) => {
+      const endEl = opts.endEl || startEl;
+      const hitSet = new Set(opts.intersects || []);
+      const rect = opts.rect || mockRect;
+      const range = {
+        startContainer: startEl,
+        endContainer: endEl,
+        intersectsNode: (n) => hitSet.has(n),
+        getBoundingClientRect: () => rect,
+        getClientRects: () => ([rect])
+      };
+      mockSel = {
+        isCollapsed: !text,
+        rangeCount: text ? 1 : 0,
+        toString: () => text,
+        getRangeAt: () => range,
+        removeAllRanges() {
+          mockSel.isCollapsed = true;
+          mockSel.rangeCount = 0;
+        }
+      };
+    };
+
+    // 1. 选中用户消息、复制按钮、跨消息选区、或中间穿过禁选元素（代码复制条/思考区）均不得弹出引用浮窗
+    setMockSelection(userMsgEl, 'sample prompt a');
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(popBtn.hidden, true, '选中用户消息不得弹出 Quote 入口');
+
+    setMockSelection(copyBtnEl, '复制');
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(popBtn.hidden, true, '选中复制按钮不得弹出 Quote 入口');
+
+    setMockSelection(assistantBodyEl, 'cross message span', { endEl: assistantBodyEl2 });
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(popBtn.hidden, true, '跨两条助手消息的选区不得弹出 Quote 入口');
+
+    setMockSelection(assistantBodyEl2, 'crossed copy bar', { intersects: [codeCopyBarEl] });
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(popBtn.hidden, true, '同一条回复中选区穿过 .code-copy-bar 等禁选控件时不得弹出 Quote 入口');
+
+    // 2. 移动端长选区与靠近底部输入框避让原生菜单；桌面端优先上方、贴顶自动下翻
+    pointerCoarseMode = true;
+    envUi.win.innerWidth = 390;
+    setMockSelection(assistantBodyEl, 'mobile normal', { rect: { left: 40, right: 240, top: 220, bottom: 260, width: 200, height: 40 } });
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(popBtn.hidden, false);
+    assert.ok(parseInt(popBtn.style.top, 10) >= 270, '触控移动端正常选区应放置在选区下方避开原生菜单');
+
+    setMockSelection(assistantBodyEl, 'mobile near composer long', { rect: { left: 30, right: 350, top: 180, bottom: 685, width: 320, height: 505 } });
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    assert.ok(parseInt(popBtn.style.top, 10) < 180 && parseInt(popBtn.style.top, 10) >= 54, '移动端长选区底部贴近 composer-dock 时应自动翻至选区上方不遮挡');
+
+    pointerCoarseMode = false;
+    envUi.win.innerWidth = 1280;
+    setMockSelection(assistantBodyEl, 'desktop normal', { rect: { left: 200, right: 500, top: 240, bottom: 280, width: 300, height: 40 } });
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    assert.ok(parseInt(popBtn.style.top, 10) < 240, '桌面端正常选区应放在选区上方');
+
+    setMockSelection(assistantBodyEl, 'desktop near top', { rect: { left: 200, right: 500, top: 20, bottom: 48, width: 300, height: 28 } });
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    assert.ok(parseInt(popBtn.style.top, 10) >= 54, '桌面端选区贴近顶栏时应自动下翻避让顶栏');
+
+    // 3. 选中助手回复正文后点击挂载至输入框上方：先清选区再聚焦输入框并移光标至末尾，同步持久化至 sessionStorage
+    setMockSelection(assistantBodyEl, 'First reply line\nSecond reply line');
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(popBtn.hidden, false, '选中助手回复后应展示引用追问悬浮按钮');
+
+    const focusOrder = [];
+    inputEl.value = 'pre';
+    const origClearSel = mockSel.removeAllRanges;
+    mockSel.removeAllRanges = () => {
+      focusOrder.push('clearSel');
+      origClearSel();
+    };
+    inputEl.focus = () => { focusOrder.push('focus'); };
+    inputEl.setSelectionRange = (s, e) => { focusOrder.push(`caret:${s}:${e}`); };
+    popBtn.click();
+    assert.deepEqual(focusOrder, ['clearSel', 'focus', 'caret:3:3'], '点击引用追问必须先清空正文选区再 focus 输入框并将光标置尾，防止 iOS 丢光标');
+    inputEl.value = '';
+    mockSel.removeAllRanges = origClearSel;
+
+    assert.equal(popBtn.hidden, true, '点击引用后悬浮按钮应隐藏');
+    assert.equal(quoteBar.hidden, false, '引用条应挂载显示');
+    assert.ok(quoteBar.textContent.includes('First reply line'), '引用条应显示选中正文预览');
+    assert.equal(sendBtn.disabled, false, '存在引用内容时即使输入框为空也可发送');
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_quote_v1:conv-a'), 'First reply line\nSecond reply line', '引用状态必须持久化写入 sessionStorage');
+
+    // 验证页面刷新重启后自动从 sessionStorage 恢复当前会话的引用条与草稿
+    {
+      const reloadEnv = createDomEnv();
+      reloadEnv.doc.body.innerHTML = bodyMatch[1];
+      reloadEnv.win.innerWidth = 390;
+      reloadEnv.win.innerHeight = 844;
+      reloadEnv.win.matchMedia = envUi.win.matchMedia;
+      reloadEnv.win.AbortController = AbortController;
+      reloadEnv.win.location = envUi.win.location;
+      reloadEnv.win.history = envUi.win.history;
+      reloadEnv.win.sessionStorage = sessStorage;
+      reloadEnv.sandbox.location = envUi.win.location;
+      reloadEnv.sandbox.history = envUi.win.history;
+      reloadEnv.sandbox.AbortController = AbortController;
+      reloadEnv.sandbox.URLSearchParams = URLSearchParams;
+      reloadEnv.sandbox.sessionStorage = sessStorage;
+      sessStorage.setItem('ag_remote_conv_id_v1', 'conv-a');
+      reloadEnv.sandbox.setTimeout = envUi.sandbox.setTimeout;
+      reloadEnv.sandbox.clearTimeout = envUi.sandbox.clearTimeout;
+      reloadEnv.sandbox.fetch = envUi.sandbox.fetch;
+      vm.runInContext(mainMatch[1], reloadEnv.sandbox);
+      await new Promise((r) => setTimeout(r, 40));
+      const reloadedBar = reloadEnv.doc.getElementById('quote-bar');
+      assert.equal(reloadedBar.hidden, false, '刷新后应从 sessionStorage 恢复当前会话引用条');
+      assert.ok(reloadedBar.textContent.includes('First reply line'));
+    }
+
+    // 4. 切换对话隔离（在 conv-b 设置独立引用 B 与草稿 B），发送中切换对话校验失败保留与成功精准清理
+    const convBBtn = envUi.doc.querySelector('[data-cid="conv-b"]');
+    assert.ok(convBBtn);
+    convBBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(quoteBar.hidden, true, '切换到无引用的 conv-b 后引用条应自动隐藏');
+
+    // 在 conv-b 添加引用 B 与草稿 B
+    const bAssistantEl = envUi.doc.querySelector('.msg.assistant .md-body');
+    setMockSelection(bAssistantEl, 'Quote from conv B');
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    popBtn.click();
+    inputEl.value = 'Draft B';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    assert.equal(quoteBar.hidden, false);
+
+    // 切回 conv-a：恢复 Quote A，输入追问 A，发送途中切换到 conv-b
+    envUi.doc.querySelector('[data-cid="conv-a"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(quoteBar.textContent.includes('First reply line'), '切回 conv-a 后原引用条应自动恢复');
+    inputEl.value = 'Explain detail';
+
+    // 先验证发送失败 + 发送途中切换会话：conv-b 不受影响，切回 conv-a 保留 Quote A 重试
+    let releaseHoldSend;
+    holdSendPromise = new Promise((r) => { releaseHoldSend = r; });
+    sendFailNext = true;
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    envUi.doc.querySelector('[data-cid="conv-b"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    releaseHoldSend();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(quoteBar.textContent.includes('Quote from conv B'), 'conv-a 发送失败回包不得冲掉当前视图 conv-b 的引用 B');
+
+    envUi.doc.querySelector('[data-cid="conv-a"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(quoteBar.hidden, false, '发送失败保留 conv-a 的引用条以便重试');
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_quote_v1:conv-a'), 'First reply line\nSecond reply line');
+
+    // 再验证发送成功 + 发送途中切换会话：conv-a 引用/草稿清零，但 conv-b 的 Quote B 与 Draft B 完好
+    holdSendPromise = new Promise((r) => { releaseHoldSend = r; });
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    envUi.doc.querySelector('[data-cid="conv-b"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    releaseHoldSend();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(sentPayloads[sentPayloads.length - 1]?.text, '> First reply line\n> Second reply line\n\nExplain detail');
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_quote_v1:conv-a'), null, 'conv-a 发送成功后应精确清除自身引用持久化');
+    assert.ok(quoteBar.textContent.includes('Quote from conv B'), 'conv-a 发送成功回包不得误清当前查看中的 conv-b 引用 B');
+    assert.equal(inputEl.value, 'Draft B', 'conv-a 发送成功不得清空 conv-b 草稿');
+
+    // 5. Quote + /btw 联动组合验证（未修改已发送引用时成功清除，等待期间挂载新引用则保留）
+    inputEl.value = '/btw clarify step 2';
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(sentBtwPayloads[sentBtwPayloads.length - 1]?.text, '> Quote from conv B\n\nclarify step 2', 'Quote 与 /btw 联动发送应自动带入引用块');
+    assert.equal(quoteBar.hidden, true, '/btw 发送成功后未挂载新引用应清除当前引用条');
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_quote_v1:conv-b'), null, '/btw 未修改已发送引用应清除 sessionStorage');
+
+    // 5b. 同一会话延迟回包（普通发送）：发送 Quote A，等待期间挂载 Quote B，回包后 B 的引用条、Map 与 sessionStorage 均须保留
+    const convBAssistantEl = envUi.doc.querySelector('.msg.assistant .md-body');
+    setMockSelection(convBAssistantEl, 'Old Quote A');
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    popBtn.click();
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_quote_v1:conv-b'), 'Old Quote A');
+
+    inputEl.value = 'Follow A';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    let releaseDelayedNormal;
+    holdSendPromise = new Promise((r) => { releaseDelayedNormal = r; });
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    setMockSelection(convBAssistantEl, 'New Quote B');
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    popBtn.click();
+    inputEl.value = 'Follow B';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    assert.equal(quoteBar.hidden, false);
+    assert.ok(quoteBar.textContent.includes('New Quote B'));
+
+    releaseDelayedNormal();
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(quoteBar.hidden, false, '普通发送等待期间新挂载的 Quote B 在回包后不得被清空');
+    assert.ok(quoteBar.textContent.includes('New Quote B'), '普通发送延迟回包后引用条应继续展示 Quote B');
+    assert.equal(inputEl.value, 'Follow B', '普通发送等待期间输入的新追问草稿在回包后不得被清空');
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_quote_v1:conv-b'), 'New Quote B', '普通发送延迟回包后 sessionStorage 必须保留 Quote B');
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_draft_v1:conv-b'), 'Follow B', '普通发送延迟回包后 sessionStorage 必须保留新草稿 Follow B');
+    envUi.doc.querySelector('[data-cid="conv-a"]').click();
+    await new Promise((r) => setTimeout(r, 35));
+    envUi.doc.querySelector('[data-cid="conv-b"]').click();
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(quoteBar.hidden, false, '切离再切回 conv-b 仍能同时恢复 Quote B 与新追问草稿');
+    assert.ok(quoteBar.textContent.includes('New Quote B'));
+    assert.equal(inputEl.value, 'Follow B');
+
+    // 5c. 同一会话延迟回包（/btw 发送）：发送 Quote B，等待期间挂载 Quote C，回包后 C 的引用条、Map 与 sessionStorage 均须保留
+    inputEl.value = '/btw ask about B';
+    let releaseDelayedBtw;
+    holdBtwPromise = new Promise((r) => { releaseDelayedBtw = r; });
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    setMockSelection(convBAssistantEl, 'After BTW Quote C');
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    popBtn.click();
+    assert.equal(quoteBar.hidden, false);
+    assert.ok(quoteBar.textContent.includes('After BTW Quote C'));
+
+    releaseDelayedBtw();
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(sentBtwPayloads[sentBtwPayloads.length - 1]?.text, '> New Quote B\n\nask about B');
+    assert.equal(quoteBar.hidden, false, '/btw 等待期间新挂载的 Quote C 在回包后不得被 clearOrigBtwInput 清空');
+    assert.ok(quoteBar.textContent.includes('After BTW Quote C'));
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_quote_v1:conv-b'), 'After BTW Quote C', '/btw 延迟回包后 sessionStorage 必须保留 Quote C');
+    envUi.doc.querySelector('[data-cid="conv-a"]').click();
+    await new Promise((r) => setTimeout(r, 35));
+    envUi.doc.querySelector('[data-cid="conv-b"]').click();
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(quoteBar.hidden, false, '切离再切回 conv-b 仍能从 Map 恢复 Quote C');
+    assert.ok(quoteBar.textContent.includes('After BTW Quote C'));
+
+    // 验证未修改的已发送引用 C 与未修改草稿正常送出后彻底清空 Map/UI/sessionStorage
+    inputEl.value = 'Confirm C';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(sentPayloads[sentPayloads.length - 1]?.text, '> After BTW Quote C\n\nConfirm C');
+    assert.equal(quoteBar.hidden, true, '未修改的已发送引用 C 成功后应清空引用条');
+    assert.equal(inputEl.value, '', '未修改的已发送草稿成功后应清空输入框');
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_quote_v1:conv-b'), null, '未修改的已发送引用 C 成功后应清除 sessionStorage');
+    assert.equal(envUi.sandbox.sessionStorage.getItem('ag_remote_draft_v1:conv-b'), null, '未修改的已发送草稿成功后应清除 sessionStorage 草稿');
+
+    // 6. Quote + 附件上传组合 + 跨会话隔离与发送清理
+    setMockSelection(envUi.doc.querySelector('.msg.assistant .md-body'), 'Quote with attachment');
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    popBtn.click();
+    assert.equal(quoteBar.hidden, false);
+
+    const imgInp = envUi.doc.getElementById('img-input');
+    const attachHint = envUi.doc.getElementById('attach-hint');
+    imgInp.files = [{ name: 'sample.txt', type: 'text/plain', size: 6 }];
+    imgInp.onchange?.({ target: imgInp });
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(attachHint.hidden, false, '存在引用时附件上传条应正常共显');
+    assert.equal(quoteBar.hidden, false, '上传附件不得覆盖或清除已挂载引用条');
+
+    // 切到 conv-a 时引用与附件均隔离隐藏，切回 conv-b 后同时恢复，再空输入框发送合并结果
+    envUi.doc.querySelector('[data-cid="conv-a"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(quoteBar.hidden, true);
+    assert.equal(attachHint.hidden, true);
+    envUi.doc.querySelector('[data-cid="conv-b"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(quoteBar.hidden, false);
+    assert.equal(attachHint.hidden, false);
+
+    inputEl.value = '';
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(sentPayloads[sentPayloads.length - 1]?.text, '> Quote with attachment\n\n请查看附件', 'Quote + 附件空正文发送应自动合并默认附件提示词');
+    assert.equal(quoteBar.hidden, true, 'Quote + 附件发送成功后应清空引用条');
+    assert.equal(attachHint.hidden, true, 'Quote + 附件发送成功后应清空附件条');
+
+    // 7. 支持点 x 取消引用
+    setMockSelection(envUi.doc.querySelector('.msg.assistant .md-body'), 'Another quoted line');
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 35));
+    popBtn.click();
+    assert.equal(quoteBar.hidden, false);
+    envUi.doc.getElementById('quote-bar-clear').click();
+    assert.equal(quoteBar.hidden, true, '点击取消按钮应清除当前引用');
+
+    // 8. 紫色用户气泡渲染结构化引用小卡片，普通消息不误判
+    snapB.messages.push({ role: 'user', text: '> Quoted line 1\n> Quoted line 2\n\nFollow up body' });
+    envUi.doc.querySelector('[data-cid="conv-a"]').click();
+    await new Promise((r) => setTimeout(r, 35));
+    envUi.doc.querySelector('[data-cid="conv-b"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    const userBubbles = Array.from(msgRoot.querySelectorAll('.msg')).filter((el) => el.classList.contains('user'));
+    const plainBubble = userBubbles.find((el) => (el.textContent || '').includes('sample prompt b'));
+    const quotedBubble = userBubbles.find((el) => (el.textContent || '').includes('Follow up body'));
+    assert.ok(plainBubble && !plainBubble.querySelector('.msg-user-quote'), '普通用户消息不得误渲染引用卡片');
+    assert.ok(quotedBubble, '应渲染带引用追问的用户消息气泡');
+    const uqCard = quotedBubble.querySelector('.msg-user-quote');
+    const uqLabel = quotedBubble.querySelector('.msg-user-quote-label');
+    const uqText = quotedBubble.querySelector('.msg-user-quote-text');
+    const uqBody = quotedBubble.querySelector('.msg-user-body');
+    assert.ok(uqCard && uqLabel && uqText && uqBody, '含前导引用块的用户消息应拆分为引用卡片与正文');
+    assert.equal(uqLabel.textContent, '引用回复');
+    assert.equal(uqText.textContent, 'Quoted line 1\nQuoted line 2');
+    assert.equal(uqBody.textContent, 'Follow up body');
+
+    // 9. 验证桌面端 fillComposerText 写入多行引用块时走 Lexical LBNode 分行而不被 execCommand 吞换行
+    const overlaySrc = fs.readFileSync(path.join(__dirname, '..', 'ag-enhancer-overlay.js'), 'utf8');
+    const fcStart = overlaySrc.indexOf('  async function fillComposerText(');
+    const fcEnd = overlaySrc.indexOf('  function findComposerSendButton(', fcStart);
+    assert.ok(fcStart >= 0 && fcEnd > fcStart);
+    const appendedNodes = [];
+    let execCalledForInsert = false;
+    class PNode { constructor() { this.children = []; } append(c) { this.children.push(c); appendedNodes.push(c); } selectEnd() {} }
+    class TNode { constructor(t) { this.type = 'text'; this.text = t; } }
+    class LBNode { constructor() { this.type = 'linebreak'; } }
+    const fakeRoot = { clear() {}, append(p) { appendedNodes.push(p); } };
+    const fakeLex = {
+      _nodes: new Map([['paragraph', { klass: PNode }], ['text', { klass: TNode }], ['linebreak', { klass: LBNode }]]),
+      getEditorState: () => ({ _nodeMap: new Map([['root', fakeRoot]]) }),
+      update: (fn) => fn()
+    };
+    const fakeEd = { __lexicalEditor: fakeLex, textContent: '', focus() {}, querySelector: () => null };
+    const fcSandbox = {
+      BUILTIN_SLASH_COMMAND_RE: /^\/([a-z0-9_-]+)$/i,
+      getComposerEditor: () => fakeEd,
+      showQuickToast: () => {},
+      tr: (s) => s,
+      document: {
+        querySelector: () => fakeEd,
+        execCommand: (cmd) => { if (cmd === 'insertText') execCalledForInsert = true; return true; },
+        createRange: () => ({ selectNodeContents() {}, collapse() {} })
+      },
+      window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+      setTimeout,
+      Promise,
+      InputEvent: function() {}
+    };
+    vm.runInNewContext(overlaySrc.slice(fcStart, fcEnd) + '\nglobalThis.__fillComposerText = fillComposerText;', fcSandbox);
+    await fcSandbox.__fillComposerText('> line1\n\nline2');
+    assert.equal(execCalledForInsert, false, '多行引用正文存在 Lexical 节点时不得调用会吞换行的 execCommand(insertText)');
+    assert.deepEqual(
+      appendedNodes.filter((n) => n.type === 'text' || n.type === 'linebreak').map((n) => n.type + (n.text ? ':' + n.text : '')),
+      ['text:> line1', 'linebreak', 'linebreak', 'text:line2'],
+      'fillComposerText 必须精确保留空行与换行结构'
+    );
+  } finally {
+    for (const t of uiTimers) clearTimeout(t);
+    uiTimers.clear();
+  }
+});
+
+// =========================================================================
+// 远程端 Markdown 有序列表空行断号修复回归（服务端 & 客户端）
+// =========================================================================
+test('远程端 Markdown 有序列表支持空行松散列表不断号，被代码块或段落分隔时保留 <ol start="N">', async () => {
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote.js');
+
+  const looseMd = [
+    '1. First item',
+    '   - Sub bullet A',
+    '',
+    '2. Second item',
+    '   - Sub bullet B',
+    '',
+    '3. Third item'
+  ].join('\n');
+
+  const splitMd = [
+    '1. Step one',
+    '',
+    '```js',
+    'const sample = 1;',
+    '```',
+    '',
+    '2. Step two',
+    '',
+    'Paragraph break',
+    '',
+    '5. Step five'
+  ].join('\n');
+
+  const zeroMd = '0. Zero item\n1. One item';
+
+  // 1. 服务端 renderSafeMarkdownToHtml 校验
+  const srvLoose = remoteMod.renderSafeMarkdownToHtml(looseMd);
+  assert.equal((srvLoose.match(/<ol\b/g) || []).length, 1, '服务端：空行分隔的松散有序列表必须合并为单个 <ol>');
+  assert.equal((srvLoose.match(/<ul>/g) || []).length, 2, '服务端：子无序列表应正确嵌套在对应有序列表项内');
+  assert.ok(srvLoose.includes('First item') && srvLoose.includes('Second item') && srvLoose.includes('Third item'));
+
+  const srvSplit = remoteMod.renderSafeMarkdownToHtml(splitMd);
+  assert.ok(srvSplit.includes('<ol><li>Step one</li></ol>'), '服务端：第一段有序列表从 1 开始不输出多余 start');
+  assert.ok(srvSplit.includes('<ol start="2"><li>Step two</li></ol>'), '服务端：被代码块隔断后的第 2 项应保留 start="2"');
+  assert.ok(srvSplit.includes('<ol start="5"><li>Step five</li></ol>'), '服务端：被段落隔断后的第 5 项应保留 start="5"');
+
+  const srvZero = remoteMod.renderSafeMarkdownToHtml(zeroMd);
+  assert.ok(srvZero.includes('<ol start="0"><li>Zero item</li><li>One item</li></ol>'), '服务端：从 0 开始的有序列表应输出 start="0"');
+
+  // 2. 客户端内联 renderMarkdownSafe 校验（通过真实前端快照渲染）
+  const html = remoteMod.buildMobileAppHtml();
+  const mainMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+  assert.ok(mainMatch && bodyMatch);
+  assert.doesNotThrow(() => new Function(mainMatch[1]));
+
+  const envUi = createDomEnv();
+  const uiTimers = new Set();
+  const uiIntervals = new Set();
+  let stopped = false;
+  envUi.doc.body.innerHTML = bodyMatch[1];
+  envUi.win.AbortController = AbortController;
+  envUi.win.location = { pathname: '/', search: '?token=testtok', protocol: 'http:', reload() {} };
+  envUi.win.history = { replaceState() {} };
+  envUi.sandbox.location = envUi.win.location;
+  envUi.sandbox.history = envUi.win.history;
+  envUi.sandbox.AbortController = AbortController;
+  envUi.sandbox.URLSearchParams = URLSearchParams;
+  envUi.sandbox.setTimeout = (fn, ms) => {
+    if (stopped) return 0;
+    const t = setTimeout(() => { uiTimers.delete(t); if (!stopped) fn(); }, Math.min(Number(ms) || 0, 20));
+    uiTimers.add(t);
+    return t;
+  };
+  envUi.sandbox.clearTimeout = (t) => { uiTimers.delete(t); clearTimeout(t); };
+  envUi.sandbox.setInterval = (fn, ms) => {
+    if (stopped) return 0;
+    const t = setInterval(() => { if (!stopped) fn(); }, Math.max(20, Number(ms) || 20));
+    uiIntervals.add(t);
+    return t;
+  };
+  envUi.sandbox.clearInterval = (t) => { uiIntervals.delete(t); clearInterval(t); };
+  const clientSnap = {
+    ok: true,
+    sessionId: 'conv-ol',
+    projects: [{ id: 'proj-a', name: 'ProjA', conversationCount: 1, lastConvUpdatedAt: Date.now() }],
+    conversations: [{ id: 'conv-ol', title: 'OL Test', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() }],
+    messages: [
+      { role: 'assistant', text: looseMd },
+      { role: 'assistant', text: splitMd },
+      { role: 'assistant', text: zeroMd }
+    ]
+  };
+  envUi.sandbox.fetch = async (rawUrl) => {
+    const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+    const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+    if (u.pathname === '/api/snapshot') {
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => clientSnap };
+    }
+    return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+  };
+
+  try {
+    vm.runInContext(mainMatch[1], envUi.sandbox);
+    await new Promise((r) => setTimeout(r, 45));
+    const fullMsgsHtml = envUi.doc.getElementById('messages').innerHTML || '';
+    assert.ok(fullMsgsHtml.includes('<ol><li>First item'), '客户端实时界面渲染应将松散有序列表合并输出');
+    assert.ok(fullMsgsHtml.includes('<ol start="2"><li>Step two</li></ol>'), '客户端实时界面渲染应保留 start="2"');
+    assert.ok(fullMsgsHtml.includes('<ol start="5"><li>Step five</li></ol>'), '客户端实时界面渲染应保留 start="5"');
+    assert.ok(fullMsgsHtml.includes('<ol start="0"><li>Zero item</li><li>One item</li></ol>'), '客户端实时界面渲染应保留 start="0"');
+    assert.equal((fullMsgsHtml.match(/<ol\b/g) || []).length, 5, '客户端：松散列表(1) + 隔断列表(3) + 0起列表(1) 共 5 个 <ol>');
+    assert.equal((fullMsgsHtml.match(/<ul><li>Sub bullet [AB]<\/li><\/ul>/g) || []).length, 2, '客户端：2 个 nested 子列表应嵌套在对应项内');
+  } finally {
+    stopped = true;
+    for (const t of uiTimers) clearTimeout(t);
+    for (const iv of uiIntervals) clearInterval(iv);
+    uiTimers.clear();
+    uiIntervals.clear();
+  }
+});
+
+// =========================================================================
+// #65: 左侧边栏会话支持复制会话 ID
+// =========================================================================
+test('P1 #65: 左侧边栏会话操作菜单支持复制会话 ID（桌面弹出层 / 手机底部面板 / 归档视图 / 剪贴板降级与失败提示）', async () => {
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote.js');
+  const html = remoteMod.buildMobileAppHtml({ deviceName: 'DemoHost' });
+  const mainMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+  assert.ok(mainMatch && bodyMatch);
+  assert.doesNotThrow(() => new vm.Script(mainMatch[1], { filename: 'mobile-copy-id.js' }));
+
+  const longCid = 'conv-demo-uuid-1234567890abcdef';
+  const shortCid = 'conv-demo-1';
+  const archCid = 'conv-arch-demo-99';
+
+  const setupCopyEnv = ({ desktop = true, secureContext = true, writeTextImpl = null, execCommandImpl = null }) => {
+    const envUi = createDomEnv();
+    const uiTimers = new Set();
+    const uiIntervals = new Set();
+    let stopped = false;
+    envUi.doc.body.innerHTML = bodyMatch[1];
+    envUi.win.innerWidth = desktop ? 1280 : 390;
+    envUi.win.innerHeight = desktop ? 800 : 844;
+    envUi.win.isSecureContext = secureContext;
+    envUi.win.AbortController = AbortController;
+    envUi.win.location = { pathname: '/', search: '?token=testtok', protocol: secureContext ? 'https:' : 'http:', reload() {} };
+    envUi.win.history = { replaceState() {} };
+    envUi.win.getSelection = () => ({ rangeCount: 0, toString: () => '', removeAllRanges() {}, addRange() {} });
+    envUi.win.matchMedia = (q) => ({
+      matches: desktop
+        ? /hover:\s*hover/.test(q) && /pointer:\s*fine/.test(q) || /min-width:\s*860/.test(q) || /min-width:\s*1180/.test(q)
+        : /pointer:\s*coarse/.test(q) || /hover:\s*none/.test(q),
+      media: q,
+      addEventListener() {},
+      addListener() {}
+    });
+    if (writeTextImpl) {
+      envUi.win.navigator.clipboard = { writeText: writeTextImpl };
+    }
+    const createdTextareas = [];
+    const origCreateEl = envUi.doc.createElement.bind(envUi.doc);
+    envUi.doc.createElement = (tag) => {
+      const el = origCreateEl(tag);
+      if (String(tag).toLowerCase() === 'textarea') {
+        el.focus = () => {};
+        el.select = () => {};
+        el.setSelectionRange = () => {};
+        createdTextareas.push(el);
+      }
+      return el;
+    };
+    if (execCommandImpl) {
+      envUi.doc.execCommand = (cmd) => execCommandImpl(cmd, createdTextareas[createdTextareas.length - 1]);
+    }
+    Object.assign(envUi.sandbox, {
+      location: envUi.win.location,
+      history: envUi.win.history,
+      AbortController,
+      URLSearchParams,
+      setTimeout: (fn, ms) => {
+        if (stopped) return 0;
+        const t = setTimeout(() => { uiTimers.delete(t); if (!stopped) fn(); }, Math.min(Number(ms) || 0, 20));
+        uiTimers.add(t);
+        return t;
+      },
+      clearTimeout: (t) => { uiTimers.delete(t); clearTimeout(t); },
+      setInterval: (fn, ms) => {
+        if (stopped) return 0;
+        const t = setInterval(() => { if (!stopped) fn(); }, Math.max(20, Number(ms) || 20));
+        uiIntervals.add(t);
+        return t;
+      },
+      clearInterval: (t) => { uiIntervals.delete(t); clearInterval(t); }
+    });
+    const snap = {
+      ok: true,
+      sessionId: longCid,
+      activeConversationId: longCid,
+      currentProjectId: 'proj-a',
+      projects: [{ id: 'proj-a', name: 'ProjA', conversationCount: 2, lastConvUpdatedAt: Date.now() }],
+      conversations: [
+        { id: longCid, title: 'Demo Chat Long', projectId: 'proj-a', projectName: 'ProjA', active: true, status: 'idle', updatedAt: Date.now() },
+        { id: shortCid, title: 'Demo Chat Short', projectId: 'proj-a', projectName: 'ProjA', active: false, status: 'idle', updatedAt: Date.now() - 1000 }
+      ],
+      messages: []
+    };
+    envUi.sandbox.fetch = async (rawUrl) => {
+      const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+      const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+      if (u.pathname === '/api/snapshot') {
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => snap };
+      }
+      if (u.pathname === '/api/conversations') {
+        return {
+          ok: true,
+          status: 200,
+          headers: jsonHeaders,
+          json: async () => ({
+            ok: true,
+            conversations: [{ id: archCid, title: 'Archived Demo', projectId: 'proj-a', projectName: 'ProjA', archived: true, updatedAt: Date.now() - 2000 }],
+            hasMore: false
+          })
+        };
+      }
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+    };
+    const cleanup = () => {
+      stopped = true;
+      for (const t of uiTimers) clearTimeout(t);
+      for (const iv of uiIntervals) clearInterval(iv);
+      uiTimers.clear();
+      uiIntervals.clear();
+    };
+    return { envUi, cleanup };
+  };
+
+  // 1. 桌面端弹出菜单：使用 navigator.clipboard.writeText 复制长会话 ID
+  {
+    const copied = [];
+    const { envUi, cleanup } = setupCopyEnv({
+      desktop: true,
+      secureContext: true,
+      writeTextImpl: async (txt) => { copied.push(String(txt)); }
+    });
+    try {
+      vm.runInContext(mainMatch[1], envUi.sandbox);
+      await new Promise((r) => setTimeout(r, 45));
+
+      const trigger = envUi.doc.querySelector(`[data-conv-more-menu="${longCid}"]`);
+      assert.ok(trigger, '侧边栏对话行应渲染 ⋯ 操作按钮');
+      trigger.click();
+
+      const pop = envUi.doc.getElementById('conv-popover');
+      assert.equal(pop.hidden, false, '桌面端点击 ⋯ 应打开弹出菜单');
+      const copyBtn = pop.querySelector('[data-conv-act="copy-id"]');
+      assert.ok(copyBtn && (copyBtn.textContent || '').includes('复制会话 ID'), '桌面端菜单应包含「复制会话 ID」');
+
+      copyBtn.click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.deepEqual(copied, [longCid], '应将完整会话 ID 原样写入剪贴板');
+      assert.equal(pop.hidden, true, '点击复制后应自动关闭弹出菜单');
+      const toastTxt = String(envUi.doc.getElementById('toast')?.textContent || '');
+      assert.equal(toastTxt, '已复制会话 ID：conv-dem…abcdef', '长 ID 应弹出带缩略预览的复制成功提示');
+
+      // 归档视图菜单同样应包含「复制会话 ID」
+      envUi.doc.getElementById('btn-archived-view').click();
+      await new Promise((r) => setTimeout(r, 45));
+      const archTrigger = envUi.doc.querySelector(`[data-conv-more-menu="${archCid}"]`);
+      assert.ok(archTrigger, '已归档对话行应渲染 ⋯ 按钮');
+      archTrigger.click();
+      const archCopyBtn = pop.querySelector('[data-conv-act="copy-id"]');
+      assert.ok(archCopyBtn && (archCopyBtn.textContent || '').includes('复制会话 ID'), '已归档会话菜单也应支持「复制会话 ID」');
+      archCopyBtn.click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(copied[1], archCid);
+    } finally {
+      cleanup();
+    }
+  }
+
+  // 2. 手机端底部面板 + 非 HTTPS / writeText 拒绝降级 execCommand('copy')
+  {
+    const execCopied = [];
+    const { envUi, cleanup } = setupCopyEnv({
+      desktop: false,
+      secureContext: false,
+      writeTextImpl: async () => { throw new Error('denied'); },
+      execCommandImpl: (cmd, ta) => {
+        execCopied.push({ cmd, value: ta ? ta.value : '' });
+        return cmd === 'copy';
+      }
+    });
+    try {
+      vm.runInContext(mainMatch[1], envUi.sandbox);
+      await new Promise((r) => setTimeout(r, 45));
+
+      const trigger = envUi.doc.querySelector(`[data-conv-more-menu="${shortCid}"]`);
+      assert.ok(trigger);
+      trigger.click();
+
+      const bd = envUi.doc.getElementById('conv-dialog-backdrop');
+      assert.equal(bd.hidden, false, '手机端点击 ⋯ 应打开底部操作面板');
+      assert.ok(bd.querySelector('.conv-action-sheet'), '手机端应渲染 .conv-action-sheet');
+      const copyBtn = bd.querySelector('[data-conv-act="copy-id"]');
+      assert.ok(copyBtn && (copyBtn.textContent || '').includes('复制会话 ID'), '手机端底部面板应包含「复制会话 ID」');
+
+      copyBtn.click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.deepEqual(execCopied, [{ cmd: 'copy', value: shortCid }], '非安全上下文应降级使用 execCommand("copy") 复制完整会话 ID');
+      assert.equal(bd.hidden, true, '点击复制后应自动收起手机端底部面板');
+      assert.equal(envUi.doc.getElementById('toast')?.textContent, '已复制会话 ID：conv-demo-1');
+    } finally {
+      cleanup();
+    }
+  }
+
+  // 3. 剪贴板与降级复制均失败时应弹出错误提示
+  {
+    const { envUi, cleanup } = setupCopyEnv({
+      desktop: true,
+      secureContext: true,
+      writeTextImpl: async () => { throw new Error('blocked'); },
+      execCommandImpl: () => false
+    });
+    try {
+      vm.runInContext(mainMatch[1], envUi.sandbox);
+      await new Promise((r) => setTimeout(r, 45));
+      envUi.doc.querySelector(`[data-conv-more-menu="${shortCid}"]`).click();
+      envUi.doc.getElementById('conv-popover').querySelector('[data-conv-act="copy-id"]').click();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(envUi.doc.getElementById('toast')?.textContent, '复制失败，请检查剪贴板权限');
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+// =========================================================================
+// #66: 手机端输入框占位文案去除快捷键提示
+// =========================================================================
+test('P1 #66: 手机端/触屏设备隐藏输入框快捷键提示，桌面端（含触屏笔记本）保留且支持实时切换', async () => {
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote.js');
+  const html = remoteMod.buildMobileAppHtml({ deviceName: 'DemoHost' });
+  const mainMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+  assert.ok(mainMatch && bodyMatch);
+  assert.doesNotThrow(() => new vm.Script(mainMatch[1], { filename: 'mobile-placeholder-responsive.js' }));
+
+  const runPlaceholderScenario = async ({
+    innerWidth = 1280,
+    innerHeight = 800,
+    pointerFineHover = false,
+    pointerCoarse = false,
+    hoverNone = false,
+    userAgent = 'Macintosh',
+    platform = 'MacIntel',
+    maxTouchPoints = 0
+  }) => {
+    const envUi = createDomEnv();
+    const uiTimers = new Set();
+    const uiIntervals = new Set();
+    let stopped = false;
+    const mqListeners = [];
+    const mqState = { pointerFineHover, pointerCoarse, hoverNone };
+
+    envUi.doc.body.innerHTML = bodyMatch[1];
+    envUi.win.innerWidth = innerWidth;
+    envUi.win.innerHeight = innerHeight;
+    envUi.win.navigator = { userAgent, platform, maxTouchPoints };
+    envUi.win.AbortController = AbortController;
+    envUi.win.location = { pathname: '/', search: '?token=testtok', protocol: 'https:', reload() {} };
+    envUi.win.history = { replaceState() {} };
+    envUi.win.matchMedia = (q) => {
+      const evalMatches = () => {
+        if (/min-width:\s*860/.test(q)) return envUi.win.innerWidth >= 860 && envUi.win.innerHeight > 520 && mqState.pointerFineHover;
+        if (/min-width:\s*1180/.test(q)) return envUi.win.innerWidth >= 1180;
+        if (/hover:\s*hover/.test(q) && /pointer:\s*fine/.test(q)) return mqState.pointerFineHover;
+        if (/pointer:\s*fine/.test(q)) return mqState.pointerFineHover;
+        if (/pointer:\s*coarse/.test(q)) return mqState.pointerCoarse;
+        if (/hover:\s*none/.test(q)) return mqState.hoverNone;
+        return false;
+      };
+      return {
+        get matches() { return evalMatches(); },
+        media: q,
+        addEventListener(evt, fn) { if (evt === 'change' && typeof fn === 'function') mqListeners.push(fn); },
+        addListener(fn) { if (typeof fn === 'function') mqListeners.push(fn); }
+      };
+    };
+    Object.assign(envUi.sandbox, {
+      navigator: envUi.win.navigator,
+      location: envUi.win.location,
+      history: envUi.win.history,
+      AbortController,
+      URLSearchParams,
+      setTimeout: (fn, ms) => {
+        if (stopped) return 0;
+        const t = setTimeout(() => { uiTimers.delete(t); if (!stopped) fn(); }, Math.min(Number(ms) || 0, 20));
+        uiTimers.add(t);
+        return t;
+      },
+      clearTimeout: (t) => { uiTimers.delete(t); clearTimeout(t); },
+      setInterval: (fn, ms) => {
+        if (stopped) return 0;
+        const t = setInterval(() => { if (!stopped) fn(); }, Math.max(20, Number(ms) || 20));
+        uiIntervals.add(t);
+        return t;
+      },
+      clearInterval: (t) => { uiIntervals.delete(t); clearInterval(t); }
+    });
+    envUi.sandbox.fetch = async (rawUrl) => {
+      const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+      const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+      if (u.pathname === '/api/snapshot') {
+        return {
+          ok: true,
+          status: 200,
+          headers: jsonHeaders,
+          json: async () => ({
+            ok: true,
+            sessionId: 'conv-demo-ph',
+            projects: [{ id: 'proj-a', name: 'ProjA', conversationCount: 1, lastConvUpdatedAt: Date.now() }],
+            conversations: [{ id: 'conv-demo-ph', title: 'Demo Chat', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() }],
+            messages: []
+          })
+        };
+      }
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+    };
+
+    try {
+      vm.runInContext(mainMatch[1], envUi.sandbox);
+      await new Promise((r) => setTimeout(r, 35));
+      const getPlaceholders = () => ({
+        main: envUi.doc.getElementById('input').getAttribute('placeholder'),
+        btw: envUi.doc.getElementById('btw-input').getAttribute('placeholder')
+      });
+      const initial = getPlaceholders();
+      return {
+        initial,
+        switchEnv(next) {
+          if (Object.prototype.hasOwnProperty.call(next, 'pointerFineHover')) mqState.pointerFineHover = next.pointerFineHover;
+          if (Object.prototype.hasOwnProperty.call(next, 'pointerCoarse')) mqState.pointerCoarse = next.pointerCoarse;
+          if (Object.prototype.hasOwnProperty.call(next, 'hoverNone')) mqState.hoverNone = next.hoverNone;
+          if (Object.prototype.hasOwnProperty.call(next, 'innerWidth')) envUi.win.innerWidth = next.innerWidth;
+          for (const fn of mqListeners) fn({ matches: true });
+          envUi.win.dispatchEvent({ type: 'resize' });
+          return getPlaceholders();
+        },
+        close() {
+          stopped = true;
+          for (const t of uiTimers) clearTimeout(t);
+          for (const iv of uiIntervals) clearInterval(iv);
+          uiTimers.clear();
+          uiIntervals.clear();
+        }
+      };
+    } catch (err) {
+      stopped = true;
+      for (const t of uiTimers) clearTimeout(t);
+      for (const iv of uiIntervals) clearInterval(iv);
+      throw err;
+    }
+  };
+
+  // 1. 桌面端（含触屏笔记本 maxTouchPoints = 10 及窄桌面窗）保留快捷键后缀
+  const deskTouchLaptop = await runPlaceholderScenario({
+    innerWidth: 720,
+    innerHeight: 700,
+    pointerFineHover: true,
+    pointerCoarse: false,
+    hoverNone: false,
+    maxTouchPoints: 10
+  });
+  try {
+    assert.equal(deskTouchLaptop.initial.main, '发消息… (Cmd/Ctrl + Enter 发送)');
+    assert.equal(deskTouchLaptop.initial.btw, '向当前对话提一个副问题… (Cmd/Ctrl + Enter 发送)');
+  } finally {
+    deskTouchLaptop.close();
+  }
+
+  // 2. 手机端（pointer: coarse + hover: none）去除快捷键后缀，且支持动态切回桌面端与再切回手机端
+  const mobileCoarse = await runPlaceholderScenario({
+    innerWidth: 390,
+    innerHeight: 844,
+    pointerFineHover: false,
+    pointerCoarse: true,
+    hoverNone: true,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+    platform: 'iPhone',
+    maxTouchPoints: 5
+  });
+  try {
+    assert.equal(mobileCoarse.initial.main, '发消息…');
+    assert.equal(mobileCoarse.initial.btw, '向当前对话提一个副问题…');
+    assert.ok(!/Cmd\/Ctrl|Enter/.test(mobileCoarse.initial.main));
+    assert.ok(!/Cmd\/Ctrl|Enter/.test(mobileCoarse.initial.btw));
+
+    const switchedDesktop = mobileCoarse.switchEnv({
+      innerWidth: 1280,
+      pointerFineHover: true,
+      pointerCoarse: false,
+      hoverNone: false
+    });
+    assert.equal(switchedDesktop.main, '发消息… (Cmd/Ctrl + Enter 发送)');
+    assert.equal(switchedDesktop.btw, '向当前对话提一个副问题… (Cmd/Ctrl + Enter 发送)');
+
+    const switchedBackMobile = mobileCoarse.switchEnv({
+      innerWidth: 390,
+      pointerFineHover: false,
+      pointerCoarse: true,
+      hoverNone: true
+    });
+    assert.equal(switchedBackMobile.main, '发消息…');
+    assert.equal(switchedBackMobile.btw, '向当前对话提一个副问题…');
+  } finally {
+    mobileCoarse.close();
+  }
+
+  // 3. 移动 UA 兜底（matchMedia 全为 false）
+  const mobileUaOnly = await runPlaceholderScenario({
+    innerWidth: 390,
+    innerHeight: 844,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+    platform: 'iPhone',
+    maxTouchPoints: 0
+  });
+  try {
+    assert.equal(mobileUaOnly.initial.main, '发消息…');
+    assert.equal(mobileUaOnly.initial.btw, '向当前对话提一个副问题…');
+  } finally {
+    mobileUaOnly.close();
+  }
+
+  // 4. iPadOS 请求桌面版（MacIntel + maxTouchPoints > 1）兜底
+  const ipadDesktopSite = await runPlaceholderScenario({
+    innerWidth: 1024,
+    innerHeight: 768,
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    platform: 'MacIntel',
+    maxTouchPoints: 5
+  });
+  try {
+    assert.equal(ipadDesktopSite.initial.main, '发消息…');
+    assert.equal(ipadDesktopSite.initial.btw, '向当前对话提一个副问题…');
+  } finally {
+    ipadDesktopSite.close();
+  }
+});
+
+// =========================================================================
+// PR #24 红队修复回归测试（草稿残留、多行回填降级、触控引用保护、边界细节）
+// =========================================================================
+test('PR24 修复回归：新建/切会话不残留已发草稿、桌面多行回填容错降级、移动端引用触控与边界细节', async () => {
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote.js');
+  const html = remoteMod.buildMobileAppHtml();
+  const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+  const mainMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(bodyMatch && mainMatch);
+
+  // 1. 阻断 1 & 阻断 3 + 引用/折叠/比较符边界（完整真实定时器测试）
+  const baseProj = { id: 'proj-a', name: 'ProjA', conversationCount: 2, lastConvUpdatedAt: Date.now() };
+  const snapA = {
+    ok: true,
+    sessionId: 'conv-a',
+    currentProjectId: 'proj-a',
+    currentProjectName: 'ProjA',
+    projects: [baseProj],
+    conversations: [
+      { id: 'conv-a', title: 'Conv A', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() },
+      { id: 'conv-b', title: 'Conv B', projectId: 'proj-a', active: false, status: 'idle', updatedAt: Date.now() - 1000 }
+    ],
+    messages: [
+      { role: 'user', text: '>50% 超时\n>=100ms 告警' },
+      { role: 'assistant', text: 'Assistant quote source paragraph' }
+    ]
+  };
+  const snapB = {
+    ...snapA,
+    sessionId: 'conv-b',
+    conversations: snapA.conversations.map((c) => ({ ...c, active: c.id === 'conv-b' })),
+    messages: [{ role: 'assistant', text: 'Conv B reply' }]
+  };
+  const snapNew = {
+    ...snapA,
+    sessionId: '__new__',
+    conversations: snapA.conversations.map((c) => ({ ...c, active: false })),
+    messages: []
+  };
+  const snapCreated = {
+    ...snapA,
+    sessionId: 'conv-created-1',
+    conversations: [
+      { id: 'conv-created-1', title: 'New Conv', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() },
+      ...snapA.conversations.map((c) => ({ ...c, active: false }))
+    ],
+    messages: [{ role: 'user', text: 'First message in new chat' }]
+  };
+
+  let curSid = 'conv-a';
+  let holdSend = null;
+  const envUi = createDomEnv();
+  const uiTimers = new Set();
+  const uiIntervals = new Set();
+  let stopped = false;
+  const sessMap = new Map();
+  const sessStorage = {
+    getItem: (k) => (sessMap.has(String(k)) ? sessMap.get(String(k)) : null),
+    setItem: (k, v) => { sessMap.set(String(k), String(v)); },
+    removeItem: (k) => { sessMap.delete(String(k)); },
+    clear: () => { sessMap.clear(); }
+  };
+  envUi.doc.body.innerHTML = bodyMatch[1];
+  envUi.win.innerWidth = 390;
+  envUi.win.innerHeight = 844;
+  envUi.win.matchMedia = (q) => ({ matches: String(q).includes('pointer: coarse'), addEventListener() {}, removeEventListener() {} });
+  envUi.win.AbortController = AbortController;
+  envUi.win.location = { pathname: '/', search: '?token=testtok', protocol: 'http:', reload() {} };
+  envUi.win.history = { replaceState() {} };
+  envUi.win.sessionStorage = sessStorage;
+
+  let mockSel = { isCollapsed: true, rangeCount: 0, toString: () => '', getRangeAt: () => null, removeAllRanges() { mockSel.isCollapsed = true; mockSel.rangeCount = 0; } };
+  envUi.win.getSelection = () => mockSel;
+  envUi.sandbox.location = envUi.win.location;
+  envUi.sandbox.history = envUi.win.history;
+  envUi.sandbox.sessionStorage = sessStorage;
+  envUi.sandbox.AbortController = AbortController;
+  envUi.sandbox.URLSearchParams = URLSearchParams;
+  envUi.sandbox.setTimeout = (fn, ms) => {
+    if (stopped) return 0;
+    const t = setTimeout(() => { uiTimers.delete(t); if (!stopped) fn(); }, Math.max(0, Number(ms) || 0));
+    uiTimers.add(t);
+    return t;
+  };
+  envUi.sandbox.clearTimeout = (t) => { uiTimers.delete(t); clearTimeout(t); };
+  envUi.sandbox.setInterval = (fn, ms) => {
+    if (stopped) return 0;
+    const t = setInterval(() => { if (!stopped) fn(); }, Math.max(1000, Number(ms) || 1000));
+    uiIntervals.add(t);
+    return t;
+  };
+  envUi.sandbox.clearInterval = (t) => { uiIntervals.delete(t); clearInterval(t); };
+  envUi.sandbox.fetch = async (rawUrl, reqInit) => {
+    const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+    const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+    const snapById = (cid) => (cid === 'conv-b' ? snapB : cid === '__new__' ? snapNew : cid === 'conv-created-1' ? snapCreated : snapA);
+    if (u.pathname === '/api/snapshot') {
+      const qCid = u.searchParams.get('conversationId') || curSid;
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => snapById(qCid) };
+    }
+    if (u.pathname === '/api/action') {
+      const body = JSON.parse(String(reqInit?.body || '{}'));
+      if (body.action === 'switch-conversation') {
+        curSid = body.id;
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, snapshot: snapById(curSid) }) };
+      }
+      if (body.action === 'new-conversation') {
+        curSid = '__new__';
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, snapshot: snapNew }) };
+      }
+      if (body.action === 'send') {
+        if (holdSend) {
+          const p = holdSend;
+          holdSend = null;
+          await p;
+        }
+        if (curSid === '__new__') {
+          curSid = 'conv-created-1';
+          return {
+            ok: true,
+            status: 200,
+            headers: jsonHeaders,
+            json: async () => ({ ok: true, actionResult: { ok: true, createdConversationId: 'conv-created-1' }, snapshot: snapCreated })
+          };
+        }
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, snapshot: snapById(curSid) }) };
+      }
+    }
+    return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+  };
+
+  try {
+    vm.runInContext(mainMatch[1], envUi.sandbox);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const msgRoot = envUi.doc.getElementById('messages');
+    const popBtn = envUi.doc.getElementById('quote-pop-btn');
+    const quoteBar = envUi.doc.getElementById('quote-bar');
+    const inputEl = envUi.doc.getElementById('input');
+    const sendBtn = envUi.doc.getElementById('btn-send');
+
+    // 顺手优化 A：用户消息 >50% / >=100ms 不误判为引用回复卡片
+    const cmpBubble = Array.from(msgRoot.querySelectorAll('.msg')).find((el) => el.classList.contains('user'));
+    assert.ok(cmpBubble);
+    assert.equal(cmpBubble.querySelector('.msg-user-quote'), null, '以 >50% 或 >=100ms 开头的普通用户消息不得误渲染引用卡片');
+    assert.ok((cmpBubble.textContent || '').includes('&gt;50% 超时'), '必须完整保留开头的 > 符号');
+
+    // 顺手优化 B：活跃项目（非自动折叠）点折后再点开，不得永久写入 expandedProjMap
+    const projToggleBtn = envUi.doc.querySelector('button[data-proj-toggle="proj-a"]');
+    assert.ok(projToggleBtn);
+    assert.equal(projToggleBtn.getAttribute('aria-expanded'), 'true');
+    projToggleBtn.click(); // 手动折叠活跃项目
+    assert.equal(envUi.doc.querySelector('button[data-proj-toggle="proj-a"]').getAttribute('aria-expanded'), 'false');
+    envUi.doc.querySelector('button[data-proj-toggle="proj-a"]').click(); // 再点开
+    assert.equal(envUi.doc.querySelector('button[data-proj-toggle="proj-a"]').getAttribute('aria-expanded'), 'true');
+    const expandedAfterActiveToggle = JSON.parse(envUi.win.localStorage.getItem('ag_remote_expanded_projects_v1') || '{}');
+    assert.equal(Boolean(expandedAfterActiveToggle['proj-a']), false, '非自动折叠的活跃项目手动折后再展开不得写入永久展开白名单');
+
+    // 阻断 3：移动端触控点击保护 + scroll 取消隐藏防抖不幽灵复弹
+    const assistantBody = msgRoot.querySelector('.msg.assistant .md-body');
+    assert.ok(assistantBody);
+    const rect = { left: 40, right: 240, top: 220, bottom: 260, width: 200, height: 40 };
+    const range = { startContainer: assistantBody, endContainer: assistantBody, intersectsNode: () => false, getBoundingClientRect: () => rect, getClientRects: () => [rect] };
+    mockSel = {
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => 'Assistant quote source paragraph',
+      getRangeAt: () => range,
+      removeAllRanges() { mockSel.isCollapsed = true; mockSel.rangeCount = 0; }
+    };
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(popBtn.hidden, false);
+
+    // 测试 scroll 取消防抖：选区有效时先触发 selectionchange（启动 80ms timer），立即 scroll 隐藏后等 120ms 不复弹
+    envUi.doc.dispatchEvent(new envUi.win.Event('selectionchange'));
+    msgRoot.dispatchEvent(new envUi.win.Event('scroll'));
+    assert.equal(popBtn.hidden, true);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(popBtn.hidden, true, '滚动隐藏浮层后待执行防抖定时器到期不得幽灵复弹');
+
+    // 重新选中后测试移动端触控竞态：touchstart -> 系统清空选区触发 selectionchange -> 等待 110ms(>80ms) 后再 click
+    mockSel.isCollapsed = false;
+    mockSel.rangeCount = 1;
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(popBtn.hidden, false);
+
+    popBtn.dispatchEvent(new envUi.win.Event('touchstart', { bubbles: true }));
+    mockSel.isCollapsed = true;
+    mockSel.rangeCount = 0;
+    envUi.doc.dispatchEvent(new envUi.win.Event('selectionchange'));
+    await new Promise((r) => setTimeout(r, 110));
+    assert.equal(popBtn.hidden, false, '触控按下保护期内 selectionchange 不得提前隐藏 Quote 按钮');
+    popBtn.click();
+    assert.equal(quoteBar.hidden, false, '延迟 110ms 后抬手触发 click 仍应成功挂载引用条');
+    assert.ok(quoteBar.textContent.includes('Assistant quote source paragraph'));
+    envUi.doc.getElementById('quote-bar-clear').click();
+
+    // 阻断 1a：conv-a 发送途中切换到 conv-b，发送返回后 conv-a 的草稿必须清零；切回后为空；
+    // 同时若用户在新会话键入则保留用户新输入
+    inputEl.value = 'Msg in A during switch';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:conv-a'), 'Msg in A during switch');
+    let releaseSendA;
+    holdSend = new Promise((r) => { releaseSendA = r; });
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    envUi.doc.querySelector('[data-cid="conv-b"]').click();
+    await new Promise((r) => setTimeout(r, 30));
+    releaseSendA();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:conv-a'), null, '发送途中切会话成功后，原会话已发草稿必须清除');
+    envUi.doc.querySelector('[data-cid="conv-a"]').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(inputEl.value, '', '切回原会话时不得幽灵回填已发出消息');
+
+    // 验证发送后用户在原会话真正修改输入，延迟回包不得误清用户新字
+    inputEl.value = 'First msg';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    let releaseEditGuard;
+    holdSend = new Promise((r) => { releaseEditGuard = r; });
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    inputEl.value = 'User typed new follow-up';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    releaseEditGuard();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(inputEl.value, 'User typed new follow-up', '发送回包不得误清用户在原会话新输入的内容');
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:conv-a'), 'User typed new follow-up');
+    inputEl.value = '';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+
+    // 阻断 1b：新建对话 (__new__) 发送首条消息成功后，__new__ 草稿必须清除
+    envUi.doc.getElementById('btn-new-chat').click();
+    await new Promise((r) => setTimeout(r, 30));
+    inputEl.value = 'First message in new chat';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:__new__'), 'First message in new chat');
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:__new__'), null, '新建对话发首条成功后 __new__ 草稿必须清零');
+    envUi.doc.getElementById('btn-new-chat').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(inputEl.value, '', '再次点新建对话时输入框不得回填上一条新建对话的首条消息');
+  } finally {
+    stopped = true;
+    for (const t of uiTimers) clearTimeout(t);
+    for (const iv of uiIntervals) clearInterval(iv);
+    uiTimers.clear();
+    uiIntervals.clear();
+  }
+
+  // 2. 阻断 2：ag-enhancer-overlay.js 多行 Lexical 回填传递 { discrete: true } 与异常/未落盘降级
+  const overlaySrc = fs.readFileSync(path.join(__dirname, '..', 'ag-enhancer-overlay.js'), 'utf8');
+  const fcStart = overlaySrc.indexOf('  async function fillComposerText(');
+  const fcEnd = overlaySrc.indexOf('  function findComposerSendButton(', fcStart);
+  assert.ok(fcStart >= 0 && fcEnd > fcStart);
+
+  class PNode { constructor() { this.children = []; } append(c) { this.children.push(c); } selectEnd() {} }
+  class TNode { constructor(t) { this.type = 'text'; this.text = t; } }
+  class LBNode { constructor() { this.type = 'linebreak'; } }
+
+  // 2a. 验证传入 { discrete: true }
+  let seenUpdateOpts = null;
+  let execFallbackCalls = 0;
+  const fakeRootOk = { clear() {}, append() {} };
+  const fakeEdOk = {
+    isConnected: true,
+    textContent: '',
+    focus() {},
+    querySelector: () => null,
+    __lexicalEditor: {
+      _nodes: new Map([['paragraph', { klass: PNode }], ['text', { klass: TNode }], ['linebreak', { klass: LBNode }]]),
+      getEditorState: () => ({ _nodeMap: new Map([['root', fakeRootOk]]) }),
+      update: (fn, opts) => { seenUpdateOpts = opts; fn(); fakeEdOk.textContent = '> line1\n\nline2'; }
+    }
+  };
+  const sbOk = {
+    BUILTIN_SLASH_COMMAND_RE: /^\/([a-z0-9_-]+)$/i,
+    getComposerEditor: () => fakeEdOk,
+    showQuickToast: () => {},
+    syncPromptOptimizerUI: () => {},
+    tr: (s) => s,
+    document: { querySelector: () => fakeEdOk, execCommand: (cmd) => { if (cmd === 'insertText') execFallbackCalls++; return true; }, createRange: () => ({ selectNodeContents() {}, collapse() {} }) },
+    window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+    setTimeout,
+    Promise,
+    InputEvent: function() {}
+  };
+  vm.runInNewContext(overlaySrc.slice(fcStart, fcEnd) + '\nglobalThis.__fillComposerText = fillComposerText;', sbOk);
+  const resOk = await sbOk.__fillComposerText('> line1\n\nline2');
+  assert.equal(resOk, true);
+  assert.equal(seenUpdateOpts?.discrete, true, '多行 Lexical update 必须传入 { discrete: true }');
+  assert.equal(execFallbackCalls, 0);
+
+  // 2b. 验证 lex.update 抛错时自动降级 execCommand 而非直接失败
+  let execInsertedText = '';
+  const fakeEdThrow = {
+    isConnected: true,
+    textContent: '',
+    focus() {},
+    querySelector: () => null,
+    __lexicalEditor: {
+      _nodes: new Map([['paragraph', { klass: PNode }], ['text', { klass: TNode }], ['linebreak', { klass: LBNode }]]),
+      getEditorState: () => ({ _nodeMap: new Map([['root', fakeRootOk]]) }),
+      update: () => { throw new Error('lexical internal mismatch'); }
+    }
+  };
+  const sbThrow = {
+    BUILTIN_SLASH_COMMAND_RE: /^\/([a-z0-9_-]+)$/i,
+    getComposerEditor: () => fakeEdThrow,
+    showQuickToast: () => {},
+    syncPromptOptimizerUI: () => {},
+    tr: (s) => s,
+    document: {
+      querySelector: () => fakeEdThrow,
+      execCommand: (cmd, _, v) => {
+        if (cmd === 'insertText') { execInsertedText = v; fakeEdThrow.textContent = v; }
+        return true;
+      },
+      createRange: () => ({ selectNodeContents() {}, collapse() {} })
+    },
+    window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+    setTimeout,
+    Promise,
+    InputEvent: function() {}
+  };
+  vm.runInNewContext(overlaySrc.slice(fcStart, fcEnd) + '\nglobalThis.__fillComposerText = fillComposerText;', sbThrow);
+  const resThrow = await sbThrow.__fillComposerText('> a\n\nb');
+  assert.equal(resThrow, true, 'Lexical 多行事务抛错时不得直接失败，必须降级 execCommand');
+  assert.equal(execInsertedText, '> a\n\nb');
+
+  // 2c. 验证 DOM 已挂载但 Lexical 未落盘时自动降级 execCommand
+  let execFallbackUnflushed = '';
+  const fakeEdUnflushed = {
+    isConnected: true,
+    textContent: '',
+    focus() {},
+    querySelector: () => null,
+    __lexicalEditor: {
+      _nodes: new Map([['paragraph', { klass: PNode }], ['text', { klass: TNode }], ['linebreak', { klass: LBNode }]]),
+      getEditorState: () => ({ _nodeMap: new Map([['root', fakeRootOk]]) }),
+      update: (fn) => { fn(); } // 不写 fakeEdUnflushed.textContent
+    }
+  };
+  const sbUnflushed = {
+    BUILTIN_SLASH_COMMAND_RE: /^\/([a-z0-9_-]+)$/i,
+    getComposerEditor: () => fakeEdUnflushed,
+    showQuickToast: () => {},
+    syncPromptOptimizerUI: () => {},
+    tr: (s) => s,
+    document: {
+      querySelector: () => fakeEdUnflushed,
+      execCommand: (cmd, _, v) => {
+        if (cmd === 'insertText') { execFallbackUnflushed = v; fakeEdUnflushed.textContent = v; }
+        return true;
+      },
+      createRange: () => ({ selectNodeContents() {}, collapse() {} })
+    },
+    window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+    setTimeout,
+    Promise,
+    InputEvent: function() {}
+  };
+  vm.runInNewContext(overlaySrc.slice(fcStart, fcEnd) + '\nglobalThis.__fillComposerText = fillComposerText;', sbUnflushed);
+  const resUnflushed = await sbUnflushed.__fillComposerText('lineA\nlineB');
+  assert.equal(resUnflushed, true);
+  assert.equal(execFallbackUnflushed, 'lineA\nlineB', 'DOM 已连接但未检测到写入正文时应降级 execCommand');
+
+  // 3. 顺手优化 C：超大数字有序列表不输出科学计数法 start，空列表项前后一致不断号
+  const hugeListMd = '99999999999999999999999. huge item';
+  const emptyItemListMd = '1. a\n\n2. \n\n3. c';
+  const srvHuge = remoteMod.renderSafeMarkdownToHtml(hugeListMd);
+  assert.equal(srvHuge.includes('start="1e+'), false, '服务端不得输出科学计数法 start 属性');
+  const srvEmptyItem = remoteMod.renderSafeMarkdownToHtml(emptyItemListMd);
+  assert.equal((srvEmptyItem.match(/<ol\b/g) || []).length, 1, '服务端含空列表项的松散列表应保持单列表');
+
+  // 客户端对照验证
+  const envOl = createDomEnv();
+  const olTimers = new Set();
+  const olIntervals = new Set();
+  let olStopped = false;
+  envOl.doc.body.innerHTML = bodyMatch[1];
+  envOl.win.AbortController = AbortController;
+  envOl.win.location = { pathname: '/', search: '?token=testtok', protocol: 'http:', reload() {} };
+  envOl.win.history = { replaceState() {} };
+  envOl.sandbox.location = envOl.win.location;
+  envOl.sandbox.history = envOl.win.history;
+  envOl.sandbox.AbortController = AbortController;
+  envOl.sandbox.URLSearchParams = URLSearchParams;
+  envOl.sandbox.setTimeout = (fn, ms) => {
+    if (olStopped) return 0;
+    const t = setTimeout(() => { olTimers.delete(t); if (!olStopped) fn(); }, Math.min(Number(ms) || 0, 20));
+    olTimers.add(t);
+    return t;
+  };
+  envOl.sandbox.clearTimeout = (t) => { olTimers.delete(t); clearTimeout(t); };
+  envOl.sandbox.setInterval = (fn, ms) => {
+    if (olStopped) return 0;
+    const t = setInterval(() => { if (!olStopped) fn(); }, Math.max(20, Number(ms) || 20));
+    olIntervals.add(t);
+    return t;
+  };
+  envOl.sandbox.clearInterval = (t) => { olIntervals.delete(t); clearInterval(t); };
+  const olEdgeSnap = {
+    ok: true,
+    sessionId: 'conv-ol-edge',
+    projects: [{ id: 'proj-a', name: 'ProjA', conversationCount: 1, lastConvUpdatedAt: Date.now() }],
+    conversations: [{ id: 'conv-ol-edge', title: 'OL Edge', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() }],
+    messages: [
+      { role: 'assistant', text: hugeListMd },
+      { role: 'assistant', text: emptyItemListMd }
+    ]
+  };
+  envOl.sandbox.fetch = async (rawUrl) => {
+    const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+    const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+    if (u.pathname === '/api/snapshot') return { ok: true, status: 200, headers: jsonHeaders, json: async () => olEdgeSnap };
+    return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+  };
+  try {
+    vm.runInContext(mainMatch[1], envOl.sandbox);
+    await new Promise((r) => setTimeout(r, 40));
+    const fullOlHtml = envOl.doc.getElementById('messages').innerHTML || '';
+    assert.equal(fullOlHtml.includes('start="1e+'), false, '客户端不得输出科学计数法 start 属性');
+    assert.equal((fullOlHtml.match(/<ol\b/g) || []).length, 2, '客户端两段测试消息各保持 1 个 <ol>（合计 2 个），空列表项不断号');
+    assert.ok(fullOlHtml.includes('<ol><li>a</li><li></li><li>c</li></ol>'), '客户端含空列表项的松散列表应渲染为单个连续 <ol>');
+  } finally {
+    olStopped = true;
+    for (const t of olTimers) clearTimeout(t);
+    for (const iv of olIntervals) clearInterval(iv);
+    olTimers.clear();
+    olIntervals.clear();
   }
 });
 
