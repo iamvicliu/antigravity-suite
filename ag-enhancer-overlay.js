@@ -4710,51 +4710,66 @@
 
     const insertTextWithFallback = async (val, lex) => {
       const str = String(val ?? '');
+      const trimmedExpected = str.replace(/[\u200B-\u200D\uFEFF\s]+/g, '');
       const PNode = lex?._nodes?.get?.('paragraph')?.klass;
       const TNode = lex?._nodes?.get?.('text')?.klass;
       const LBNode = lex?._nodes?.get?.('linebreak')?.klass;
       if (str && /\r?\n/.test(str) && lex && typeof lex.update === 'function' && PNode && TNode && LBNode) {
         let appliedMultilineLex = false;
-        lex.update(() => {
-          const root = lex.getEditorState()?._nodeMap?.get('root');
-          const wRoot = root?.getWritable ? root.getWritable() : root;
-          if (!wRoot || typeof wRoot.append !== 'function') return;
-          if (typeof wRoot.clear === 'function') wRoot.clear();
-          const p = new PNode();
-          str.split(/\r?\n/).forEach((ln, idx) => {
-            if (idx > 0) p.append(new LBNode());
-            if (ln) p.append(new TNode(ln));
-          });
-          wRoot.append(p);
-          if (typeof p.selectEnd === 'function') p.selectEnd();
-          appliedMultilineLex = true;
-        });
-        if (appliedMultilineLex) {
-          await new Promise((r) => setTimeout(r, 25));
-          return;
-        }
-      }
-      const trimmedExpected = str.replace(/[\u200B-\u200D\uFEFF\s]+/g, '');
-      const execOk = str ? document.execCommand('insertText', false, str) : true;
-      await new Promise((r) => setTimeout(r, 25));
-      const actualClean = String(ed.textContent || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '');
-      const insertedByExec = Boolean(execOk && (!trimmedExpected || actualClean.includes(trimmedExpected.slice(0, 12))));
-      if (str && !insertedByExec) {
-        if (lex && typeof lex.update === 'function' && PNode && TNode) {
+        try {
           lex.update(() => {
-            const root = lex.getEditorState()?._nodeMap?.get('root');
+            const edState = lex._pendingEditorState || lex.getEditorState?.();
+            const root = edState?._nodeMap?.get('root');
             const wRoot = root?.getWritable ? root.getWritable() : root;
             if (!wRoot || typeof wRoot.append !== 'function') return;
             if (typeof wRoot.clear === 'function') wRoot.clear();
             const p = new PNode();
             str.split(/\r?\n/).forEach((ln, idx) => {
-              if (idx > 0 && LBNode) p.append(new LBNode());
+              if (idx > 0) p.append(new LBNode());
               if (ln) p.append(new TNode(ln));
             });
             wRoot.append(p);
             if (typeof p.selectEnd === 'function') p.selectEnd();
-          });
-        } else {
+            appliedMultilineLex = true;
+          }, { discrete: true });
+        } catch {
+          appliedMultilineLex = false;
+        }
+        if (appliedMultilineLex) {
+          await new Promise((r) => setTimeout(r, 25));
+          const lexClean = String(ed.textContent || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '');
+          const lexVerified = !ed.isConnected || !trimmedExpected || lexClean.includes(trimmedExpected.slice(0, 12));
+          if (lexVerified) return;
+        }
+      }
+      const execOk = str ? document.execCommand('insertText', false, str) : true;
+      await new Promise((r) => setTimeout(r, 25));
+      const actualClean = String(ed.textContent || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '');
+      const insertedByExec = Boolean(execOk && (!trimmedExpected || actualClean.includes(trimmedExpected.slice(0, 12))));
+      if (str && !insertedByExec) {
+        let appliedFallbackLex = false;
+        if (lex && typeof lex.update === 'function' && PNode && TNode) {
+          try {
+            lex.update(() => {
+              const edState = lex._pendingEditorState || lex.getEditorState?.();
+              const root = edState?._nodeMap?.get('root');
+              const wRoot = root?.getWritable ? root.getWritable() : root;
+              if (!wRoot || typeof wRoot.append !== 'function') return;
+              if (typeof wRoot.clear === 'function') wRoot.clear();
+              const p = new PNode();
+              str.split(/\r?\n/).forEach((ln, idx) => {
+                if (idx > 0 && LBNode) p.append(new LBNode());
+                if (ln) p.append(new TNode(ln));
+              });
+              wRoot.append(p);
+              if (typeof p.selectEnd === 'function') p.selectEnd();
+              appliedFallbackLex = true;
+            }, { discrete: true });
+          } catch {
+            appliedFallbackLex = false;
+          }
+        }
+        if (!appliedFallbackLex) {
           try {
             const ev = new InputEvent('beforeinput', {
               bubbles: true,
