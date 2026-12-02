@@ -85,6 +85,7 @@
 | **長文＆コードブロック折りたたみ** | **`⚙️` → `⚡ Chat & Efficiency`** | 長いコードや過去返信を自動折りたたみ（最新返信は展開維持）、スマホ同期 |
 | **フローティング移動バー** | 会話欄右端 | 先頭・末尾・前後のターンへワンクリック移動 |
 | **プレビュー内インライン編集** | プレビュー欄 `Edit` + `⌘S` | Markdown 仕様書やコードをその場で編集・保存 |
+| **ファイルリンク右クリックメニュー** | 会話内のファイル／フォルダリンクを右クリック | デコード済みパスをプレビューし、フルパス・フォルダパス・行番号付きパス（`path:line`）のコピーや Finder 表示に対応 |
 | **統合設定＆5種テーマ** | 右上 **`⚙️`** | 各種設定を一元管理、ダーク／ライトと配色をスマホ側にも同期 |
 
 - **再起動不要のライブ更新**：新版が見つかると **`⚙️`** に赤点が点き、クリックひとつ（または `ag-context-meter update`）で即座に反映されます（`git clone` 導入時のみ）。
@@ -158,7 +159,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 
 - **導入オプション**：`--no-auto`（LaunchAgent 登録をスキップ、`ag-context-meter install-launcher` で `~/Applications` にランチャー作成可）、`--no-remote`（リモート機能を無効化）。
 - **追加コマンド**：`live [--no-remote]`、`open` / `launch [--force]`、`check`、`status --json`、`remote --tunnel on|off --reset-token --json`、`install-launcher`、`upstreams`。
-- **開発者ツール**：会話内のファイル／フォルダリンクから**右クリックメニュー**（デコード済みパス・フォルダ・`path:line` のコピーや Finder 表示）、**`>_ CLI`** 起動（`agy`）および **`⚙️` → `🧰 Terminal & Network`** での CLI・更新用プロキシ設定。
+- **開発者ツール**：**`>_ CLI`** 起動（`agy`）および **`⚙️` → `🧰 Terminal & Network`** での CLI・更新用プロキシ設定。
 - **Windows / Linux**：`--remote-debugging-port=9222` 付きで起動後、`node cli.js live` で読み込み（`node cli.js dispose` で解除）。
 
 </details>
