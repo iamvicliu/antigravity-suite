@@ -30,6 +30,7 @@ COMMON_FILES = [
     "live-host.js",
     "mobile-remote.js",
     *collect_dir_files("src/remote/ui"),
+    *collect_dir_files("src/remote/server"),
     "lock-waitq.js",
     "macos-dock-badge.js",
     "remote-web-push.js",

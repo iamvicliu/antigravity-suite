@@ -10,6 +10,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { execFileSync, spawnSync } = require('child_process');
 const { UI_ASSET_FILES: REMOTE_UI_ASSET_FILES } = require('../src/remote/ui');
+const { SERVER_MODULE_FILES: REMOTE_SERVER_MODULE_FILES } = require('../src/remote/server');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const outDirArgIdx = process.argv.indexOf('--out-dir');
@@ -23,6 +24,7 @@ const COMMON_FILES = [
   'live-host.js',
   'mobile-remote.js',
   ...REMOTE_UI_ASSET_FILES,
+  ...REMOTE_SERVER_MODULE_FILES,
   'lock-waitq.js',
   'macos-dock-badge.js',
   'remote-web-push.js',

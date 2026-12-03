@@ -16,9 +16,11 @@ const CAPSULE_SRC = fs.readFileSync(path.join(ROOT, 'pulse-capsule-overlay.js'),
 
 function readMobileRemoteCombinedSource() {
   const { UI_ASSET_FILES } = require('../src/remote/ui');
+  const { SERVER_MODULE_FILES } = require('../src/remote/server');
   return [
     fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8'),
-    ...UI_ASSET_FILES.map((rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8'))
+    ...UI_ASSET_FILES.map((rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8')),
+    ...SERVER_MODULE_FILES.map((rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8'))
   ].join('\n');
 }
 
@@ -27178,7 +27180,7 @@ test('扫码选路优先级、顶栏独立通道胶囊、SW Error 1033 容灾壳
   }
 
   // 5. mkQrSafe 降级保留 priority===90 + 三端统一 6 级默认优先级 + localStorage 持久化 + tailscaleHttpsHint 渲染
-  const remoteJsSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+  const remoteJsSrc = readMobileRemoteCombinedSource();
   assert.ok(remoteJsSrc.includes('e.priority === 90'), 'mkQrSafe 超长降级过滤必须保留 priority === 90 (Tailscale HTTPS)');
   const overlaySrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/suite-settings.js'), 'utf8');
@@ -47476,7 +47478,7 @@ test('三审修复回归：S1~S6与M1~M3关键链路门禁校验', async () => {
   const { renderQrSvg, buildRemoteInfo } = require('../mobile-remote');
 
   // 1. S3 CSP 包含 worker-src 'self'；S1/M6/M1/L1/L4/L7 关键保护已落地
-  const mrSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+  const mrSrc = readMobileRemoteCombinedSource();
   assert.match(mrSrc, /worker-src 'self'/, 'HTML_CSP 必须声明 worker-src self 以允许 /sw.js 注册');
 
   const enhSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
