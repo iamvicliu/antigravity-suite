@@ -85,6 +85,7 @@
 | **긴 메시지·코드 블록 접기** | **`⚙️` → `⚡ Chat & Efficiency`** | 긴 코드 블록과 이전 답변을 자동 접기(최신 답변은 펼침 유지), 모바일 동기화 |
 | **플로팅 탐색 바** | 대화 영역 우측 | 맨 위, 맨 아래, 이전/다음 턴으로 한 번에 이동 |
 | **미리보기 즉시 편집** | 미리보기 창 `Edit` + `⌘S` | Markdown 문서나 코드를 바로 수정·저장 |
+| **파일 링크 우클릭 메뉴** | 대화창 파일·폴더 링크 우클릭 | 디코딩된 로컬 경로 미리보기, 전체 경로·폴더 경로·줄 번호 경로(`path:line`) 복사 및 Finder에서 바로 표시 |
 | **통합 설정 및 5종 테마** | 우측 상단 **`⚙️`** | 모든 기능을 한곳에서 관리하며 다크/라이트 및 색상을 모바일과 연동 |
 
 - **재시작 없는 즉시 업데이트**: GitHub에 새 버전이 올라오면 **`⚙️`** 에 빨간 점이 켜지며 클릭 한 번(또는 `ag-context-meter update`)으로 바로 적용됩니다(`git clone` 설치 시 지원).
@@ -158,7 +159,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 
 - **설치 옵션**: `--no-auto` (자동 실행 등록 건너뛰기, `ag-context-meter install-launcher` 로 `~/Applications` 런처 생성 가능), `--no-remote` (원격 서버 비활성화).
 - **추가 명령어**: `live [--no-remote]`, `open` / `launch [--force]`, `check`, `status --json`, `remote --tunnel on|off --reset-token --json`, `install-launcher`, `upstreams`.
-- **개발자 도구**: 대화 내 파일/폴더 링크 **우클릭 메뉴**(디코딩된 경로·폴더·`path:line` 복사 및 Finder 열기), **`>_ CLI`** (`agy`) 실행기 및 **`⚙️` → `🧰 Terminal & Network`** 프록시 설정.
+- **개발자 도구**: **`>_ CLI`** (`agy`) 실행기 및 **`⚙️` → `🧰 Terminal & Network`** 프록시 설정.
 - **Windows / Linux**: `--remote-debugging-port=9222` 옵션으로 실행한 뒤 `node cli.js live` 로 연결하고 `node cli.js dispose` 로 해제합니다.
 
 </details>

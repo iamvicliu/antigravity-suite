@@ -85,6 +85,7 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 | **Auto folding** | **`⚙️` → `⚡ Chat & Efficiency`** | Enables **long message & code block folding** for older replies (latest stays open), synced with mobile |
 | **Floating message navigator** | Right edge of chat | Jump to top, bottom, or previous/next turn in one click |
 | **Inline document editing** | Preview sidebar `Edit` + `⌘S` | Edit Markdown specs or source files directly and refresh cleanly |
+| **File link right-click context menu** | Right-click file/folder links in chat | Preview decoded local paths, copy full path, folder path, or `path:line`, or reveal directly in Finder |
 | **Unified settings & themes** | Top-right **`⚙️`** | Centralized controls with 5 built-in themes synced to mobile |
 
 - **Zero-restart updates**: When GitHub has a new release, **`⚙️`** lights up a red dot — click **Update Now** (or run `ag-context-meter update`) to apply live (`git clone` installs only).
@@ -158,7 +159,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 
 - **Installer flags**: `./scripts/setup-macos-cdp.sh --no-auto` (skip LaunchAgent; use `ag-context-meter install-launcher` for a standalone `~/Applications` launcher); `--no-remote` (disable remote server).
 - **Additional CLI commands**: `live [--no-remote]`, `open` / `launch [--force]`, `check`, `status --json`, `remote --tunnel on|off --reset-token --json`, `install-launcher`, `upstreams`.
-- **Developer utilities**: Supports a **right-click context menu** on chat file/folder links (copy decoded path, folder path, `path:line`, or reveal in Finder); **`>_ CLI`** launcher (`agy`) with optional proxy settings in **`⚙️` → `🧰 Terminal & Network`**.
+- **Developer utilities**: **`>_ CLI`** launcher (`agy`) with optional proxy settings in **`⚙️` → `🧰 Terminal & Network`**.
 - **Windows / Linux**: Launch Antigravity with `--remote-debugging-port=9222`, then run `node cli.js live` to attach (`node cli.js dispose` to unload).
 
 </details>

@@ -85,6 +85,7 @@ Acceso rápido: [Funciones clave](#funciones-clave) · [Instalación en 1 minuto
 | **Plegado automático** | **`⚙️` → `⚡ Chat & Efficiency`** | Activa el **plegado de mensajes largos y código** para respuestas antiguas (mantiene abierta la última), sincronizado con el móvil |
 | **Navegador flotante** | Borde derecho del chat | Salta al inicio, al final o al turno anterior/siguiente |
 | **Edición directa en vista previa** | Panel derecho `Edit` + `⌘S` | Edita y guarda Markdown o código sin salir |
+| **Menú contextual en enlaces de archivos** | Clic derecho en enlaces de archivos/carpetas del chat | Abre un **menú contextual con clic derecho** para previsualizar rutas locales decodificadas, copiar ruta completa, carpeta o `path:line`, y mostrar directamente en Finder |
 | **Ajustes unificados y 5 temas** | **`⚙️`** arriba a la derecha | Centraliza interruptores y sincroniza el tema claro/oscuro con el móvil |
 
 - **Actualización sin reiniciar**: Cuando haya nueva versión en GitHub verás un punto rojo en **`⚙️`**; pulsa **Update Now** (o ejecuta `ag-context-meter update`) para aplicar en vivo (solo instalaciones con `git clone`).
@@ -158,7 +159,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 
 - **Opciones**: `--no-auto` (sin inicio automático; usa `ag-context-meter install-launcher` para crear un lanzador en `~/Applications`), `--no-remote` (apaga el servidor remoto).
 - **Comandos extra**: `live [--no-remote]`, `open` / `launch [--force]`, `check`, `status --json`, `remote --tunnel on|off --reset-token --json`, `install-launcher`, `upstreams`.
-- **Utilidades de desarrollo**: **menú contextual con clic derecho** en enlaces de archivos/carpetas (copiar ruta decodificada, carpeta, `path:line` o abrir en Finder), lanzador **`>_ CLI`** (`agy`) y proxy opcional en **`⚙️` → `🧰 Terminal & Network`**.
+- **Utilidades de desarrollo**: lanzador **`>_ CLI`** (`agy`) y proxy opcional en **`⚙️` → `🧰 Terminal & Network`**.
 - **Windows / Linux**: Inicia Antigravity con `--remote-debugging-port=9222` y ejecuta `node cli.js live` (`node cli.js dispose` para desmontar).
 
 </details>

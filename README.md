@@ -86,6 +86,7 @@
 | **长消息与代码块折叠** | **`⚙️` → `⚡ 对话与效率`** | 超长代码块与历史长回复自动折叠（最新回复保持展开），双端同步 |
 | **悬浮消息导航** | 对话区右侧悬浮条 | 一键回顶部、到底部或跳到上一轮 / 下一轮 |
 | **文档原地改保存** | 右侧预览栏 `编辑` + `⌘S` | 看 `.md` 方案或代码时直接修改保存，点 **`完成`** 立刻刷新 |
+| **右键复制文件路径** | 右键聊天区文件/文件夹链接 | 顶部预览解码后的本地路径，一键复制完整路径、所在文件夹路径、含行号路径，或在访达（Finder）中直接定位显示 |
 | **统一设置与配色** | 右上角 **`⚙️`** | 所有开关集中管理，内置 5 套主题配色，深浅外观自动联动手机端 |
 
 - **自动查新版，免重启一键升级**：有更新时右上角 **`⚙️`** 亮小红点，点一下 **「立即更新」**（或终端运行 `ag-context-meter update`）原地生效，不用重开软件（需通过 `git clone` 安装且无本地未提交改动）。
@@ -218,7 +219,6 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
   - `ag-context-meter install-launcher`（生成独立的 `Antigravity 增强启动器.app`）
   - `ag-context-meter upstreams`（与 [`scripts/upstreams.json`](scripts/upstreams.json) 比对上游参考仓库）
 - **开发者快捷工具**：
-  - **右键复制文件路径**：在聊天区的文件/文件夹超链接上右键，可一键复制完整本地路径、所在文件夹路径、含行号路径或在访达（Finder）中显示。
   - **一键开终端与代理设置**：点击右上角 `>_ CLI` 自动识别常用 macOS 终端打开 `agy`，并在 **`⚙️` → `🧰 终端与网络`** 配置命令行与更新检查使用的本地代理地址。
 - **Windows / Linux 手动用法**：自动挂载与 Dock 提醒为 macOS 专属；Windows / Linux 用户安装 Node.js `22.4.0+` 并以 `--remote-debugging-port=9222` 启动 Antigravity 后，在仓库目录运行 `node cli.js live` 加载、运行 `node cli.js dispose` 卸载。
 

@@ -7613,7 +7613,7 @@ function renderNestedMarkdownListEntries(entries, formatInlineFn) {
       });
     }
     const cls = hasTask ? ' class="md-task-list"' : '';
-    const startAttr = (first.ordered && Number.isInteger(first.startNum) && first.startNum >= 0 && first.startNum !== 1)
+    const startAttr = (first.ordered && Number.isSafeInteger(first.startNum) && first.startNum >= 0 && first.startNum <= 2147483647 && first.startNum !== 1)
       ? ` start="${first.startNum}"`
       : '';
     const liHtml = items.map((it) => {
@@ -20278,7 +20278,7 @@ function buildMobileAppHtml() {
           });
         }
         const cls = hasTask ? ' class="md-task-list"' : '';
-        const startAttr = (first.ordered && Number.isInteger(first.startNum) && first.startNum >= 0 && first.startNum !== 1)
+        const startAttr = (first.ordered && Number.isSafeInteger(first.startNum) && first.startNum >= 0 && first.startNum <= 2147483647 && first.startNum !== 1)
           ? (' start="' + first.startNum + '"')
           : '';
         const liHtml = items.map((it) => {
@@ -20821,13 +20821,13 @@ function buildMobileAppHtml() {
           continue;
         }
 
-        const olMatch = /^([ \\t]*)(\\d+)[.)]\\s+(.+)$/.exec(line);
+        const olMatch = /^([ \\t]*)(\\d+)[.)]\\s+(.*)$/.exec(line);
         if (olMatch) {
           flushPara();
           const indent = olMatch[1].replace(/\\t/g, '  ').length;
           const startNum = Number.parseInt(olMatch[2], 10);
           const rawOlBody = olMatch[3].trim();
-          const tm = /^\\[([ xX])\\]\\s+(.+)$/.exec(rawOlBody);
+          const tm = /^\\[([ xX])\\]\\s+(.*)$/.exec(rawOlBody);
           listEntries.push({
             indent,
             ordered: true,
@@ -20857,7 +20857,7 @@ function buildMobileAppHtml() {
       return draftRevByConv.get(DRAFT_SESSION_PREFIX + (convId || '__desktop__')) || 0;
     }
 
-    function saveDraftForConv(convId, text) {
+    function saveDraftForConv(convId, text, opts) {
       const key = DRAFT_SESSION_PREFIX + (convId || '__desktop__');
       const nextText = String(text || '');
       let prevText = '';
@@ -20866,7 +20866,7 @@ function buildMobileAppHtml() {
       } else {
         try { prevText = String(sessionStorage.getItem(key) || ''); } catch { prevText = ''; }
       }
-      if (nextText !== prevText) {
+      if ((!opts || opts.bumpRev !== false) && nextText !== prevText) {
         draftRevByConv.set(key, (draftRevByConv.get(key) || 0) + 1);
       }
       if (nextText) draftTextByConv.set(key, nextText);
@@ -20933,7 +20933,7 @@ function buildMobileAppHtml() {
       const oldId = selectedConversationId;
       const shouldResetNewDraft = Boolean(opts?.resetNewDraft === true && nextId === '__new__');
       if (oldId !== nextId && typeof ta !== 'undefined' && ta && !opts?.skipSaveOldDraft) {
-        saveDraftForConv(oldId, ta.value || '');
+        saveDraftForConv(oldId, ta.value || '', { bumpRev: false });
       }
       if (oldId !== nextId && typeof attachmentsByConv !== 'undefined' && !opts?.skipSaveOldAttachments) {
         const oldKey = getConvAttachKey(oldId);
@@ -26562,8 +26562,8 @@ function buildMobileAppHtml() {
             const lines = normTxt.split('\\n');
             const quoteLines = [];
             let i = 0;
-            while (i < lines.length && /^>[ \\t]?/.test(lines[i])) {
-              quoteLines.push(lines[i].replace(/^>[ \\t]?/, ''));
+            while (i < lines.length && /^>(?:[ \\t]|$)/.test(lines[i])) {
+              quoteLines.push(lines[i].replace(/^>(?:[ \\t]|$)/, ''));
               i++;
             }
             const quoteBody = quoteLines.join('\\n').trim();
@@ -26655,6 +26655,9 @@ function buildMobileAppHtml() {
         const anchor = shouldPreserve ? captureReadingAnchor() : null;
         setMessagesInnerHtmlPreservingPrompt(html);
         msgEl.dataset.lastHtml = html;
+        if (typeof hideQuotePop === 'function' && Date.now() >= quotePopPressGuardUntil) {
+          hideQuotePop();
+        }
         applyMobileLongFolds(snap);
         attachMobileCopyActions();
         if (!shouldPreserve) {
@@ -27922,6 +27925,7 @@ function buildMobileAppHtml() {
     let activeQuoteText = '';
     let pendingSelectionQuoteText = '';
     let quotePopTimer = null;
+    let quotePopPressGuardUntil = 0;
     function formatQuotedMessagePayload(quoteText, followUpText) {
       const q = String(quoteText || '').replace(/\\r\\n?/g, '\\n').trim().slice(0, 2000);
       const body = String(followUpText || '').replace(/\\r\\n?/g, '\\n').trim();
@@ -28000,13 +28004,19 @@ function buildMobileAppHtml() {
       }
       return true;
     }
-    function hideQuotePop() {
+    function hideQuotePop(opts) {
+      if (opts && opts.fromSelectionChange && Date.now() < quotePopPressGuardUntil) {
+        return;
+      }
+      clearTimeout(quotePopTimer);
+      quotePopTimer = null;
       pendingSelectionQuoteText = '';
       const popBtn = $('quote-pop-btn');
       if (popBtn) popBtn.hidden = true;
     }
     const FORBIDDEN_QUOTE_SEL = '.msg-actions, .msg-copy-btn, .code-copy-bar, .code-copy-btn, .msg-think-head, .thought-box, .fold-bar';
-    function updateQuotePopoverFromSelection() {
+    function updateQuotePopoverFromSelection(opts) {
+      const hideOpts = opts && opts.fromSelectionChange ? { fromSelectionChange: true } : undefined;
       const popBtn = $('quote-pop-btn');
       const mRoot = typeof msgEl !== 'undefined' && msgEl ? msgEl : $('messages');
       if (typeof getLocalRemotePrefs === 'function' && getLocalRemotePrefs().enableQuotePop === false) {
@@ -28014,17 +28024,17 @@ function buildMobileAppHtml() {
         return;
       }
       if (!popBtn || !mRoot || typeof window.getSelection !== 'function') {
-        hideQuotePop();
+        hideQuotePop(hideOpts);
         return;
       }
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount <= 0) {
-        hideQuotePop();
+        hideQuotePop(hideOpts);
         return;
       }
       const rawText = String(sel.toString() || '').replace(/\\r\\n?/g, '\\n').trim();
       if (!rawText) {
-        hideQuotePop();
+        hideQuotePop(hideOpts);
         return;
       }
       const range = sel.getRangeAt(0);
@@ -28032,17 +28042,17 @@ function buildMobileAppHtml() {
       const startEl = toElem(range.startContainer);
       const endEl = toElem(range.endContainer);
       if (!startEl || !endEl || !mRoot.contains(startEl) || !mRoot.contains(endEl)) {
-        hideQuotePop();
+        hideQuotePop(hideOpts);
         return;
       }
       const startMsg = startEl.closest?.('.msg');
       const endMsg = endEl.closest?.('.msg');
       if (!startMsg || !endMsg || startMsg !== endMsg || !startMsg.classList?.contains('assistant')) {
-        hideQuotePop();
+        hideQuotePop(hideOpts);
         return;
       }
       if (startEl.closest?.(FORBIDDEN_QUOTE_SEL) || endEl.closest?.(FORBIDDEN_QUOTE_SEL)) {
-        hideQuotePop();
+        hideQuotePop(hideOpts);
         return;
       }
       if (typeof range.intersectsNode === 'function' && typeof startMsg.querySelectorAll === 'function') {
@@ -28050,7 +28060,7 @@ function buildMobileAppHtml() {
         for (const fn of forbiddenNodes) {
           try {
             if (range.intersectsNode(fn)) {
-              hideQuotePop();
+              hideQuotePop(hideOpts);
               return;
             }
           } catch {}
@@ -28062,7 +28072,7 @@ function buildMobileAppHtml() {
         rect = rects[0];
       }
       if (!rect || (rect.width === 0 && rect.height === 0)) {
-        hideQuotePop();
+        hideQuotePop(hideOpts);
         return;
       }
       pendingSelectionQuoteText = rawText.slice(0, 2000);
@@ -28089,14 +28099,14 @@ function buildMobileAppHtml() {
       popBtn.style.left = left + 'px';
       popBtn.style.top = top + 'px';
     }
-    const scheduleQuotePopoverCheck = (delayMs = 80) => {
+    const scheduleQuotePopoverCheck = (delayMs = 80, opts) => {
       clearTimeout(quotePopTimer);
       quotePopTimer = setTimeout(() => {
-        updateQuotePopoverFromSelection();
+        updateQuotePopoverFromSelection(opts);
       }, delayMs);
     };
     if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
-      document.addEventListener('selectionchange', () => scheduleQuotePopoverCheck(80));
+      document.addEventListener('selectionchange', () => scheduleQuotePopoverCheck(80, { fromSelectionChange: true }));
     }
     if (typeof msgEl !== 'undefined' && msgEl && typeof msgEl.addEventListener === 'function') {
       msgEl.addEventListener('mouseup', () => scheduleQuotePopoverCheck(16));
@@ -28109,10 +28119,21 @@ function buildMobileAppHtml() {
           clearActiveQuote();
         }
       });
-      $('quote-pop-btn')?.addEventListener?.('mousedown', (e) => {
+      const popBtnEl = $('quote-pop-btn');
+      const armQuotePopPressGuard = () => {
+        if (!pendingSelectionQuoteText) return;
+        quotePopPressGuardUntil = Date.now() + 800;
+        clearTimeout(quotePopTimer);
+        quotePopTimer = null;
+      };
+      popBtnEl?.addEventListener?.('pointerdown', armQuotePopPressGuard);
+      popBtnEl?.addEventListener?.('touchstart', armQuotePopPressGuard, { passive: true });
+      popBtnEl?.addEventListener?.('mousedown', (e) => {
+        armQuotePopPressGuard();
         e.preventDefault();
       });
-      $('quote-pop-btn')?.addEventListener?.('click', () => {
+      popBtnEl?.addEventListener?.('click', () => {
+        quotePopPressGuardUntil = 0;
         const picked = pendingSelectionQuoteText;
         if (!picked) {
           hideQuotePop();
@@ -31482,6 +31503,15 @@ function buildMobileAppHtml() {
     async function switchAwayFromRemovedConv(removedId, fallbackSnap) {
       clientConvSnapCache.delete(removedId);
       extraConvMap.delete(removedId);
+      if (typeof quotesByConv !== 'undefined') {
+        const qKey = typeof getConvAttachKey === 'function' ? getConvAttachKey(removedId) : (String(removedId || '__default__').trim() || '__default__');
+        quotesByConv.delete(qKey);
+        try {
+          if (typeof QUOTE_SESSION_PREFIX === 'string') {
+            sessionStorage.removeItem(QUOTE_SESSION_PREFIX + qKey);
+          }
+        } catch {}
+      }
       try {
         if (localStorage.getItem(CONV_ID_LOCAL_KEY) === removedId) {
           localStorage.removeItem(CONV_ID_LOCAL_KEY);
@@ -32278,10 +32308,13 @@ function buildMobileAppHtml() {
         setUserSelectedProject(pid, matchedProj?.name || '');
         syncNewChatButtonUi(latestSnap);
         const isCurrentlyCollapsed = toggleBtn.getAttribute('aria-expanded') === 'false' || Boolean(collapsedProjMap[pid]);
+        const isAutoCollapsed = toggleBtn.closest?.('.proj-group')?.getAttribute('data-auto-collapsed') === '1';
         if (!isEmptyGroup) {
           if (isCurrentlyCollapsed) {
             delete collapsedProjMap[pid];
-            expandedProjMap[pid] = true;
+            if (isAutoCollapsed) {
+              expandedProjMap[pid] = true;
+            }
             saveConvUiPrefs();
           } else if (wasSelected || clickedChev || isNonProjectBucket(pid)) {
             delete expandedProjMap[pid];

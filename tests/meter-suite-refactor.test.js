@@ -49388,7 +49388,7 @@ test('P2 #15: 选中助手回复弹出 Quote 引用入口、挂载引用条、�
       reloadEnv.sandbox.AbortController = AbortController;
       reloadEnv.sandbox.URLSearchParams = URLSearchParams;
       reloadEnv.sandbox.sessionStorage = sessStorage;
-      sessStorage.setItem('ag_remote_selected_conv_v1', 'conv-a');
+      sessStorage.setItem('ag_remote_conv_id_v1', 'conv-a');
       reloadEnv.sandbox.setTimeout = envUi.sandbox.setTimeout;
       reloadEnv.sandbox.clearTimeout = envUi.sandbox.clearTimeout;
       reloadEnv.sandbox.fetch = envUi.sandbox.fetch;
@@ -53854,7 +53854,440 @@ test('桌面与 Pad 端右侧边栏展开时顶栏自动切换两行(compact-top
   }
 });
 
+// =========================================================================
+// PR #24 红队修复回归测试（草稿残留、多行回填降级、触控引用保护、边界细节）
+// =========================================================================
+test('PR24 修复回归：新建/切会话不残留已发草稿、桌面多行回填容错降级、移动端引用触控与边界细节', async () => {
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote.js');
+  const html = remoteMod.buildMobileAppHtml();
+  const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+  const mainMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(bodyMatch && mainMatch);
 
+  // 1. 阻断 1 & 阻断 3 + 引用/折叠/比较符边界（完整真实定时器测试）
+  const baseProj = { id: 'proj-a', name: 'ProjA', conversationCount: 2, lastConvUpdatedAt: Date.now() };
+  const snapA = {
+    ok: true,
+    sessionId: 'conv-a',
+    currentProjectId: 'proj-a',
+    currentProjectName: 'ProjA',
+    projects: [baseProj],
+    conversations: [
+      { id: 'conv-a', title: 'Conv A', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() },
+      { id: 'conv-b', title: 'Conv B', projectId: 'proj-a', active: false, status: 'idle', updatedAt: Date.now() - 1000 }
+    ],
+    messages: [
+      { role: 'user', text: '>50% 超时\n>=100ms 告警' },
+      { role: 'assistant', text: 'Assistant quote source paragraph' }
+    ]
+  };
+  const snapB = {
+    ...snapA,
+    sessionId: 'conv-b',
+    conversations: snapA.conversations.map((c) => ({ ...c, active: c.id === 'conv-b' })),
+    messages: [{ role: 'assistant', text: 'Conv B reply' }]
+  };
+  const snapNew = {
+    ...snapA,
+    sessionId: '__new__',
+    conversations: snapA.conversations.map((c) => ({ ...c, active: false })),
+    messages: []
+  };
+  const snapCreated = {
+    ...snapA,
+    sessionId: 'conv-created-1',
+    conversations: [
+      { id: 'conv-created-1', title: 'New Conv', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() },
+      ...snapA.conversations.map((c) => ({ ...c, active: false }))
+    ],
+    messages: [{ role: 'user', text: 'First message in new chat' }]
+  };
 
+  let curSid = 'conv-a';
+  let holdSend = null;
+  const envUi = createDomEnv();
+  const uiTimers = new Set();
+  const uiIntervals = new Set();
+  let stopped = false;
+  const sessMap = new Map();
+  const sessStorage = {
+    getItem: (k) => (sessMap.has(String(k)) ? sessMap.get(String(k)) : null),
+    setItem: (k, v) => { sessMap.set(String(k), String(v)); },
+    removeItem: (k) => { sessMap.delete(String(k)); },
+    clear: () => { sessMap.clear(); }
+  };
+  envUi.doc.body.innerHTML = bodyMatch[1];
+  envUi.win.innerWidth = 390;
+  envUi.win.innerHeight = 844;
+  envUi.win.matchMedia = (q) => ({ matches: String(q).includes('pointer: coarse'), addEventListener() {}, removeEventListener() {} });
+  envUi.win.AbortController = AbortController;
+  envUi.win.location = { pathname: '/', search: '?token=testtok', protocol: 'http:', reload() {} };
+  envUi.win.history = { replaceState() {} };
+  envUi.win.sessionStorage = sessStorage;
 
+  let mockSel = { isCollapsed: true, rangeCount: 0, toString: () => '', getRangeAt: () => null, removeAllRanges() { mockSel.isCollapsed = true; mockSel.rangeCount = 0; } };
+  envUi.win.getSelection = () => mockSel;
+  envUi.sandbox.location = envUi.win.location;
+  envUi.sandbox.history = envUi.win.history;
+  envUi.sandbox.sessionStorage = sessStorage;
+  envUi.sandbox.AbortController = AbortController;
+  envUi.sandbox.URLSearchParams = URLSearchParams;
+  envUi.sandbox.setTimeout = (fn, ms) => {
+    if (stopped) return 0;
+    const t = setTimeout(() => { uiTimers.delete(t); if (!stopped) fn(); }, Math.max(0, Number(ms) || 0));
+    uiTimers.add(t);
+    return t;
+  };
+  envUi.sandbox.clearTimeout = (t) => { uiTimers.delete(t); clearTimeout(t); };
+  envUi.sandbox.setInterval = (fn, ms) => {
+    if (stopped) return 0;
+    const t = setInterval(() => { if (!stopped) fn(); }, Math.max(1000, Number(ms) || 1000));
+    uiIntervals.add(t);
+    return t;
+  };
+  envUi.sandbox.clearInterval = (t) => { uiIntervals.delete(t); clearInterval(t); };
+  envUi.sandbox.fetch = async (rawUrl, reqInit) => {
+    const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+    const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+    const snapById = (cid) => (cid === 'conv-b' ? snapB : cid === '__new__' ? snapNew : cid === 'conv-created-1' ? snapCreated : snapA);
+    if (u.pathname === '/api/snapshot') {
+      const qCid = u.searchParams.get('conversationId') || curSid;
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => snapById(qCid) };
+    }
+    if (u.pathname === '/api/action') {
+      const body = JSON.parse(String(reqInit?.body || '{}'));
+      if (body.action === 'switch-conversation') {
+        curSid = body.id;
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, snapshot: snapById(curSid) }) };
+      }
+      if (body.action === 'new-conversation') {
+        curSid = '__new__';
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, snapshot: snapNew }) };
+      }
+      if (body.action === 'send') {
+        if (holdSend) {
+          const p = holdSend;
+          holdSend = null;
+          await p;
+        }
+        if (curSid === '__new__') {
+          curSid = 'conv-created-1';
+          return {
+            ok: true,
+            status: 200,
+            headers: jsonHeaders,
+            json: async () => ({ ok: true, actionResult: { ok: true, createdConversationId: 'conv-created-1' }, snapshot: snapCreated })
+          };
+        }
+        return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true, snapshot: snapById(curSid) }) };
+      }
+    }
+    return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+  };
 
+  try {
+    vm.runInContext(mainMatch[1], envUi.sandbox);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const msgRoot = envUi.doc.getElementById('messages');
+    const popBtn = envUi.doc.getElementById('quote-pop-btn');
+    const quoteBar = envUi.doc.getElementById('quote-bar');
+    const inputEl = envUi.doc.getElementById('input');
+    const sendBtn = envUi.doc.getElementById('btn-send');
+
+    // 顺手优化 A：用户消息 >50% / >=100ms 不误判为引用回复卡片
+    const cmpBubble = Array.from(msgRoot.querySelectorAll('.msg')).find((el) => el.classList.contains('user'));
+    assert.ok(cmpBubble);
+    assert.equal(cmpBubble.querySelector('.msg-user-quote'), null, '以 >50% 或 >=100ms 开头的普通用户消息不得误渲染引用卡片');
+    assert.ok((cmpBubble.textContent || '').includes('&gt;50% 超时'), '必须完整保留开头的 > 符号');
+
+    // 顺手优化 B：活跃项目（非自动折叠）点折后再点开，不得永久写入 expandedProjMap
+    const projToggleBtn = envUi.doc.querySelector('button[data-proj-toggle="proj-a"]');
+    assert.ok(projToggleBtn);
+    assert.equal(projToggleBtn.getAttribute('aria-expanded'), 'true');
+    projToggleBtn.click(); // 手动折叠活跃项目
+    assert.equal(envUi.doc.querySelector('button[data-proj-toggle="proj-a"]').getAttribute('aria-expanded'), 'false');
+    envUi.doc.querySelector('button[data-proj-toggle="proj-a"]').click(); // 再点开
+    assert.equal(envUi.doc.querySelector('button[data-proj-toggle="proj-a"]').getAttribute('aria-expanded'), 'true');
+    const expandedAfterActiveToggle = JSON.parse(envUi.win.localStorage.getItem('ag_remote_expanded_projects_v1') || '{}');
+    assert.equal(Boolean(expandedAfterActiveToggle['proj-a']), false, '非自动折叠的活跃项目手动折后再展开不得写入永久展开白名单');
+
+    // 阻断 3：移动端触控点击保护 + scroll 取消隐藏防抖不幽灵复弹
+    const assistantBody = msgRoot.querySelector('.msg.assistant .md-body');
+    assert.ok(assistantBody);
+    const rect = { left: 40, right: 240, top: 220, bottom: 260, width: 200, height: 40 };
+    const range = { startContainer: assistantBody, endContainer: assistantBody, intersectsNode: () => false, getBoundingClientRect: () => rect, getClientRects: () => [rect] };
+    mockSel = {
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => 'Assistant quote source paragraph',
+      getRangeAt: () => range,
+      removeAllRanges() { mockSel.isCollapsed = true; mockSel.rangeCount = 0; }
+    };
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(popBtn.hidden, false);
+
+    // 测试 scroll 取消防抖：选区有效时先触发 selectionchange（启动 80ms timer），立即 scroll 隐藏后等 120ms 不复弹
+    envUi.doc.dispatchEvent(new envUi.win.Event('selectionchange'));
+    msgRoot.dispatchEvent(new envUi.win.Event('scroll'));
+    assert.equal(popBtn.hidden, true);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(popBtn.hidden, true, '滚动隐藏浮层后待执行防抖定时器到期不得幽灵复弹');
+
+    // 重新选中后测试移动端触控竞态：touchstart -> 系统清空选区触发 selectionchange -> 等待 110ms(>80ms) 后再 click
+    mockSel.isCollapsed = false;
+    mockSel.rangeCount = 1;
+    msgRoot.dispatchEvent(new envUi.win.Event('mouseup', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(popBtn.hidden, false);
+
+    popBtn.dispatchEvent(new envUi.win.Event('touchstart', { bubbles: true }));
+    mockSel.isCollapsed = true;
+    mockSel.rangeCount = 0;
+    envUi.doc.dispatchEvent(new envUi.win.Event('selectionchange'));
+    await new Promise((r) => setTimeout(r, 110));
+    assert.equal(popBtn.hidden, false, '触控按下保护期内 selectionchange 不得提前隐藏 Quote 按钮');
+    popBtn.click();
+    assert.equal(quoteBar.hidden, false, '延迟 110ms 后抬手触发 click 仍应成功挂载引用条');
+    assert.ok(quoteBar.textContent.includes('Assistant quote source paragraph'));
+    envUi.doc.getElementById('quote-bar-clear').click();
+
+    // 阻断 1a：conv-a 发送途中切换到 conv-b，发送返回后 conv-a 的草稿必须清零；切回后为空；
+    // 同时若用户在新会话键入则保留用户新输入
+    inputEl.value = 'Msg in A during switch';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:conv-a'), 'Msg in A during switch');
+    let releaseSendA;
+    holdSend = new Promise((r) => { releaseSendA = r; });
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    envUi.doc.querySelector('[data-cid="conv-b"]').click();
+    await new Promise((r) => setTimeout(r, 30));
+    releaseSendA();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:conv-a'), null, '发送途中切会话成功后，原会话已发草稿必须清除');
+    envUi.doc.querySelector('[data-cid="conv-a"]').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(inputEl.value, '', '切回原会话时不得幽灵回填已发出消息');
+
+    // 验证发送后用户在原会话真正修改输入，延迟回包不得误清用户新字
+    inputEl.value = 'First msg';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    let releaseEditGuard;
+    holdSend = new Promise((r) => { releaseEditGuard = r; });
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    inputEl.value = 'User typed new follow-up';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    releaseEditGuard();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(inputEl.value, 'User typed new follow-up', '发送回包不得误清用户在原会话新输入的内容');
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:conv-a'), 'User typed new follow-up');
+    inputEl.value = '';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+
+    // 阻断 1b：新建对话 (__new__) 发送首条消息成功后，__new__ 草稿必须清除
+    envUi.doc.getElementById('btn-new-chat').click();
+    await new Promise((r) => setTimeout(r, 30));
+    inputEl.value = 'First message in new chat';
+    inputEl.dispatchEvent(new envUi.win.Event('input', { bubbles: true }));
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:__new__'), 'First message in new chat');
+    sendBtn.click();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(sessStorage.getItem('ag_remote_draft_v1:__new__'), null, '新建对话发首条成功后 __new__ 草稿必须清零');
+    envUi.doc.getElementById('btn-new-chat').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(inputEl.value, '', '再次点新建对话时输入框不得回填上一条新建对话的首条消息');
+  } finally {
+    stopped = true;
+    for (const t of uiTimers) clearTimeout(t);
+    for (const iv of uiIntervals) clearInterval(iv);
+    uiTimers.clear();
+    uiIntervals.clear();
+  }
+
+  // 2. 阻断 2：ag-enhancer-overlay.js 多行 Lexical 回填传递 { discrete: true } 与异常/未落盘降级
+  const overlaySrc = fs.readFileSync(path.join(__dirname, '..', 'ag-enhancer-overlay.js'), 'utf8');
+  const fcStart = overlaySrc.indexOf('  async function fillComposerText(');
+  const fcEnd = overlaySrc.indexOf('  function findComposerSendButton(', fcStart);
+  assert.ok(fcStart >= 0 && fcEnd > fcStart);
+
+  class PNode { constructor() { this.children = []; } append(c) { this.children.push(c); } selectEnd() {} }
+  class TNode { constructor(t) { this.type = 'text'; this.text = t; } }
+  class LBNode { constructor() { this.type = 'linebreak'; } }
+
+  // 2a. 验证传入 { discrete: true }
+  let seenUpdateOpts = null;
+  let execFallbackCalls = 0;
+  const fakeRootOk = { clear() {}, append() {} };
+  const fakeEdOk = {
+    isConnected: true,
+    textContent: '',
+    focus() {},
+    querySelector: () => null,
+    __lexicalEditor: {
+      _nodes: new Map([['paragraph', { klass: PNode }], ['text', { klass: TNode }], ['linebreak', { klass: LBNode }]]),
+      getEditorState: () => ({ _nodeMap: new Map([['root', fakeRootOk]]) }),
+      update: (fn, opts) => { seenUpdateOpts = opts; fn(); fakeEdOk.textContent = '> line1\n\nline2'; }
+    }
+  };
+  const sbOk = {
+    BUILTIN_SLASH_COMMAND_RE: /^\/([a-z0-9_-]+)$/i,
+    getComposerEditor: () => fakeEdOk,
+    showQuickToast: () => {},
+    syncPromptOptimizerUI: () => {},
+    tr: (s) => s,
+    document: { querySelector: () => fakeEdOk, execCommand: (cmd) => { if (cmd === 'insertText') execFallbackCalls++; return true; }, createRange: () => ({ selectNodeContents() {}, collapse() {} }) },
+    window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+    setTimeout,
+    Promise,
+    InputEvent: function() {}
+  };
+  vm.runInNewContext(overlaySrc.slice(fcStart, fcEnd) + '\nglobalThis.__fillComposerText = fillComposerText;', sbOk);
+  const resOk = await sbOk.__fillComposerText('> line1\n\nline2');
+  assert.equal(resOk, true);
+  assert.equal(seenUpdateOpts?.discrete, true, '多行 Lexical update 必须传入 { discrete: true }');
+  assert.equal(execFallbackCalls, 0);
+
+  // 2b. 验证 lex.update 抛错时自动降级 execCommand 而非直接失败
+  let execInsertedText = '';
+  const fakeEdThrow = {
+    isConnected: true,
+    textContent: '',
+    focus() {},
+    querySelector: () => null,
+    __lexicalEditor: {
+      _nodes: new Map([['paragraph', { klass: PNode }], ['text', { klass: TNode }], ['linebreak', { klass: LBNode }]]),
+      getEditorState: () => ({ _nodeMap: new Map([['root', fakeRootOk]]) }),
+      update: () => { throw new Error('lexical internal mismatch'); }
+    }
+  };
+  const sbThrow = {
+    BUILTIN_SLASH_COMMAND_RE: /^\/([a-z0-9_-]+)$/i,
+    getComposerEditor: () => fakeEdThrow,
+    showQuickToast: () => {},
+    syncPromptOptimizerUI: () => {},
+    tr: (s) => s,
+    document: {
+      querySelector: () => fakeEdThrow,
+      execCommand: (cmd, _, v) => {
+        if (cmd === 'insertText') { execInsertedText = v; fakeEdThrow.textContent = v; }
+        return true;
+      },
+      createRange: () => ({ selectNodeContents() {}, collapse() {} })
+    },
+    window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+    setTimeout,
+    Promise,
+    InputEvent: function() {}
+  };
+  vm.runInNewContext(overlaySrc.slice(fcStart, fcEnd) + '\nglobalThis.__fillComposerText = fillComposerText;', sbThrow);
+  const resThrow = await sbThrow.__fillComposerText('> a\n\nb');
+  assert.equal(resThrow, true, 'Lexical 多行事务抛错时不得直接失败，必须降级 execCommand');
+  assert.equal(execInsertedText, '> a\n\nb');
+
+  // 2c. 验证 DOM 已挂载但 Lexical 未落盘时自动降级 execCommand
+  let execFallbackUnflushed = '';
+  const fakeEdUnflushed = {
+    isConnected: true,
+    textContent: '',
+    focus() {},
+    querySelector: () => null,
+    __lexicalEditor: {
+      _nodes: new Map([['paragraph', { klass: PNode }], ['text', { klass: TNode }], ['linebreak', { klass: LBNode }]]),
+      getEditorState: () => ({ _nodeMap: new Map([['root', fakeRootOk]]) }),
+      update: (fn) => { fn(); } // 不写 fakeEdUnflushed.textContent
+    }
+  };
+  const sbUnflushed = {
+    BUILTIN_SLASH_COMMAND_RE: /^\/([a-z0-9_-]+)$/i,
+    getComposerEditor: () => fakeEdUnflushed,
+    showQuickToast: () => {},
+    syncPromptOptimizerUI: () => {},
+    tr: (s) => s,
+    document: {
+      querySelector: () => fakeEdUnflushed,
+      execCommand: (cmd, _, v) => {
+        if (cmd === 'insertText') { execFallbackUnflushed = v; fakeEdUnflushed.textContent = v; }
+        return true;
+      },
+      createRange: () => ({ selectNodeContents() {}, collapse() {} })
+    },
+    window: { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+    setTimeout,
+    Promise,
+    InputEvent: function() {}
+  };
+  vm.runInNewContext(overlaySrc.slice(fcStart, fcEnd) + '\nglobalThis.__fillComposerText = fillComposerText;', sbUnflushed);
+  const resUnflushed = await sbUnflushed.__fillComposerText('lineA\nlineB');
+  assert.equal(resUnflushed, true);
+  assert.equal(execFallbackUnflushed, 'lineA\nlineB', 'DOM 已连接但未检测到写入正文时应降级 execCommand');
+
+  // 3. 顺手优化 C：超大数字有序列表不输出科学计数法 start，空列表项前后一致不断号
+  const hugeListMd = '99999999999999999999999. huge item';
+  const emptyItemListMd = '1. a\n\n2. \n\n3. c';
+  const srvHuge = remoteMod.renderSafeMarkdownToHtml(hugeListMd);
+  assert.equal(srvHuge.includes('start="1e+'), false, '服务端不得输出科学计数法 start 属性');
+  const srvEmptyItem = remoteMod.renderSafeMarkdownToHtml(emptyItemListMd);
+  assert.equal((srvEmptyItem.match(/<ol\b/g) || []).length, 1, '服务端含空列表项的松散列表应保持单列表');
+
+  // 客户端对照验证
+  const envOl = createDomEnv();
+  const olTimers = new Set();
+  const olIntervals = new Set();
+  let olStopped = false;
+  envOl.doc.body.innerHTML = bodyMatch[1];
+  envOl.win.AbortController = AbortController;
+  envOl.win.location = { pathname: '/', search: '?token=testtok', protocol: 'http:', reload() {} };
+  envOl.win.history = { replaceState() {} };
+  envOl.sandbox.location = envOl.win.location;
+  envOl.sandbox.history = envOl.win.history;
+  envOl.sandbox.AbortController = AbortController;
+  envOl.sandbox.URLSearchParams = URLSearchParams;
+  envOl.sandbox.setTimeout = (fn, ms) => {
+    if (olStopped) return 0;
+    const t = setTimeout(() => { olTimers.delete(t); if (!olStopped) fn(); }, Math.min(Number(ms) || 0, 20));
+    olTimers.add(t);
+    return t;
+  };
+  envOl.sandbox.clearTimeout = (t) => { olTimers.delete(t); clearTimeout(t); };
+  envOl.sandbox.setInterval = (fn, ms) => {
+    if (olStopped) return 0;
+    const t = setInterval(() => { if (!olStopped) fn(); }, Math.max(20, Number(ms) || 20));
+    olIntervals.add(t);
+    return t;
+  };
+  envOl.sandbox.clearInterval = (t) => { olIntervals.delete(t); clearInterval(t); };
+  const olEdgeSnap = {
+    ok: true,
+    sessionId: 'conv-ol-edge',
+    projects: [{ id: 'proj-a', name: 'ProjA', conversationCount: 1, lastConvUpdatedAt: Date.now() }],
+    conversations: [{ id: 'conv-ol-edge', title: 'OL Edge', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() }],
+    messages: [
+      { role: 'assistant', text: hugeListMd },
+      { role: 'assistant', text: emptyItemListMd }
+    ]
+  };
+  envOl.sandbox.fetch = async (rawUrl) => {
+    const u = new URL(String(rawUrl || ''), 'http://127.0.0.1');
+    const jsonHeaders = { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/json' : '') };
+    if (u.pathname === '/api/snapshot') return { ok: true, status: 200, headers: jsonHeaders, json: async () => olEdgeSnap };
+    return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+  };
+  try {
+    vm.runInContext(mainMatch[1], envOl.sandbox);
+    await new Promise((r) => setTimeout(r, 40));
+    const fullOlHtml = envOl.doc.getElementById('messages').innerHTML || '';
+    assert.equal(fullOlHtml.includes('start="1e+'), false, '客户端不得输出科学计数法 start 属性');
+    assert.equal((fullOlHtml.match(/<ol\b/g) || []).length, 2, '客户端两段测试消息各保持 1 个 <ol>（合计 2 个），空列表项不断号');
+    assert.ok(fullOlHtml.includes('<ol><li>a</li><li></li><li>c</li></ol>'), '客户端含空列表项的松散列表应渲染为单个连续 <ol>');
+  } finally {
+    olStopped = true;
+    for (const t of olTimers) clearTimeout(t);
+    for (const iv of olIntervals) clearInterval(iv);
+    olTimers.clear();
+    olIntervals.clear();
+  }
+});
