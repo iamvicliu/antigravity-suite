@@ -44807,7 +44807,7 @@ test('P1 #63: 远程端手机顶栏方案 A 精简（用量合并配额与防误
     };
     t63.renderSnapshot(baseSnap);
     assert.equal(byId['btn-quota'].hidden, false);
-    assert.equal(byId['quota-main'].textContent, 'G4 72% · C 90%');
+    assert.equal(byId['quota-main'].textContent, 'G 72% · C 90%');
 
     byId['btn-quota'].click();
     assert.equal(byId['quota-drawer'].hidden, false);
@@ -53808,7 +53808,7 @@ test('桌面与 Pad 端右侧边栏展开时顶栏自动切换两行(compact-top
     const quotaBtn = doc.getElementById('btn-quota');
     const ctxBadge = doc.getElementById('ctx-badge');
     const ctxTopVal = doc.getElementById('ctx-top-val');
-    assert.equal(doc.getElementById('quota-main').textContent, 'G4 83% · C 37%');
+    assert.equal(doc.getElementById('quota-main').textContent, 'G 83% · C 37%');
     assert.equal(ctxBadge.textContent, '', '#ctx-badge 不得再被写入 416k/512k 等文本');
     assert.equal(ctxBadge.hidden, true, '#ctx-badge 必须保持 hidden');
     assert.ok(!String(quotaBtn.textContent || '').includes('416k') && !String(quotaBtn.textContent || '').includes('512k'), '额度按钮文本不得包含右侧上下文容量信息');

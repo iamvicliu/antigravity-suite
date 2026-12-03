@@ -1313,7 +1313,7 @@
         const totTok = Number(cachedUsageData?.summary?.grandTotalTokens ?? cachedUsageData?.summary?.totalTokens ?? snap.usageSummary?.grandTotalTokens ?? snap.usageSummary?.totalTokens ?? 0) || 0;
         $('quota-main').textContent = totTok > 0 ? ('用量 ' + fmtNumShort(totTok)) : '用量';
       } else {
-        $('quota-main').textContent = 'G4 ' + gStr + ' · C ' + cStr;
+        $('quota-main').textContent = 'G ' + gStr + ' · C ' + cStr;
       }
       if (snap.isNewConversation) {
         cachedContextResp = null;
