@@ -19,6 +19,7 @@ COMMON_FILES = [
     "install.js",
     "live-host.js",
     "mobile-remote.js",
+    "lock-waitq.js",
     "macos-dock-badge.js",
     "remote-web-push.js",
     "local-api.js",

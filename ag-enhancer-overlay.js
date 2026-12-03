@@ -12458,15 +12458,19 @@
         };
         const userBounded = collectBoundedNodeText([contentNode], MAX_DOM_MSG_CHARS + 512, 8000, 24, isFoldChromeNode);
         let rawUserText = cleanUserMessageText(userBounded.text);
-        if (domAtts.length && rawUserText) {
-          const attNames = new Set(domAtts.map((a) => String(a.name || '').trim().toLowerCase()).filter(Boolean));
+        if ((domAtts.length || imgEls.length) && rawUserText) {
+          const attNames = new Set(
+            domAtts.map((a) => String(a.name || '').trim().toLowerCase())
+              .concat(imgEls.map((el) => String(el.getAttribute?.('alt') || el.alt || '').trim().toLowerCase()))
+              .filter(Boolean)
+          );
           rawUserText = rawUserText
             .split('\n')
             .filter((line) => {
               const t = line.trim().toLowerCase();
               if (!t) return true;
               if (attNames.has(t)) return false;
-              if (/^(?:image|screenshot|clipboard|paste)(?:[-_\s]?\d+)?\.(?:png|jpe?g|webp|gif)$/i.test(t)) return false;
+              if (/^(?:image|img|photo|screenshot|clipboard|paste|mobile|wechatimg|pxl|dsc)(?:\d+|[-_.\s][\w.-]+)*\.(?:png|jpe?g|webp|gif|heic)$/i.test(t)) return false;
               return true;
             })
             .join('\n')
