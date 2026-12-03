@@ -14,6 +14,16 @@ const RENDERER_SRC = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8
 const ENHANCER_SRC = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
 const CAPSULE_SRC = fs.readFileSync(path.join(ROOT, 'pulse-capsule-overlay.js'), 'utf8');
 
+function readMobileRemoteCombinedSource() {
+  const { UI_ASSET_FILES } = require('../src/remote/ui');
+  const { SERVER_MODULE_FILES } = require('../src/remote/server');
+  return [
+    fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8'),
+    ...UI_ASSET_FILES.map((rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8')),
+    ...SERVER_MODULE_FILES.map((rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8'))
+  ].join('\n');
+}
+
 async function gracefulCloseHeadlessChrome(chromeProc, cdpWs) {
   if (cdpWs && cdpWs.readyState === 1) {
     try {
@@ -1852,7 +1862,7 @@ test('需求 6: #badge-remote 与 #ag-remote-popover 挂载、一码三用融合
     const longMatrix = encodeQrCodeMatrix(longFusedUrl);
     assert.ok(Array.isArray(longMatrix) && longMatrix.length >= 61, '550+ 字节 URL 应成功编码为 v11+ QR 矩阵');
 
-    const remoteSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+    const remoteSrc = readMobileRemoteCombinedSource();
     assert.ok(remoteSrc.includes("label: '⚡ 无限 (Turbo)'"), 'mobile-remote 权限元数据应使用 无限');
 
     const mockLanUrl = buildFusedPairingUrl({
@@ -2586,7 +2596,7 @@ test('需求 11: Cloudflare 隧道 Token 提取、公网融合 URL、弹窗开�
     assert.equal(isAllowedPrivateOrigin('https://evil.com', 'https://demo-words.trycloudflare.com'), false);
 
     // 4b. cloudflared 启动参数强制 IPv4 + HTTP/2，移动端不硬编码“内网直连”并启用超时切换
-    const remoteSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+    const remoteSrc = readMobileRemoteCombinedSource();
     assert.ok(
       remoteSrc.includes("'--edge-ip-version', '4'") && remoteSrc.includes("'--protocol', 'http2'"),
       'cloudflared 应固定传入 --edge-ip-version 4 与 --protocol http2'
@@ -10534,7 +10544,7 @@ test('需求 26: antigravity-hans-overlay 仅翻译 div.entrance-title 登录欢
 });
 
 test('远程入口多通道切换与 Cloudflare 隧道隔离修复 (#08)', async () => {
-  const mobileSrc = fs.readFileSync(path.join(__dirname, '..', 'mobile-remote.js'), 'utf8');
+  const mobileSrc = readMobileRemoteCombinedSource();
   const overlaySrc = fs.readFileSync(path.join(__dirname, '..', 'ag-enhancer-overlay.js'), 'utf8');
   const { resolveEmptyCloudflaredConfigPath } = require('../mobile-remote');
 
@@ -27170,7 +27180,7 @@ test('扫码选路优先级、顶栏独立通道胶囊、SW Error 1033 容灾壳
   }
 
   // 5. mkQrSafe 降级保留 priority===90 + 三端统一 6 级默认优先级 + localStorage 持久化 + tailscaleHttpsHint 渲染
-  const remoteJsSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+  const remoteJsSrc = readMobileRemoteCombinedSource();
   assert.ok(remoteJsSrc.includes('e.priority === 90'), 'mkQrSafe 超长降级过滤必须保留 priority === 90 (Tailscale HTTPS)');
   const overlaySrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/suite-settings.js'), 'utf8');
@@ -33348,7 +33358,7 @@ test('长消息、长 Markdown 与长代码块折叠：设置同步、桌面端�
     fs.rmSync(tmpState, { recursive: true, force: true });
   }
 
-  const mrSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+  const mrSrc = readMobileRemoteCombinedSource();
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const pulseSrc = fs.readFileSync(path.join(ROOT, 'pulse-capsule-overlay.js'), 'utf8');
   assert.equal(pkg.version, '0.8.5', 'package.json 版本必须保持 0.8.5 不变');
@@ -34564,7 +34574,7 @@ test('需求 #30: 远程工作台常驻右侧预览边栏、多目录切换、�
     const remoteMod = require('../mobile-remote');
 
     // 0. 静态门禁：严禁任何 allow-same-origin 出现在 mobile-remote.js，CSP 必须包含 frame-src，且宽屏媒体查询严格以 min-width:1180px 为准
-    const mrSource = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+    const mrSource = readMobileRemoteCombinedSource();
     assert.equal(mrSource.includes('allow-same-origin'), false, 'mobile-remote.js 严禁授予 iframe allow-same-origin 权限');
     assert.match(mrSource, /frame-src 'self' blob: data:/, 'HTML_CSP 应显式配置 frame-src 以兼容沙盒 iframe srcdoc/data');
     assert.match(mrSource, /@media \(min-width:1180px\)\{/, 'CSS 宽屏三栏工作台应严格按 min-width:1180px 切换，不得附加额外高度或精细指针限制');
@@ -37000,7 +37010,7 @@ test('静态门禁：公开仓库源码、测试与文档严禁硬编码真实�
 // 需求 65: 手机远程切换会话全链路提速无损保留与 macOS Dock .app Bundle 稳定签名验证
 // =========================================================================
 test('需求 65: 手机切会话无损加速（隔离缓存/去重/目录索引缓存/前端LRU）与 macOS Dock .app Bundle 固定签名', async () => {
-  const mrSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+  const mrSrc = readMobileRemoteCombinedSource();
   const localApiSrc = fs.readFileSync(path.join(ROOT, 'local-api.js'), 'utf8');
   const enhancerSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
 
@@ -44797,7 +44807,7 @@ test('P1 #63: 远程端手机顶栏方案 A 精简（用量合并配额与防误
     };
     t63.renderSnapshot(baseSnap);
     assert.equal(byId['btn-quota'].hidden, false);
-    assert.equal(byId['quota-main'].textContent, 'G4 72% · C 90%');
+    assert.equal(byId['quota-main'].textContent, 'G 72% · C 90%');
 
     byId['btn-quota'].click();
     assert.equal(byId['quota-drawer'].hidden, false);
@@ -47468,7 +47478,7 @@ test('三审修复回归：S1~S6与M1~M3关键链路门禁校验', async () => {
   const { renderQrSvg, buildRemoteInfo } = require('../mobile-remote');
 
   // 1. S3 CSP 包含 worker-src 'self'；S1/M6/M1/L1/L4/L7 关键保护已落地
-  const mrSrc = fs.readFileSync(path.join(ROOT, 'mobile-remote.js'), 'utf8');
+  const mrSrc = readMobileRemoteCombinedSource();
   assert.match(mrSrc, /worker-src 'self'/, 'HTML_CSP 必须声明 worker-src self 以允许 /sw.js 注册');
 
   const enhSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
@@ -48069,7 +48079,7 @@ test('隔离会话与草稿快照严禁继承桌面忙碌信号导致点谁谁�
 
 test('PR #23 合并加固回归：端点防泄露/RPC范围限制/轮询保活/超长会话尾刷/高危规则与层级隔离', async () => {
   const remoteMod = require('../mobile-remote');
-  const remoteSrc = fs.readFileSync(path.join(__dirname, '..', 'mobile-remote.js'), 'utf8');
+  const remoteSrc = readMobileRemoteCombinedSource();
   const html = remoteMod.buildMobileAppHtml();
 
   // 1. UI-1/2/5/6/7: CSS 变量修复、层级顺序、高危命令滚动区、右滑拦截 5 新浮层与软键盘补全限高
@@ -53798,7 +53808,7 @@ test('桌面与 Pad 端右侧边栏展开时顶栏自动切换两行(compact-top
     const quotaBtn = doc.getElementById('btn-quota');
     const ctxBadge = doc.getElementById('ctx-badge');
     const ctxTopVal = doc.getElementById('ctx-top-val');
-    assert.equal(doc.getElementById('quota-main').textContent, 'G4 83% · C 37%');
+    assert.equal(doc.getElementById('quota-main').textContent, 'G 83% · C 37%');
     assert.equal(ctxBadge.textContent, '', '#ctx-badge 不得再被写入 416k/512k 等文本');
     assert.equal(ctxBadge.hidden, true, '#ctx-badge 必须保持 hidden');
     assert.ok(!String(quotaBtn.textContent || '').includes('416k') && !String(quotaBtn.textContent || '').includes('512k'), '额度按钮文本不得包含右侧上下文容量信息');

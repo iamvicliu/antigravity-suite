@@ -2971,8 +2971,8 @@
     let badgeText = '';
     if (layoutMode === 'wide') {
       badgeText = quotaState.activePoolKey === 'claude'
-        ? `C ${cStr} · G4 ${gStr}`
-        : `G4 ${gStr} · C ${cStr}`;
+        ? `C ${cStr} · G ${gStr}`
+        : `G ${gStr} · C ${cStr}`;
     } else {
       badgeText = `${tr('配额', 'Quota')} ${formatPctInt(activeFrac)}`;
     }
