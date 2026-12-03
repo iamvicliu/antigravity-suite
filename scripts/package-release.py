@@ -14,11 +14,22 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT_DIR / "dist" / "release"
 
+def collect_dir_files(rel_dir: str):
+    base = ROOT_DIR / rel_dir
+    if not base.exists():
+        return []
+    files = []
+    for p in sorted(base.rglob("*")):
+        if p.is_file() and p.name not in (".DS_Store", "Thumbs.db") and "__pycache__" not in p.parts:
+            files.append(p.relative_to(ROOT_DIR).as_posix())
+    return files
+
 COMMON_FILES = [
     "cli.js",
     "install.js",
     "live-host.js",
     "mobile-remote.js",
+    *collect_dir_files("src/remote/ui"),
     "lock-waitq.js",
     "macos-dock-badge.js",
     "remote-web-push.js",
