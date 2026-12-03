@@ -3,6 +3,7 @@
 ## Source changes
 
 - **严禁直接编辑根目录 `meter-renderer.js`**：仅修改 `src/renderer/` 源码，改完先运行 `npm run build:renderer`，再运行 `npm test`（`pretest` 与 `tests/compliance-guard.test.js` 会逐字节拦截源/产物漂移）。
+- **改完自动热加载（默认执行，无需用户提醒）**：凡修改本仓库运行时源码（如 `src/renderer/`、`mobile-remote.js`、`ag-enhancer-overlay.js`、`pulse-capsule-overlay.js`、`meter-collector.js`、`live-host.js`、`cli.js` 等）并在构建与 `npm test` 通过后，**自动执行 `ag-context-meter live`（或 `node cli.js live`）刷新本机热注入与远程桥接，并运行 `node cli.js status` 确认生效**；若当前未检测到带调试端口的 Antigravity 运行窗口，则在汇报中如实说明未能自动热加载。
 - Run `npm test` (or `npm run test:suite`) after source changes. Tests use isolated temporary directories for settings and usage data.
 - Keep local transcripts, installation manifests, backups and capture output outside the repository.
 - The runtime uses Node.js built-ins only. No `npm install` is needed.
