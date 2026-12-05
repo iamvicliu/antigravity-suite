@@ -1026,6 +1026,7 @@ function createMacosDockBadgeManager(options = {}) {
   }
 
   async function openAccessibilitySettings() {
+    const defaultAppPath = path.join(binDir, APP_BUNDLE_DIRNAME);
     if (!supported) {
       return {
         ok: false,
@@ -1035,17 +1036,37 @@ function createMacosDockBadgeManager(options = {}) {
       };
     }
     if (disableSpawn) {
-      return { ok: true, dryRun: true };
+      return {
+        ok: true,
+        dryRun: true,
+        appBundlePath: defaultAppPath,
+        appName: APP_BUNDLE_DIRNAME
+      };
     }
+    await ensureCompiled();
+    const resolvedAppPath = compiledAppPath || defaultAppPath;
     if (compiled && compiledAppPath && !hasCustomExecFile) {
-      try {
-        await execFileAsync(
-          execFileFn,
-          '/usr/bin/open',
-          ['-g', '-n', '-a', compiledAppPath, '--args', '--prompt-ax'],
-          { timeout: 3000 }
-        );
-      } catch {}
+      let promptedViaSocket = false;
+      if (launchMode === 'app-bundle' && isHelperActive() && socketClient && !socketClient.destroyed && socketClient.writable) {
+        try {
+          socketClient.write(JSON.stringify({ ...buildFramePayload(), promptAx: true }) + '\n');
+          promptedViaSocket = true;
+        } catch {}
+      }
+      if (!promptedViaSocket) {
+        try {
+          await execFileAsync(
+            execFileFn,
+            '/usr/bin/open',
+            ['-n', '-a', compiledAppPath, '--args', '--prompt-ax'],
+            { timeout: 4000 }
+          );
+        } catch {}
+        if (launchMode === 'spawn' && axTrusted === false) {
+          void switchToAppBundleMode();
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
     const res = await execFileAsync(
       execFileFn,
@@ -1057,10 +1078,66 @@ function createMacosDockBadgeManager(options = {}) {
       return {
         ok: false,
         errorCode: 'OPEN_AX_FAILED',
+        appBundlePath: resolvedAppPath,
+        appName: APP_BUNDLE_DIRNAME,
         error: '未能自动打开「系统设置」，请手动前往「系统设置 → 隐私与安全性 → 辅助功能」勾选 AntigravityDockOverlay（或 Antigravity）的权限'
       };
     }
-    return { ok: true };
+    return {
+      ok: true,
+      appBundlePath: resolvedAppPath,
+      appName: APP_BUNDLE_DIRNAME
+    };
+  }
+
+  async function revealOverlayApp() {
+    const defaultAppPath = path.join(binDir, APP_BUNDLE_DIRNAME);
+    if (!supported) {
+      return {
+        ok: false,
+        supported: false,
+        errorCode: 'UNSUPPORTED',
+        error: '当前使用的是非 macOS 系统，无法在访达中定位 Dock 提醒组件'
+      };
+    }
+    if (disableSpawn) {
+      return {
+        ok: true,
+        dryRun: true,
+        appBundlePath: defaultAppPath,
+        appName: APP_BUNDLE_DIRNAME
+      };
+    }
+    const ok = await ensureCompiled();
+    if (!ok || !compiledAppPath) {
+      return {
+        ok: false,
+        errorCode: compileErrorCode || 'NOT_COMPILED',
+        error: compileError || 'Dock 图标提醒组件尚未准备完成，请稍后重试',
+        appBundlePath: defaultAppPath,
+        appName: APP_BUNDLE_DIRNAME
+      };
+    }
+    const res = await execFileAsync(
+      execFileFn,
+      '/usr/bin/open',
+      ['-R', compiledAppPath],
+      { timeout: 5000 }
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        errorCode: 'REVEAL_FAILED',
+        error: '未能自动打开访达，请复制程序路径后前往定位',
+        appBundlePath: compiledAppPath,
+        appName: APP_BUNDLE_DIRNAME
+      };
+    }
+    return {
+      ok: true,
+      appBundlePath: compiledAppPath,
+      appName: APP_BUNDLE_DIRNAME
+    };
   }
 
   function getStatus() {
@@ -1119,6 +1196,7 @@ function createMacosDockBadgeManager(options = {}) {
     applyPreferences,
     triggerTestPreview,
     openAccessibilitySettings,
+    revealOverlayApp,
     getStatus,
     stop
   };

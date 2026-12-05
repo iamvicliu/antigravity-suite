@@ -123,7 +123,8 @@
     showTopbarQuota: true,
     showTopbarRemote: true,
     showQuickBar: true,
-    showChatNav: true
+    showChatNav: true,
+    showSidebarFolders: true
   };
   let featureFlags = { ...DEFAULT_FEATURE_FLAGS };
 
@@ -3472,10 +3473,11 @@
         }
         html[data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"][data-ag-shortcut]::after {
           content: attr(data-ag-shortcut);
-          position: absolute;
-          right: 8px;
-          top: 50%;
-          transform: translateY(-50%);
+          position: static;
+          flex-shrink: 0;
+          align-self: center;
+          margin-left: 6px;
+          order: 99;
           padding: 1px 5px;
           border-radius: 4px;
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -3489,10 +3491,51 @@
           border: 1px solid rgba(255, 255, 255, 0.18);
           box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
           pointer-events: none;
-          z-index: 6;
         }
         html.light[data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"][data-ag-shortcut]::after,
-        html[data-theme="light"][data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"][data-ag-shortcut]::after {
+        html[data-theme="light"][data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"][data-ag-shortcut]::after,
+        html[data-ag-cmd-down="1"] body[data-agy-theme]:not(.dark) [data-testid="conversation-row-sidebar"][data-ag-shortcut]::after {
+          color: #18181b;
+          background: rgba(255, 255, 255, 0.94);
+          border-color: rgba(24, 24, 27, 0.16);
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+        }
+        html[data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"][data-ag-shortcut] > div:has(.agy-row-status, .agy-row-actions, .agy-row-shortcut-badge),
+        html[data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"][data-ag-shortcut] .agy-row-status,
+        html[data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"][data-ag-shortcut] .agy-row-actions,
+        html[data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"] .agy-row-shortcut-badge,
+        [data-sidebar-modifier-held="true"] [data-testid="conversation-row-sidebar"] .agy-row-shortcut-badge,
+        [data-testid="conversation-row-sidebar"] [data-testid="sidebar-row-shortcut-badge"] {
+          display: none !important;
+          opacity: 0 !important;
+          pointer-events: none !important;
+        }
+        #${SIDEBAR_FOLDERS_SECTION_ID} .ag-sf-conv-row[data-ag-shortcut] {
+          position: relative !important;
+        }
+        html[data-ag-cmd-down="1"] #${SIDEBAR_FOLDERS_SECTION_ID} .ag-sf-conv-row[data-ag-shortcut]::after {
+          content: attr(data-ag-shortcut);
+          position: static;
+          flex-shrink: 0;
+          margin-left: 2px;
+          padding: 1px 5px;
+          border-radius: 4px;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 11px;
+          font-weight: 600;
+          font-variant-numeric: tabular-nums;
+          line-height: 15px;
+          letter-spacing: 0.2px;
+          color: #e4e4e7;
+          background: rgba(24, 24, 27, 0.88);
+          border: 1px solid rgba(255, 255, 255, 0.18);
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+          pointer-events: none;
+        }
+        html[data-ag-cmd-down="1"] #${SIDEBAR_FOLDERS_SECTION_ID}[data-ag-theme="light"] .ag-sf-conv-row[data-ag-shortcut]::after,
+        html.light[data-ag-cmd-down="1"] #${SIDEBAR_FOLDERS_SECTION_ID} .ag-sf-conv-row[data-ag-shortcut]::after,
+        html[data-theme="light"][data-ag-cmd-down="1"] #${SIDEBAR_FOLDERS_SECTION_ID} .ag-sf-conv-row[data-ag-shortcut]::after,
+        html[data-ag-cmd-down="1"] body[data-agy-theme]:not(.dark) #${SIDEBAR_FOLDERS_SECTION_ID} .ag-sf-conv-row[data-ag-shortcut]::after {
           color: #18181b;
           background: rgba(255, 255, 255, 0.94);
           border-color: rgba(24, 24, 27, 0.16);
@@ -8309,7 +8352,7 @@
     revealFinder: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>'
   };
   const FILE_CTX_CHAT_ROOT_SEL = '[data-testid="autoscroll-viewport"], [data-testid="agent-response"], [data-testid="user-message"], [data-markdown-root]';
-  const FILE_CTX_EXCLUDE_SEL = `#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_EDITOR_CONTROLS_ID}, #${FILE_EDITOR_WRAP_ID}, #${FILE_CTX_MENU_ID}, #${TRANSCRIPT_SEARCH_MODAL_ID}, #${NATIVE_SEARCH_PANEL_ID}, #${INLINE_EDIT_BOX_ID}, [data-ag-enhancer], .ag-fold-bar, [data-ag-fold-ui="1"], .surface-composer, [data-testid="conversation-row-sidebar"], [data-testid="conversation-list-sidebar"], [data-testid="settings-sidebar"], .settings-modal-backdrop, [aria-label="File Viewer header"], [aria-label="文件查看器标题栏"], [data-testid="quote-scope-pill"]`;
+  const FILE_CTX_EXCLUDE_SEL = `#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_EDITOR_CONTROLS_ID}, #${FILE_EDITOR_WRAP_ID}, #${FILE_CTX_MENU_ID}, #${TRANSCRIPT_SEARCH_MODAL_ID}, #${NATIVE_SEARCH_PANEL_ID}, #${INLINE_EDIT_BOX_ID}, #ag-sidebar-folders-section, #ag-folder-action-menu, #ag-folder-picker-popover, #ag-folder-modal-backdrop, [data-ag-enhancer], .ag-fold-bar, [data-ag-fold-ui="1"], .surface-composer, [data-testid="conversation-row-sidebar"], [data-testid="conversation-list-sidebar"], [data-testid="settings-sidebar"], .settings-modal-backdrop, [aria-label="File Viewer header"], [aria-label="文件查看器标题栏"], [data-testid="quote-scope-pill"]`;
   const FILE_CTX_SENTINEL_URIS = new Set(['file:///quote', '/quote']);
 
   let fileCtxToastTimer = null;
@@ -8808,6 +8851,9 @@
 
   function onDocContextMenu(e) {
     if (disposed) return;
+    if (typeof handleSidebarFoldersContextMenu === 'function' && handleSidebarFoldersContextMenu(e)) {
+      return;
+    }
     const target = (e.target && e.target.nodeType === 1) ? e.target : e.target?.parentElement;
     const menu = document.getElementById(FILE_CTX_MENU_ID);
     if (menu && !menu.hidden && target && menu.contains(target)) {
@@ -8817,7 +8863,13 @@
     const info = extractChatLocalFileTarget(target);
     if (!info) {
       if (fileCtxMenuState.open) closeFileContextMenu();
+      if ((folderMenuState.open || folderPickerState.open) && !(target?.closest?.('#ag-sidebar-folders-section, #ag-folder-action-menu, #ag-folder-picker-popover'))) {
+        closeSidebarFolderPopovers(true);
+      }
       return;
+    }
+    if (folderMenuState.open || folderPickerState.open) {
+      closeSidebarFolderPopovers(true);
     }
     e.preventDefault();
     e.stopPropagation();
@@ -8872,62 +8924,109 @@
     return (span?.textContent || row.innerText || row.textContent || '').replace(/\s+/g, ' ').trim() || id.slice(0, 8);
   }
 
-  function syncSidebarShortcutBadges() {
-    if (disposed) return 0;
-    ensureDocStyle();
-    const allRows = document.querySelectorAll('[data-testid="conversation-row-sidebar"]');
-    let idx = 0;
-    for (const row of allRows) {
-      const hasId = Boolean(extractSidebarRowId(row));
-      if (hasId && idx < 9) {
-        const label = `⌘${idx + 1}`;
-        if (row.getAttribute('data-ag-shortcut') !== label) {
-          row.setAttribute('data-ag-shortcut', label);
+  function getOrderedSidebarNavEntries() {
+    const entries = [];
+    const seenIds = new Set();
+    if (featureFlags.showSidebarFolders !== false && typeof document !== 'undefined') {
+      const sec = document.getElementById(SIDEBAR_FOLDERS_SECTION_ID);
+      if (sec) {
+        const folderRows = sec.querySelectorAll?.('.ag-sf-conv-row') || [];
+        for (const el of folderRows) {
+          const cid = String(el?.getAttribute?.('data-cid') || '').trim();
+          if (!cid || seenIds.has(cid)) continue;
+          seenIds.add(cid);
+          const titleEl = el.querySelector?.('.ag-sf-ctitle');
+          const title = String(titleEl?.textContent || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim() || cid.slice(0, 8);
+          entries.push({ kind: 'folder', id: cid, el, title });
         }
-        idx += 1;
-      } else if (row.hasAttribute('data-ag-shortcut')) {
-        row.removeAttribute('data-ag-shortcut');
+      }
+    }
+    for (const row of getOrderedSidebarConversationRows()) {
+      const cid = extractSidebarRowId(row);
+      if (!cid || seenIds.has(cid)) continue;
+      seenIds.add(cid);
+      entries.push({ kind: 'native', id: cid, el: row, title: getSidebarRowDisplayTitle(row) });
+    }
+    return entries;
+  }
+
+  function isSidebarNavEntryActive(entry, currentId = getSessionIdFromLocation() || '') {
+    if (!entry) return false;
+    if (entry.kind === 'native') return isSidebarRowActive(entry.el, currentId);
+    return Boolean((currentId && entry.id === currentId) || entry.el?.getAttribute?.('data-active') === 'true');
+  }
+
+  function syncSidebarShortcutBadges() {
+    if (disposed || typeof document === 'undefined') return 0;
+    ensureDocStyle();
+    const entries = getOrderedSidebarNavEntries();
+    const assignedEls = new Set();
+    let idx = 0;
+    for (const entry of entries) {
+      if (idx >= 9) break;
+      const label = `⌘${idx + 1}`;
+      if (entry.el.getAttribute('data-ag-shortcut') !== label) {
+        entry.el.setAttribute('data-ag-shortcut', label);
+      }
+      assignedEls.add(entry.el);
+      idx += 1;
+    }
+    const existingBadges = document.querySelectorAll?.('[data-ag-shortcut]') || [];
+    for (const el of existingBadges) {
+      if (!assignedEls.has(el)) {
+        el.removeAttribute('data-ag-shortcut');
       }
     }
     return idx;
   }
 
   function switchSidebarConversationByIndex(targetIndex) {
-    const rows = getOrderedSidebarConversationRows();
-    if (!rows.length) {
+    const entries = getOrderedSidebarNavEntries();
+    if (!entries.length) {
       return { ok: false, reason: 'empty' };
     }
-    if (targetIndex < 0 || targetIndex >= rows.length) {
-      showQuickToast(tr(`当前仅有 ${rows.length} 个对话`, `Only ${rows.length} conversation(s)`));
-      return { ok: false, reason: 'out-of-range', total: rows.length };
+    if (targetIndex < 0 || targetIndex >= entries.length) {
+      showQuickToast(tr(`当前仅有 ${entries.length} 个对话`, `Only ${entries.length} conversation(s)`));
+      return { ok: false, reason: 'out-of-range', total: entries.length };
     }
-    const row = rows[targetIndex];
-    const id = extractSidebarRowId(row);
-    const title = getSidebarRowDisplayTitle(row).slice(0, 36);
-    if (isSidebarRowActive(row, getSessionIdFromLocation() || '')) {
+    const entry = entries[targetIndex];
+    const id = entry.id;
+    const title = String(entry.title || '').slice(0, 36);
+    const activeNow = resolveEffectiveSidebarActiveCid();
+    if (isSidebarNavEntryActive(entry, activeNow)) {
       showQuickToast(tr(`已在对话 #${targetIndex + 1}：${title}`, `Already in #${targetIndex + 1}: ${title}`));
       return { ok: true, alreadyActive: true, index: targetIndex, id, title };
     }
-    const clickTarget = row.querySelector('a[href]') || row;
-    clickTarget.click();
+    applySidebarFolderActiveImmediate(id, { scrollIntoView: entry.kind === 'folder' });
+    if (entry.kind === 'folder') {
+      void switchToConversationInternal(id, { fastSwitch: true, avoidExpandNative: true }).finally(() => {
+        if (!disposed && featureFlags.showSidebarFolders !== false && typeof syncSidebarFoldersUi === 'function') {
+          syncSidebarFoldersUi();
+          syncSidebarShortcutBadges();
+        }
+      });
+    } else {
+      const clickTarget = entry.el.querySelector('a[href]') || entry.el;
+      clickTarget.click();
+    }
     showQuickToast(tr(`已切换至 #${targetIndex + 1}：${title}`, `Switched to #${targetIndex + 1}: ${title}`));
     return { ok: true, alreadyActive: false, index: targetIndex, id, title };
   }
 
   function cycleSidebarConversation(delta) {
-    const rows = getOrderedSidebarConversationRows();
-    if (!rows.length) {
+    const entries = getOrderedSidebarNavEntries();
+    if (!entries.length) {
       return { ok: false, reason: 'empty' };
     }
-    if (rows.length === 1) {
+    if (entries.length === 1) {
       return switchSidebarConversationByIndex(0);
     }
-    const currentId = getSessionIdFromLocation() || '';
-    const curIdx = rows.findIndex((r) => isSidebarRowActive(r, currentId));
+    const currentId = resolveEffectiveSidebarActiveCid();
+    const curIdx = entries.findIndex((entry) => isSidebarNavEntryActive(entry, currentId));
     const step = delta < 0 ? -1 : 1;
     const nextIdx = curIdx >= 0
-      ? (curIdx + step + rows.length) % rows.length
-      : (step > 0 ? 0 : rows.length - 1);
+      ? (curIdx + step + entries.length) % entries.length
+      : (step > 0 ? 0 : entries.length - 1);
     return switchSidebarConversationByIndex(nextIdx);
   }
 
@@ -8949,6 +9048,30 @@
       const target = (e.target && e.target.nodeType === 1) ? e.target : e.target?.parentElement;
       if (!fMenu || (!(target && fMenu.contains(target)) && !path.includes(fMenu))) {
         closeFileContextMenu();
+      }
+    }
+    if (typeof handleSidebarFoldersDocClick === 'function') {
+      handleSidebarFoldersDocClick(e, path);
+    }
+    const clickTargetEl = (e.target && e.target.nodeType === 1) ? e.target : e.target?.parentElement;
+    const nativeConvRow = clickTargetEl?.closest?.('[data-testid="conversation-row-sidebar"]');
+    if (nativeConvRow && !clickTargetEl?.closest?.('button')) {
+      const clickedCid = extractSidebarRowId(nativeConvRow);
+      if (clickedCid) applySidebarFolderActiveImmediate(clickedCid);
+    } else if (clickTargetEl?.closest?.('[data-testid="new-conversation-button"]')) {
+      applySidebarFolderActiveImmediate('');
+    }
+    const toggleBtn = clickTargetEl?.closest?.('button[aria-expanded]');
+    if (toggleBtn && featureFlags.showSidebarFolders !== false && typeof syncSidebarFoldersUi === 'function') {
+      const sec = document.getElementById(SIDEBAR_FOLDERS_SECTION_ID);
+      const sidebarRoot = sec?.parentElement;
+      if (sidebarRoot && sidebarRoot.contains(toggleBtn) && !sec.contains(toggleBtn)) {
+        setTimeout(() => {
+          if (!disposed && featureFlags.showSidebarFolders !== false) {
+            syncSidebarFoldersUi();
+            syncSidebarShortcutBadges();
+          }
+        }, 35);
       }
     }
     if (!popoverOpen && !remotePopoverOpen) return;
@@ -9006,6 +9129,9 @@
 
   function onDocKeydown(e) {
     syncCmdModifierState(Boolean(e.metaKey || e.ctrlKey));
+    if (typeof handleSidebarFoldersKeydown === 'function' && handleSidebarFoldersKeydown(e)) {
+      return;
+    }
     if (fileCtxMenuState.open) {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -9062,7 +9188,7 @@
     }
     const target = (e.target && e.target.nodeType === 1) ? e.target : e.target?.parentElement;
     const inShortcutSafeField = Boolean(
-      target?.closest?.(`[data-testid="conversation-row-sidebar"] input, [data-testid="conversation-row-sidebar"] textarea, #ag-inline-file-textarea, #${TRANSCRIPT_SEARCH_MODAL_ID} input, #${INLINE_EDIT_BOX_ID} textarea`)
+      target?.closest?.(`[data-testid="conversation-row-sidebar"] input, [data-testid="conversation-row-sidebar"] textarea, #ag-inline-file-textarea, #${TRANSCRIPT_SEARCH_MODAL_ID} input, #${INLINE_EDIT_BOX_ID} textarea, #${SIDEBAR_FOLDER_MODAL_ID} input, #${SIDEBAR_FOLDER_MODAL_ID} textarea`)
     );
     if (!inShortcutSafeField) {
       if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
@@ -9175,12 +9301,14 @@
     syncCmdModifierState(false);
     closeFileContextMenu();
     hideTurnFooterTooltip();
+    if (typeof closeSidebarFolderPopovers === 'function') closeSidebarFolderPopovers();
   }
 
   function onWindowResize() {
     positionChatNavFloat(document.getElementById(CHAT_NAV_ID));
     closeFileContextMenu();
     hideTurnFooterTooltip();
+    if (typeof closeSidebarFolderPopovers === 'function') closeSidebarFolderPopovers();
   }
 
   function applyEnhancerFeatureVisibility() {
@@ -9195,6 +9323,11 @@
       safeRemove(document.getElementById(CHAT_NAV_ID));
     } else {
       ensureChatNavFloat();
+    }
+    if (featureFlags.showSidebarFolders === false) {
+      if (typeof clearSidebarFoldersUi === 'function') clearSidebarFoldersUi();
+    } else if (typeof syncSidebarFoldersUi === 'function') {
+      syncSidebarFoldersUi();
     }
     const { sr } = getMeterHostAndShadow();
     if (sr) {
@@ -9625,6 +9758,11 @@
     updateQuickBarLanguage();
     if (featureFlags.showChatNav !== false) ensureChatNavFloat();
     updateChatNavLanguage();
+    if (featureFlags.showSidebarFolders === false) {
+      if (typeof clearSidebarFoldersUi === 'function') clearSidebarFoldersUi();
+    } else if (typeof syncSidebarFoldersUi === 'function') {
+      syncSidebarFoldersUi({ force: true });
+    }
     syncPromptOptimizerUI();
     scanHighRiskCommands();
     renderFileEditorControls(getFileViewerContext());
@@ -9662,8 +9800,17 @@
     }
   }
 
+  function onWindowPopStateForFolders() {
+    if (disposed || featureFlags.showSidebarFolders === false) return;
+    if (typeof syncSidebarFoldersUi === 'function') {
+      syncSidebarFoldersUi();
+      syncSidebarShortcutBadges();
+    }
+  }
+
   window.addEventListener('ag-suite-prefs-changed', onSuitePrefsChanged);
   window.addEventListener('ag-remote-state-changed', onRemoteStateChanged);
+  window.addEventListener('popstate', onWindowPopStateForFolders);
   window.addEventListener('click', onWindowClickCapture, true);
   document.addEventListener('click', onDocClick, true);
   document.addEventListener('contextmenu', onDocContextMenu, true);
@@ -11061,6 +11208,17 @@
     localizeThinkingShells();
     scheduleLocalization();
     syncSidebarShortcutBadges();
+    if (featureFlags.showSidebarFolders !== false && typeof syncSidebarFoldersUi === 'function') {
+      syncSidebarFoldersUi();
+      if (sidebarFoldersState.folders.some((f) => f.conversationIds.length > 0) && resolveLanguageServerCsrfToken()) {
+        const hasNativeRows = Boolean(document.querySelector?.('[data-testid="conversation-row-sidebar"]'));
+        const minInterval = hasNativeRows ? 8000 : 4000;
+        if (Date.now() - lastCascadeSummaryFetchAt >= minInterval) {
+          lastCascadeSummaryFetchAt = Date.now();
+          void refreshCascadeTrajectorySummaries();
+        }
+      }
+    }
     runAutoAcceptTick();
     runAutoCompactTick();
     if (featureFlags.showTopbarQuota !== false && Date.now() - lastQuotaFetchAt >= 30000) {
@@ -11115,6 +11273,7 @@
     document.removeEventListener('scroll', onDocScrollForFileMenu, true);
     window.removeEventListener('ag-suite-prefs-changed', onSuitePrefsChanged);
     window.removeEventListener('ag-remote-state-changed', onRemoteStateChanged);
+    window.removeEventListener('popstate', onWindowPopStateForFolders);
     window.removeEventListener('click', onWindowClickCapture, true);
     document.removeEventListener('keydown', onDocKeydown, true);
     document.removeEventListener('keyup', onDocKeyup, true);
@@ -11142,6 +11301,7 @@
     if (fileEditorState.active) exitFileEditor(false);
     safeRemove(document.getElementById(FILE_EDITOR_CONTROLS_ID));
     safeRemove(document.getElementById(FILE_EDITOR_WRAP_ID));
+    if (typeof clearSidebarFoldersUi === 'function') clearSidebarFoldersUi();
     restoreHiddenViewerChildren();
     try { (globalThis.__AGContextMeter || window.__AGContextMeter)?.setHostElevated?.(false); } catch {}
     const { sr } = getMeterHostAndShadow();
@@ -12601,8 +12761,20 @@
   }
 
   const cascadeSummaryMap = new Map();
+  const sidebarFolderViewedAtMap = new Map();
+  const sidebarFolderBgUnreadSet = new Set();
   let lastCascadeSummaryFetchAt = 0;
   let cascadeSummaryInflight = false;
+
+  function normalizeSidebarRunState(rawStatus, terminationReason = '') {
+    const s = String(rawStatus || '').trim().toUpperCase();
+    if (s.includes('WAITING_FOR_USER')) return 'waiting';
+    if (s.includes('RUNNING')) return 'running';
+    if (s.includes('ERROR') || s.includes('FAILED')) return 'error';
+    const trm = String(terminationReason || '').trim().toUpperCase();
+    if (trm.includes('ERROR') || trm.includes('FAILED')) return 'error';
+    return 'idle';
+  }
 
   function extractProjectNameFromUri(rawUri) {
     if (!rawUri || typeof rawUri !== 'string') return '';
@@ -12635,15 +12807,43 @@
         const data = await resp.json();
         const summaries = data?.trajectorySummaries;
         if (!summaries || typeof summaries !== 'object') return;
+        const activeCid = resolveEffectiveSidebarActiveCid();
         for (const [cid, meta] of Object.entries(summaries)) {
           if (!cid || !meta || typeof meta !== 'object') continue;
           if (meta.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION' || meta.trajectoryType === 22 || meta.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_COMMIT_MESSAGE_GENERATION' || meta.trajectoryType === 23) continue;
-          const title = String(meta.summary || '').trim();
+          const prev = cascadeSummaryMap.get(cid);
+          const title = String(meta.annotations?.title || meta.summary || '').trim();
           const trajPid = String(meta.trajectoryMetadata?.projectId || '').trim();
           const ws0 = Array.isArray(meta.workspaces) ? meta.workspaces[0] : null;
           const proj = extractProjectNameFromUri(ws0?.workspaceFolderAbsoluteUri || ws0?.gitRootAbsoluteUri || '');
           const mtime = meta.lastModifiedTime ? (Date.parse(meta.lastModifiedTime) || 0) : 0;
-          cascadeSummaryMap.set(cid, { id: cid, title, projectId: trajPid, project: proj, mtime });
+          const rawStatus = String(meta.status || '').trim();
+          const runState = normalizeSidebarRunState(rawStatus, meta.latestExecutorTerminationReason);
+          const lastUserViewMs = meta.lastUserViewTime ? (Date.parse(meta.lastUserViewTime) || 0) : 0;
+          const markedAsUnread = Boolean(meta.annotations?.markedAsUnread);
+          const unread = Boolean(markedAsUnread || meta.unread || meta.hasUnread || (lastUserViewMs > 0 && mtime > lastUserViewMs));
+          if (cid !== activeCid && prev && (prev.runState === 'running' || prev.runState === 'waiting') && runState === 'idle') {
+            sidebarFolderBgUnreadSet.add(cid);
+          } else if (cid === activeCid && !markedAsUnread) {
+            sidebarFolderBgUnreadSet.delete(cid);
+            sidebarFolderViewedAtMap.set(cid, Date.now());
+          }
+          cascadeSummaryMap.set(cid, {
+            id: cid,
+            title,
+            projectId: trajPid,
+            project: proj,
+            mtime,
+            rawStatus,
+            runState,
+            lastUserViewMs,
+            markedAsUnread,
+            unread
+          });
+        }
+        lastCascadeSummaryFetchAt = Date.now();
+        if (featureFlags.showSidebarFolders !== false && sidebarFoldersState.folders.length > 0 && typeof syncSidebarFoldersUi === 'function') {
+          syncSidebarFoldersUi();
         }
       } finally {
         if (timer) clearTimeout(timer);
@@ -15220,7 +15420,7 @@
     let row = findSidebarRowById(targetId);
     let link = row?.querySelector('a[href]') || document.querySelector(`a[href*="/c/${escapeCssIdent(targetId)}"]`);
     let clickTarget = link || row;
-    if (!clickTarget) {
+    if (!clickTarget && !opts.avoidExpandNative) {
       const props = findSidebarFiberProps();
       const rowItem = props?.items?.find((x) => x && x.type === 'row' && (x.cascadeId === targetId || x.id === targetId));
       if (rowItem?.groupId) {
@@ -16555,7 +16755,2386 @@
     }
   }
 
-    globalThis.__AGEnhancer = {
+  // ==================== 桌面端左侧自定义会话文件夹（零改包本机存储） ====================
+  const SIDEBAR_FOLDERS_LS_KEY = 'ag_suite_sidebar_folders_v1';
+  const SIDEBAR_FOLDERS_STYLE_ID = 'ag-sidebar-folders-style';
+  const SIDEBAR_FOLDERS_SECTION_ID = 'ag-sidebar-folders-section';
+  const SIDEBAR_FOLDER_PICKER_ID = 'ag-folder-picker-popover';
+  const SIDEBAR_FOLDER_MENU_ID = 'ag-folder-action-menu';
+  const SIDEBAR_FOLDER_MODAL_ID = 'ag-folder-modal-backdrop';
+
+  const sidebarFoldersState = {
+    loaded: false,
+    hydratedFromHost: false,
+    hydratePromise: null,
+    hydrateRetryCount: 0,
+    hydrateRetryTimer: null,
+    explicitCleared: false,
+    pendingAllowEmpty: false,
+    dirty: false,
+    rev: 0,
+    updatedAt: 0,
+    sectionCollapsed: false,
+    sortMode: 'manual',
+    folders: [],
+    titleCache: {},
+    lastRenderSig: '',
+    saveTimer: null
+  };
+  let folderPickerState = { open: false, cid: '', anchorEl: null };
+  let folderMenuState = { open: false, kind: '', folderId: '', cid: '', anchorEl: null };
+  let folderModalState = { open: false, mode: '', folderId: '', cid: '', assignCid: '', selectedIds: new Set(), search: '', error: '', busy: false };
+  const sidebarFolderTitleOverrideMap = new Map(); // cid -> { title, until }
+  const sidebarFolderManualReadUntilMap = new Map(); // cid -> untilMs
+
+  function normalizeClientFoldersPayload(raw) {
+    const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+    const rawFolders = Array.isArray(src.folders) ? src.folders : [];
+    const folders = [];
+    const seen = new Set();
+    for (const item of rawFolders) {
+      if (folders.length >= 100) break;
+      if (!item || typeof item !== 'object') continue;
+      const name = String(item.name || '').trim().slice(0, 40);
+      if (!name) continue;
+      let id = String(item.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+      if (!id || seen.has(id)) {
+        id = `fld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      }
+      seen.add(id);
+      const rawCids = Array.isArray(item.conversationIds) ? item.conversationIds : [];
+      const cids = [];
+      const seenCid = new Set();
+      for (const cv of rawCids) {
+        if (cids.length >= 500) break;
+        const cid = String(cv || '').trim().slice(0, 128);
+        if (!cid || seenCid.has(cid)) continue;
+        seenCid.add(cid);
+        cids.push(cid);
+      }
+      folders.push({ id, name, collapsed: Boolean(item.collapsed), conversationIds: cids });
+    }
+    const rawTitles = (src.titleCache && typeof src.titleCache === 'object' && !Array.isArray(src.titleCache))
+      ? src.titleCache
+      : {};
+    const titleCache = {};
+    for (const [k, v] of Object.entries(rawTitles)) {
+      if (Object.keys(titleCache).length >= 1000) break;
+      const cid = String(k || '').trim().slice(0, 128);
+      if (!cid || typeof v !== 'string') continue;
+      const val = v.trim().slice(0, 160);
+      if (val) titleCache[cid] = val;
+    }
+    const uAt = Number(src.updatedAt);
+    return {
+      version: 1,
+      updatedAt: Number.isFinite(uAt) && uAt > 0 ? uAt : 0,
+      sectionCollapsed: Boolean(src.sectionCollapsed),
+      sortMode: src.sortMode === 'recent' ? 'recent' : 'manual',
+      folders,
+      titleCache
+    };
+  }
+
+  function loadSidebarFoldersFromLocalStorage() {
+    if (sidebarFoldersState.loaded) return;
+    sidebarFoldersState.loaded = true;
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SIDEBAR_FOLDERS_LS_KEY) : '';
+      if (raw) {
+        const parsed = normalizeClientFoldersPayload(JSON.parse(raw));
+        sidebarFoldersState.sectionCollapsed = Boolean(parsed.sectionCollapsed);
+        sidebarFoldersState.sortMode = parsed.sortMode;
+        sidebarFoldersState.folders = parsed.folders;
+        sidebarFoldersState.titleCache = parsed.titleCache;
+        sidebarFoldersState.updatedAt = parsed.updatedAt;
+      }
+    } catch {}
+  }
+
+  function buildSidebarFoldersPayload() {
+    return {
+      version: 1,
+      updatedAt: sidebarFoldersState.updatedAt || Date.now(),
+      sectionCollapsed: Boolean(sidebarFoldersState.sectionCollapsed),
+      sortMode: sidebarFoldersState.sortMode === 'recent' ? 'recent' : 'manual',
+      folders: sidebarFoldersState.folders.map((f) => ({
+        id: f.id,
+        name: f.name,
+        collapsed: Boolean(f.collapsed),
+        conversationIds: [...f.conversationIds]
+      })),
+      titleCache: { ...sidebarFoldersState.titleCache }
+    };
+  }
+
+  function mergeFoldersWithRemote(remoteFolders, localFolders) {
+    const merged = (Array.isArray(remoteFolders) ? remoteFolders : []).map((f) => ({
+      id: f.id,
+      name: f.name,
+      collapsed: Boolean(f.collapsed),
+      conversationIds: [...(Array.isArray(f.conversationIds) ? f.conversationIds : [])]
+    }));
+    const seenIds = new Set(merged.map((f) => f.id));
+    for (const lf of (Array.isArray(localFolders) ? localFolders : [])) {
+      if (!lf || !lf.name || seenIds.has(lf.id)) continue;
+      seenIds.add(lf.id);
+      merged.push({
+        id: lf.id,
+        name: lf.name,
+        collapsed: Boolean(lf.collapsed),
+        conversationIds: [...(Array.isArray(lf.conversationIds) ? lf.conversationIds : [])]
+      });
+    }
+    return merged.slice(0, 100);
+  }
+
+  function scheduleHydrateRetry() {
+    if (disposed || sidebarFoldersState.hydratedFromHost) return;
+    const delays = [800, 1500, 3000, 5000, 8000, 12000];
+    if (sidebarFoldersState.hydrateRetryCount >= delays.length) return;
+    if (sidebarFoldersState.hydrateRetryTimer) return;
+    const delay = delays[sidebarFoldersState.hydrateRetryCount];
+    sidebarFoldersState.hydrateRetryCount += 1;
+    sidebarFoldersState.hydrateRetryTimer = setTimeout(() => {
+      sidebarFoldersState.hydrateRetryTimer = null;
+      if (!disposed && !sidebarFoldersState.hydratedFromHost) {
+        void hydrateSidebarFoldersFromHost();
+      }
+    }, delay);
+  }
+
+  async function saveSidebarFoldersToHostNow(opts = {}) {
+    if (disposed) return null;
+    const allowEmpty = Boolean(opts.allowEmpty || sidebarFoldersState.pendingAllowEmpty);
+    sidebarFoldersState.pendingAllowEmpty = false;
+    if (!sidebarFoldersState.hydratedFromHost && !allowEmpty) {
+      if (sidebarFoldersState.folders.length === 0) {
+        void hydrateSidebarFoldersFromHost();
+        return { ok: true, skipped: true };
+      }
+      if (window.__AGContextMeterLive?.port && window.__AGContextMeterLive?.token) {
+        try {
+          const preRes = await postToLiveHost('/get-conversation-folders', {});
+          if (disposed) return null;
+          if (preRes?.ok && preRes.data && typeof preRes.data === 'object') {
+            sidebarFoldersState.hydratedFromHost = true;
+            sidebarFoldersState.hydrateRetryCount = 0;
+            if (sidebarFoldersState.hydrateRetryTimer) {
+              clearTimeout(sidebarFoldersState.hydrateRetryTimer);
+              sidebarFoldersState.hydrateRetryTimer = null;
+            }
+            const remote = normalizeClientFoldersPayload(preRes.data);
+            if (remote.folders.length > 0) {
+              sidebarFoldersState.folders = mergeFoldersWithRemote(remote.folders, sidebarFoldersState.folders);
+              sidebarFoldersState.titleCache = { ...remote.titleCache, ...sidebarFoldersState.titleCache };
+              sidebarFoldersState.rev += 1;
+              try {
+                if (typeof localStorage !== 'undefined') {
+                  localStorage.setItem(SIDEBAR_FOLDERS_LS_KEY, JSON.stringify(buildSidebarFoldersPayload()));
+                }
+              } catch {}
+              if (featureFlags.showSidebarFolders !== false) {
+                syncSidebarFoldersUi({ force: true, skipPersistTitle: true });
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+    const payload = buildSidebarFoldersPayload();
+    const res = await postToLiveHost('/save-conversation-folders', { ...payload, allowEmpty });
+    if (!res || res.ok === false) {
+      notifyEnhancerToast(tr('保存文件夹失败（不影响原对话），请重试', 'Failed to save folders (chats intact). Please retry.'), { tone: 'warn' });
+      return res;
+    }
+    if (res.preserved === true && Array.isArray(res.data?.folders) && res.data.folders.length > 0) {
+      const preservedRemote = normalizeClientFoldersPayload(res.data);
+      sidebarFoldersState.folders = preservedRemote.folders;
+      sidebarFoldersState.titleCache = { ...preservedRemote.titleCache, ...sidebarFoldersState.titleCache };
+      sidebarFoldersState.hydratedFromHost = true;
+      sidebarFoldersState.explicitCleared = false;
+      sidebarFoldersState.rev += 1;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(SIDEBAR_FOLDERS_LS_KEY, JSON.stringify(buildSidebarFoldersPayload()));
+        }
+      } catch {}
+      if (featureFlags.showSidebarFolders !== false) {
+        syncSidebarFoldersUi({ force: true, skipPersistTitle: true });
+      }
+    } else if (res.ok) {
+      sidebarFoldersState.hydratedFromHost = true;
+    }
+    return res;
+  }
+
+  function persistSidebarFolders(opts = {}) {
+    loadSidebarFoldersFromLocalStorage();
+    sidebarFoldersState.dirty = true;
+    sidebarFoldersState.rev += 1;
+    sidebarFoldersState.updatedAt = Date.now();
+    const allowEmpty = Boolean(opts.allowEmpty);
+    if (allowEmpty) {
+      sidebarFoldersState.pendingAllowEmpty = true;
+    }
+    if (sidebarFoldersState.hydratedFromHost || sidebarFoldersState.folders.length > 0 || allowEmpty) {
+      const payload = buildSidebarFoldersPayload();
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(SIDEBAR_FOLDERS_LS_KEY, JSON.stringify(payload));
+        }
+      } catch {}
+    }
+    if (sidebarFoldersState.saveTimer) {
+      clearTimeout(sidebarFoldersState.saveTimer);
+      sidebarFoldersState.saveTimer = null;
+    }
+    if (opts.syncHost !== false && window.__AGContextMeterLive?.port && window.__AGContextMeterLive?.token) {
+      if (opts.immediate) {
+        void saveSidebarFoldersToHostNow({ allowEmpty });
+      } else {
+        sidebarFoldersState.saveTimer = setTimeout(() => {
+          sidebarFoldersState.saveTimer = null;
+          void saveSidebarFoldersToHostNow({ allowEmpty });
+        }, 120);
+      }
+    }
+  }
+
+  async function hydrateSidebarFoldersFromHost() {
+    if (disposed) return null;
+    if (sidebarFoldersState.hydratePromise) return sidebarFoldersState.hydratePromise;
+    loadSidebarFoldersFromLocalStorage();
+    if (!window.__AGContextMeterLive?.port || !window.__AGContextMeterLive?.token) {
+      scheduleHydrateRetry();
+      return null;
+    }
+    const revAtStart = sidebarFoldersState.rev;
+    const task = (async () => {
+      try {
+        const res = await postToLiveHost('/get-conversation-folders', {});
+        if (disposed) return null;
+        if (!res?.ok || !res.data || typeof res.data !== 'object') {
+          scheduleHydrateRetry();
+          return null;
+        }
+        const wasHydrated = sidebarFoldersState.hydratedFromHost;
+        sidebarFoldersState.hydratedFromHost = true;
+        sidebarFoldersState.hydrateRetryCount = 0;
+        if (sidebarFoldersState.hydrateRetryTimer) {
+          clearTimeout(sidebarFoldersState.hydrateRetryTimer);
+          sidebarFoldersState.hydrateRetryTimer = null;
+        }
+        const remote = normalizeClientFoldersPayload(res.data);
+        if (sidebarFoldersState.explicitCleared) {
+          return remote;
+        }
+        let needResaveMerged = false;
+        let updated = false;
+        if (remote.folders.length > 0) {
+          if (sidebarFoldersState.folders.length === 0) {
+            if (!sidebarFoldersState.dirty) {
+              sidebarFoldersState.sectionCollapsed = Boolean(remote.sectionCollapsed);
+              sidebarFoldersState.sortMode = remote.sortMode;
+            } else {
+              needResaveMerged = true;
+            }
+            sidebarFoldersState.folders = remote.folders;
+            sidebarFoldersState.titleCache = { ...remote.titleCache, ...sidebarFoldersState.titleCache };
+            sidebarFoldersState.updatedAt = remote.updatedAt || Date.now();
+            updated = true;
+          } else if (!wasHydrated && sidebarFoldersState.dirty) {
+            sidebarFoldersState.folders = mergeFoldersWithRemote(remote.folders, sidebarFoldersState.folders);
+            sidebarFoldersState.titleCache = { ...remote.titleCache, ...sidebarFoldersState.titleCache };
+            sidebarFoldersState.updatedAt = Math.max(sidebarFoldersState.updatedAt || 0, remote.updatedAt || 0) || Date.now();
+            needResaveMerged = true;
+            updated = true;
+          } else if (!sidebarFoldersState.dirty || sidebarFoldersState.rev === revAtStart) {
+            sidebarFoldersState.sectionCollapsed = Boolean(remote.sectionCollapsed);
+            sidebarFoldersState.sortMode = remote.sortMode;
+            sidebarFoldersState.folders = remote.folders;
+            sidebarFoldersState.titleCache = { ...remote.titleCache, ...sidebarFoldersState.titleCache };
+            sidebarFoldersState.updatedAt = remote.updatedAt || Date.now();
+            updated = true;
+          }
+        } else if (sidebarFoldersState.folders.length === 0 && !sidebarFoldersState.dirty) {
+          sidebarFoldersState.sectionCollapsed = Boolean(remote.sectionCollapsed);
+          sidebarFoldersState.sortMode = remote.sortMode;
+          sidebarFoldersState.titleCache = { ...remote.titleCache, ...sidebarFoldersState.titleCache };
+          sidebarFoldersState.updatedAt = remote.updatedAt || Date.now();
+          updated = true;
+        }
+        if (updated) {
+          sidebarFoldersState.rev += 1;
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(SIDEBAR_FOLDERS_LS_KEY, JSON.stringify(buildSidebarFoldersPayload()));
+            }
+          } catch {}
+          if (featureFlags.showSidebarFolders !== false) {
+            syncSidebarFoldersUi({ force: true, skipPersistTitle: true });
+          }
+          if (needResaveMerged) {
+            void saveSidebarFoldersToHostNow();
+          }
+        }
+        return remote;
+      } catch {
+        scheduleHydrateRetry();
+        return null;
+      } finally {
+        if (sidebarFoldersState.hydratePromise === task) {
+          sidebarFoldersState.hydratePromise = null;
+        }
+      }
+    })();
+    sidebarFoldersState.hydratePromise = task;
+    return task;
+  }
+
+  function resolveConversationDisplayTitle(cid, liveMap = null) {
+    const id = String(cid || '').trim();
+    if (!id) return '';
+    const ov = sidebarFolderTitleOverrideMap.get(id);
+    if (ov && Date.now() < ov.until && ov.title) {
+      const rowCheck = findSidebarRowById(id);
+      const rowTitle = rowCheck ? String(getSidebarRowDisplayTitle(rowCheck) || '').trim() : '';
+      if (rowTitle && rowTitle === ov.title) {
+        sidebarFolderTitleOverrideMap.delete(id);
+      } else {
+        return ov.title;
+      }
+    } else if (ov) {
+      sidebarFolderTitleOverrideMap.delete(id);
+    }
+    if (liveMap && liveMap.has(id)) {
+      const t = String(liveMap.get(id) || '').trim();
+      if (t) return t;
+    }
+    const row = findSidebarRowById(id);
+    if (row) {
+      const rt = String(getSidebarRowDisplayTitle(row) || '').trim();
+      if (rt) return rt;
+    }
+    if (typeof sidebarFoldersState.titleCache[id] === 'string' && sidebarFoldersState.titleCache[id].trim()) {
+      return sidebarFoldersState.titleCache[id].trim();
+    }
+    const sum = cascadeSummaryMap.get(id);
+    if (sum && typeof sum.title === 'string' && sum.title.trim()) return sum.title.trim();
+    return `${tr('对话', 'Chat')} ${id.slice(0, 8)}`;
+  }
+
+  function refreshCachedTitlesFromVisibleRows() {
+    let changed = false;
+    try {
+      const rows = document.querySelectorAll('[data-testid="conversation-row-sidebar"]');
+      for (const row of rows) {
+        const cid = extractSidebarRowId(row);
+        if (!cid) continue;
+        const isTracked = sidebarFoldersState.folders.some((f) => f.conversationIds.includes(cid));
+        if (!isTracked) continue;
+        const t = String(getSidebarRowDisplayTitle(row) || '').trim().slice(0, 160);
+        const ov = sidebarFolderTitleOverrideMap.get(cid);
+        if (ov && Date.now() < ov.until && t !== ov.title) continue;
+        if (t && sidebarFoldersState.titleCache[cid] !== t) {
+          sidebarFoldersState.titleCache[cid] = t;
+          changed = true;
+        }
+      }
+    } catch {}
+    return changed;
+  }
+
+  function createSidebarFolder(rawName, opts = {}) {
+    loadSidebarFoldersFromLocalStorage();
+    const name = String(rawName || '').trim().slice(0, 40);
+    if (!name) return { ok: false, error: tr('请输入文件夹名称', 'Please enter a folder name') };
+    if (sidebarFoldersState.folders.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
+      return { ok: false, error: tr('已存在同名文件夹', 'A folder with this name already exists') };
+    }
+    if (sidebarFoldersState.folders.length >= 100) {
+      return { ok: false, error: tr('最多支持 100 个文件夹', 'Maximum 100 folders supported') };
+    }
+    const id = `fld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const initialCid = String(opts.initialConversationId || '').trim();
+    const initialCids = initialCid ? [initialCid] : [];
+    if (initialCid) {
+      const t = resolveConversationDisplayTitle(initialCid);
+      if (t) sidebarFoldersState.titleCache[initialCid] = t;
+    }
+    const folder = { id, name, collapsed: false, conversationIds: initialCids };
+    sidebarFoldersState.folders.push(folder);
+    sidebarFoldersState.explicitCleared = false;
+    if (sidebarFoldersState.sectionCollapsed) {
+      sidebarFoldersState.sectionCollapsed = false;
+    }
+    persistSidebarFolders({ immediate: Boolean(opts.immediate), syncHost: opts.syncHost });
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true, folder: { ...folder, conversationIds: [...folder.conversationIds] } };
+  }
+
+  function toggleSidebarFoldersSectionCollapsed(forceState) {
+    loadSidebarFoldersFromLocalStorage();
+    const next = typeof forceState === 'boolean' ? forceState : !sidebarFoldersState.sectionCollapsed;
+    sidebarFoldersState.sectionCollapsed = Boolean(next);
+    persistSidebarFolders({ immediate: true });
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true, sectionCollapsed: sidebarFoldersState.sectionCollapsed };
+  }
+
+  function renameSidebarFolder(folderId, rawName) {
+    loadSidebarFoldersFromLocalStorage();
+    const folder = sidebarFoldersState.folders.find((f) => f.id === folderId);
+    if (!folder) return { ok: false, error: tr('文件夹不存在', 'Folder not found') };
+    const name = String(rawName || '').trim().slice(0, 40);
+    if (!name) return { ok: false, error: tr('请输入文件夹名称', 'Please enter a folder name') };
+    if (sidebarFoldersState.folders.some((f) => f.id !== folderId && f.name.toLowerCase() === name.toLowerCase())) {
+      return { ok: false, error: tr('已存在同名文件夹', 'A folder with this name already exists') };
+    }
+    folder.name = name;
+    persistSidebarFolders();
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true, folder: { ...folder, conversationIds: [...folder.conversationIds] } };
+  }
+
+  function deleteSidebarFolder(folderId) {
+    loadSidebarFoldersFromLocalStorage();
+    const idx = sidebarFoldersState.folders.findIndex((f) => f.id === folderId);
+    if (idx < 0) return { ok: false, error: tr('文件夹不存在', 'Folder not found') };
+    const removed = sidebarFoldersState.folders.splice(idx, 1)[0];
+    const isCleared = sidebarFoldersState.folders.length === 0;
+    if (isCleared) {
+      sidebarFoldersState.explicitCleared = true;
+    }
+    persistSidebarFolders({ immediate: true, allowEmpty: isCleared });
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true, removedId: removed.id };
+  }
+
+  function moveSidebarFolder(folderId, delta) {
+    loadSidebarFoldersFromLocalStorage();
+    const idx = sidebarFoldersState.folders.findIndex((f) => f.id === folderId);
+    const nextIdx = idx + (Number(delta) < 0 ? -1 : 1);
+    if (idx < 0 || nextIdx < 0 || nextIdx >= sidebarFoldersState.folders.length) return { ok: false };
+    const [item] = sidebarFoldersState.folders.splice(idx, 1);
+    sidebarFoldersState.folders.splice(nextIdx, 0, item);
+    persistSidebarFolders();
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true, index: nextIdx };
+  }
+
+  function toggleSidebarFolderCollapsed(folderId, forceVal) {
+    loadSidebarFoldersFromLocalStorage();
+    const folder = sidebarFoldersState.folders.find((f) => f.id === folderId);
+    if (!folder) return false;
+    folder.collapsed = typeof forceVal === 'boolean' ? forceVal : !folder.collapsed;
+    persistSidebarFolders();
+    syncSidebarFoldersUi({ force: true });
+    return folder.collapsed;
+  }
+
+  function assignConversationToFolder(cid, folderId, titleHint = '') {
+    loadSidebarFoldersFromLocalStorage();
+    const cleanCid = String(cid || '').trim();
+    const folder = sidebarFoldersState.folders.find((f) => f.id === folderId);
+    if (!cleanCid || !folder) return { ok: false };
+    if (!folder.conversationIds.includes(cleanCid)) {
+      if (folder.conversationIds.length >= 500) return { ok: false, error: tr('单个文件夹最多 500 条对话', 'Max 500 chats per folder') };
+      folder.conversationIds.unshift(cleanCid);
+    }
+    const hint = String(titleHint || '').trim() || resolveConversationDisplayTitle(cleanCid);
+    if (hint) sidebarFoldersState.titleCache[cleanCid] = hint.slice(0, 160);
+    folder.collapsed = false;
+    persistSidebarFolders();
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true };
+  }
+
+  function removeConversationFromFolder(cid, folderId) {
+    loadSidebarFoldersFromLocalStorage();
+    const cleanCid = String(cid || '').trim();
+    const folder = sidebarFoldersState.folders.find((f) => f.id === folderId);
+    if (!cleanCid || !folder) return { ok: false };
+    const prevLen = folder.conversationIds.length;
+    folder.conversationIds = folder.conversationIds.filter((x) => x !== cleanCid);
+    if (folder.conversationIds.length === prevLen) return { ok: false };
+    persistSidebarFolders();
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true };
+  }
+
+  function setFolderConversations(folderId, conversationIds = [], titleMap = {}) {
+    loadSidebarFoldersFromLocalStorage();
+    const folder = sidebarFoldersState.folders.find((f) => f.id === folderId);
+    if (!folder) return { ok: false };
+    const clean = [];
+    const seen = new Set();
+    for (const rawId of (Array.isArray(conversationIds) ? conversationIds : [])) {
+      if (clean.length >= 500) break;
+      const cid = String(rawId || '').trim();
+      if (!cid || seen.has(cid)) continue;
+      seen.add(cid);
+      clean.push(cid);
+      const t = (titleMap && typeof titleMap[cid] === 'string' && titleMap[cid].trim())
+        ? titleMap[cid].trim()
+        : resolveConversationDisplayTitle(cid);
+      if (t) sidebarFoldersState.titleCache[cid] = t.slice(0, 160);
+    }
+    folder.conversationIds = clean;
+    folder.collapsed = false;
+    persistSidebarFolders({ immediate: true });
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true, count: clean.length };
+  }
+
+  function reorderSidebarFolder(dragFolderId, targetFolderId, position = 'before') {
+    loadSidebarFoldersFromLocalStorage();
+    const dragId = String(dragFolderId || '').trim();
+    const targetId = String(targetFolderId || '').trim();
+    if (!dragId || !targetId || dragId === targetId) return { ok: false };
+    const fromIdx = sidebarFoldersState.folders.findIndex((f) => f.id === dragId);
+    if (fromIdx < 0) return { ok: false };
+    if (!sidebarFoldersState.folders.some((f) => f.id === targetId)) return { ok: false };
+    const [moving] = sidebarFoldersState.folders.splice(fromIdx, 1);
+    const targetIdx = sidebarFoldersState.folders.findIndex((f) => f.id === targetId);
+    if (targetIdx < 0) {
+      sidebarFoldersState.folders.splice(fromIdx, 0, moving);
+      return { ok: false };
+    }
+    const insertIdx = position === 'after' ? targetIdx + 1 : targetIdx;
+    sidebarFoldersState.folders.splice(insertIdx, 0, moving);
+    persistSidebarFolders({ immediate: true });
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true, folderId: dragId, index: insertIdx };
+  }
+
+  function moveConversationInFolders(cid, fromFolderId, toFolderId, targetCid = '', position = 'after') {
+    loadSidebarFoldersFromLocalStorage();
+    const cleanCid = String(cid || '').trim();
+    const srcId = String(fromFolderId || '').trim();
+    const dstId = String(toFolderId || '').trim();
+    const anchorCid = String(targetCid || '').trim();
+    if (!cleanCid || !dstId) return { ok: false };
+    const dstFolder = sidebarFoldersState.folders.find((f) => f.id === dstId);
+    if (!dstFolder) return { ok: false };
+    const srcFolder = srcId ? sidebarFoldersState.folders.find((f) => f.id === srcId) : null;
+
+    if (srcFolder && srcFolder.id === dstFolder.id) {
+      if (anchorCid && cleanCid === anchorCid) return { ok: false };
+      let switchedManual = false;
+      if (sidebarFoldersState.sortMode === 'recent') {
+        const activeCid = resolveEffectiveSidebarActiveCid();
+        const domStatusMap = collectNativeSidebarRowStatusMap();
+        const nativeOrderMap = collectNativeSidebarRowOrderMap();
+        dstFolder.conversationIds = getDisplayedFolderConversationIds(dstFolder, activeCid, domStatusMap, nativeOrderMap);
+        sidebarFoldersState.sortMode = 'manual';
+        switchedManual = true;
+      }
+      const curIdx = dstFolder.conversationIds.indexOf(cleanCid);
+      if (curIdx < 0) return { ok: false };
+      dstFolder.conversationIds.splice(curIdx, 1);
+      if (anchorCid) {
+        const anchorIdx = dstFolder.conversationIds.indexOf(anchorCid);
+        if (anchorIdx >= 0) {
+          dstFolder.conversationIds.splice(position === 'before' ? anchorIdx : anchorIdx + 1, 0, cleanCid);
+        } else {
+          dstFolder.conversationIds.push(cleanCid);
+        }
+      } else {
+        dstFolder.conversationIds.push(cleanCid);
+      }
+      if (switchedManual) {
+        showQuickToast(tr('已自动切回手动排序', 'Switched to manual order'));
+      }
+    } else {
+      if (!dstFolder.conversationIds.includes(cleanCid) && dstFolder.conversationIds.length >= 500) {
+        return { ok: false, error: tr('单个文件夹最多 500 条对话', 'Max 500 chats per folder') };
+      }
+      if (srcFolder) {
+        srcFolder.conversationIds = srcFolder.conversationIds.filter((x) => x !== cleanCid);
+      }
+      dstFolder.conversationIds = dstFolder.conversationIds.filter((x) => x !== cleanCid);
+      if (anchorCid && anchorCid !== cleanCid) {
+        const anchorIdx = dstFolder.conversationIds.indexOf(anchorCid);
+        if (anchorIdx >= 0) {
+          dstFolder.conversationIds.splice(position === 'before' ? anchorIdx : anchorIdx + 1, 0, cleanCid);
+        } else {
+          dstFolder.conversationIds.push(cleanCid);
+        }
+      } else {
+        dstFolder.conversationIds.push(cleanCid);
+      }
+      const titleHint = resolveConversationDisplayTitle(cleanCid);
+      if (titleHint) sidebarFoldersState.titleCache[cleanCid] = titleHint.slice(0, 160);
+      dstFolder.collapsed = false;
+    }
+
+    persistSidebarFolders({ immediate: true });
+    syncSidebarFoldersUi({ force: true });
+    return { ok: true, cid: cleanCid, folderId: dstFolder.id };
+  }
+
+  const sidebarFolderDragState = {
+    kind: '',
+    folderId: '',
+    cid: '',
+    sourceEl: null,
+    dropTargetEl: null,
+    dropPos: '',
+    expandTimer: null
+  };
+
+  function clearSidebarFolderDragState() {
+    if (sidebarFolderDragState.expandTimer) {
+      clearTimeout(sidebarFolderDragState.expandTimer);
+      sidebarFolderDragState.expandTimer = null;
+    }
+    if (sidebarFolderDragState.sourceEl) {
+      try { sidebarFolderDragState.sourceEl.classList?.remove?.('ag-sf-dragging'); } catch {}
+    }
+    if (sidebarFolderDragState.dropTargetEl) {
+      try { sidebarFolderDragState.dropTargetEl.removeAttribute?.('data-drop-pos'); } catch {}
+    }
+    if (typeof document !== 'undefined') {
+      const sec = document.getElementById(SIDEBAR_FOLDERS_SECTION_ID);
+      sec?.querySelectorAll?.('[data-drop-pos]')?.forEach?.((el) => el.removeAttribute('data-drop-pos'));
+      sec?.querySelectorAll?.('.ag-sf-dragging')?.forEach?.((el) => el.classList?.remove?.('ag-sf-dragging'));
+    }
+    sidebarFolderDragState.kind = '';
+    sidebarFolderDragState.folderId = '';
+    sidebarFolderDragState.cid = '';
+    sidebarFolderDragState.sourceEl = null;
+    sidebarFolderDragState.dropTargetEl = null;
+    sidebarFolderDragState.dropPos = '';
+  }
+
+  function setSidebarFolderDropIndicator(el, pos) {
+    if (sidebarFolderDragState.dropTargetEl && sidebarFolderDragState.dropTargetEl !== el) {
+      try { sidebarFolderDragState.dropTargetEl.removeAttribute?.('data-drop-pos'); } catch {}
+    }
+    sidebarFolderDragState.dropTargetEl = el || null;
+    sidebarFolderDragState.dropPos = el ? String(pos || '') : '';
+    if (el && pos) {
+      try { el.setAttribute('data-drop-pos', pos); } catch {}
+    }
+  }
+  function ensureSidebarFoldersStyles() {
+    if (typeof document === 'undefined' || !document.head) return;
+    if (document.getElementById(SIDEBAR_FOLDERS_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = SIDEBAR_FOLDERS_STYLE_ID;
+    style.textContent = `
+      @keyframes ag-sf-dot-pulse{0%,100%{opacity:.28;transform:scale(.82)}50%{opacity:.95;transform:scale(1)}}
+      #${SIDEBAR_FOLDERS_SECTION_ID}{box-sizing:border-box;flex-shrink:0;margin:0;padding:0 8px 8px 8px;border-bottom:1px solid rgba(128,128,128,.16);max-height:58%;overflow-y:auto;scrollbar-width:thin}
+      #${SIDEBAR_FOLDERS_SECTION_ID}[data-height-mode="full"]{flex:0 1 auto;max-height:calc(100% - 64px);border-bottom-color:rgba(128,128,128,.12)}
+      #${SIDEBAR_FOLDERS_SECTION_ID}[data-section-collapsed="true"]{flex:0 0 auto;margin:0;padding:0 8px;border-bottom:none!important;max-height:none;overflow:visible}
+      #${SIDEBAR_FOLDERS_SECTION_ID}[data-ag-theme="dark"]{border-bottom-color:rgba(255,255,255,.10);color:rgba(244,244,245,.92)}
+      #${SIDEBAR_FOLDERS_SECTION_ID}[data-ag-theme="light"]{border-bottom-color:rgba(0,0,0,.09);color:#18181b}
+      .ag-sf-hdr{display:flex;align-items:center;justify-content:space-between;box-sizing:border-box;height:24px;padding:0 6px 0 8px;user-select:none}
+      .ag-sf-hdr-toggle{display:inline-flex;align-items:center;gap:2px;min-width:0;border:none;background:transparent;color:inherit;padding:0;margin:0;cursor:pointer;font-size:12px;font-weight:450;line-height:16px;opacity:.5;outline:none!important;box-shadow:none!important;--tw-ring-shadow:0 0 #0000!important;transition:opacity .14s ease}
+      .ag-sf-hdr-toggle:hover{opacity:.85}
+      .ag-sf-hdr-title{font-size:12px;font-weight:450;line-height:16px}
+      .ag-sf-hdr-caret{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0;opacity:.5;transition:transform .15s ease,opacity .15s ease}
+      .ag-sf-hdr-toggle:hover .ag-sf-hdr-caret{opacity:.85}
+      .ag-sf-hdr-toggle[aria-expanded="true"] .ag-sf-hdr-caret{transform:rotate(90deg)}
+      .ag-sf-hdr-acts{display:inline-flex;align-items:center;gap:2px}
+      .ag-sf-sort-btn{display:inline-flex;align-items:center;gap:3px;height:20px;padding:0 5px;border-radius:6px;border:none;background:transparent;color:inherit;font-size:11.5px;line-height:16px;font-weight:500;opacity:.68;cursor:pointer;transition:background-color .14s ease,opacity .14s ease,color .14s ease}
+      .ag-sf-sort-btn:hover{opacity:1;background:rgba(128,128,128,.14)}
+      #${SIDEBAR_FOLDERS_SECTION_ID}[data-ag-theme="dark"] .ag-sf-sort-btn:hover{background:rgba(255,255,255,.11)}
+      .ag-sf-sort-btn[data-sort-mode="recent"]{opacity:1;color:var(--ag-effective-accent,#a78bfa);background:var(--ag-accent-bg,rgba(167,139,250,.14))}
+      .ag-sf-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:6px;border:none;background:transparent;color:inherit;opacity:.65;cursor:pointer;padding:0;transition:background-color .14s ease,opacity .14s ease,color .14s ease}
+      .ag-sf-icon-btn:hover{opacity:1;background:rgba(128,128,128,.14)}
+      #${SIDEBAR_FOLDERS_SECTION_ID}[data-ag-theme="dark"] .ag-sf-icon-btn:hover{background:rgba(255,255,255,.11)}
+      .ag-sf-empty{padding:4px 8px 6px 8px;font-size:12.5px;line-height:18px;opacity:.52;cursor:pointer}
+      .ag-sf-empty:hover{opacity:.82;color:var(--ag-effective-accent,#a78bfa)}
+      .ag-sf-folder{margin-top:2px}
+      .ag-sf-folder-row{position:relative;display:flex;align-items:center;gap:6px;min-height:32px;padding:5px 8px;margin:1px 0;border-radius:8px;cursor:pointer;font-size:14px;line-height:20px;font-weight:500;user-select:none;transition:background-color .12s ease}
+      .ag-sf-folder-row:hover{background:rgba(128,128,128,.10)}
+      #${SIDEBAR_FOLDERS_SECTION_ID}[data-ag-theme="dark"] .ag-sf-folder-row:hover{background:rgba(255,255,255,.07)}
+      .ag-sf-caret{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;opacity:.55;flex-shrink:0;transition:transform .14s ease}
+      .ag-sf-folder-row[data-collapsed="true"] .ag-sf-caret{transform:rotate(-90deg)}
+      .ag-sf-ficon{display:inline-flex;align-items:center;color:var(--ag-effective-accent,#a78bfa);opacity:.88;flex-shrink:0}
+      .ag-sf-fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .ag-sf-fdot{width:6px;height:6px;border-radius:999px;flex-shrink:0;background:var(--ag-effective-accent,#a78bfa)}
+      .ag-sf-fdot[data-state="running"]{animation:ag-sf-dot-pulse 1.2s ease-in-out infinite}
+      .ag-sf-fdot[data-state="waiting"]{background:#f59e0b}
+      .ag-sf-fdot[data-state="error"]{background:#f87171}
+      .ag-sf-fdot[data-state="unread"]{background:var(--ag-effective-accent,#a78bfa);box-shadow:0 0 0 3px var(--ag-accent-bg,rgba(167,139,250,.18))}
+      .ag-sf-fcount{font-size:12px;line-height:16px;opacity:.52;padding:0 2px;flex-shrink:0;font-variant-numeric:tabular-nums}
+      .ag-sf-fmore{display:none;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:inherit;opacity:.65;cursor:pointer;flex-shrink:0;padding:0}
+      .ag-sf-folder-row:hover .ag-sf-fmore,.ag-sf-fmore:focus-visible{display:inline-flex}
+      .ag-sf-fmore:hover{opacity:1;background:rgba(128,128,128,.16)}
+      .ag-sf-items{padding:1px 0 3px 0}
+      .ag-sf-conv-empty{padding:4px 10px 6px 28px;font-size:12.5px;line-height:18px;opacity:.52;cursor:pointer}
+      .ag-sf-conv-empty:hover{opacity:.85;color:var(--ag-effective-accent,#a78bfa)}
+      .ag-sf-conv-row{position:relative;display:flex;align-items:center;gap:6px;min-height:32px;margin:1px 0 1px 12px;padding:5px 8px 5px 10px;border-radius:8px;cursor:pointer;font-size:14px;line-height:20px;font-weight:400;transition:background-color .12s ease}
+      .ag-sf-conv-row:hover{background:rgba(128,128,128,.09)}
+      #${SIDEBAR_FOLDERS_SECTION_ID}[data-ag-theme="dark"] .ag-sf-conv-row:hover{background:rgba(255,255,255,.06)}
+      .ag-sf-conv-row[data-active="true"]{background:var(--ag-accent-bg,rgba(167,139,250,.14));font-weight:500}
+      .ag-sf-conv-row[data-active="true"]::before{content:"";position:absolute;left:2px;top:6px;bottom:6px;width:2.5px;border-radius:2px;background:var(--ag-effective-accent,#a78bfa)}
+      .ag-sf-conv-row[data-unread="true"] .ag-sf-ctitle{font-weight:500}
+      .ag-sf-ctitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .ag-sf-cstatus{display:inline-flex;align-items:center;justify-content:flex-end;flex-shrink:0;transition:opacity .12s ease}
+      .ag-sf-conv-row:hover .ag-sf-cstatus{display:none!important}
+      html[data-ag-cmd-down="1"] #${SIDEBAR_FOLDERS_SECTION_ID} .ag-sf-conv-row[data-ag-shortcut] .ag-sf-cstatus,
+      html[data-ag-cmd-down="1"] #${SIDEBAR_FOLDERS_SECTION_ID} .ag-sf-conv-row[data-ag-shortcut] .ag-sf-cremove{display:none!important}
+      .ag-sf-folder-row.ag-sf-dragging,.ag-sf-conv-row.ag-sf-dragging{opacity:.42;cursor:grabbing}
+      .ag-sf-folder-row[data-drop-pos="before"],.ag-sf-conv-row[data-drop-pos="before"]{box-shadow:inset 0 2px 0 0 var(--ag-effective-accent,#a78bfa)}
+      .ag-sf-folder-row[data-drop-pos="after"],.ag-sf-conv-row[data-drop-pos="after"]{box-shadow:inset 0 -2px 0 0 var(--ag-effective-accent,#a78bfa)}
+      .ag-sf-folder-row[data-drop-pos="inside"],.ag-sf-conv-empty[data-drop-pos="inside"]{background:var(--ag-accent-bg,rgba(167,139,250,.18))!important;box-shadow:inset 0 0 0 1.5px var(--ag-effective-accent,#a78bfa)}
+      .ag-sf-st-running{display:grid;place-content:center;width:16px;height:16px;grid-template-columns:repeat(2,4px);gap:2px;opacity:.78;color:var(--ag-effective-accent,#a78bfa)}
+      .ag-sf-st-running span{width:4px;height:4px;border-radius:999px;background:currentColor;animation:ag-sf-dot-pulse 1.4s ease-in-out infinite}
+      .ag-sf-st-running span:nth-child(2){animation-delay:-1.05s}
+      .ag-sf-st-running span:nth-child(3){animation-delay:-0.35s}
+      .ag-sf-st-running span:nth-child(4){animation-delay:-0.7s}
+      .ag-sf-st-dot{position:relative;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px}
+      .ag-sf-st-dot::before{content:"";position:absolute;width:14px;height:14px;border-radius:999px;opacity:.16}
+      .ag-sf-st-dot::after{content:"";width:6px;height:6px;border-radius:999px}
+      .ag-sf-st-unread::before,.ag-sf-st-unread::after{background:var(--ag-effective-accent,#a78bfa)}
+      .ag-sf-st-waiting::before,.ag-sf-st-waiting::after{background:#f59e0b}
+      .ag-sf-st-error::before,.ag-sf-st-error::after{background:#f87171}
+      .ag-sf-st-time{font-size:12px;line-height:16px;opacity:.58;min-width:16px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+      .ag-sf-cremove{display:none;align-items:center;justify-content:center;width:20px;height:20px;border-radius:5px;border:none;background:transparent;color:inherit;opacity:.55;cursor:pointer;padding:0;flex-shrink:0}
+      .ag-sf-conv-row:hover .ag-sf-cremove,.ag-sf-cremove:focus-visible{display:inline-flex}
+      .ag-sf-cremove:hover{opacity:1;background:rgba(248,113,113,.16);color:#f87171}
+      [data-ag-folder-row-btn]{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:inherit;opacity:.7;cursor:pointer;padding:0;transition:background-color .12s ease,color .12s ease,opacity .12s ease}
+      [data-ag-folder-row-btn]:hover{opacity:1;background:rgba(128,128,128,.16)}
+      [data-ag-folder-row-btn][data-in-folder="true"]{opacity:1;color:var(--ag-effective-accent,#a78bfa)}
+      #${SIDEBAR_FOLDER_PICKER_ID},#${SIDEBAR_FOLDER_MENU_ID}{position:fixed;z-index:2147483000;min-width:196px;max-width:260px;border-radius:10px;padding:6px;box-shadow:0 12px 32px rgba(0,0,0,.22);border:1px solid rgba(128,128,128,.22);font-size:13.5px;backdrop-filter:blur(12px)}
+      #${SIDEBAR_FOLDER_PICKER_ID}[data-ag-theme="light"],#${SIDEBAR_FOLDER_MENU_ID}[data-ag-theme="light"]{background:rgba(255,255,255,.97);color:#18181b;border-color:rgba(0,0,0,.12);box-shadow:0 12px 30px rgba(0,0,0,.14)}
+      #${SIDEBAR_FOLDER_PICKER_ID}[data-ag-theme="dark"],#${SIDEBAR_FOLDER_MENU_ID}[data-ag-theme="dark"]{background:rgba(24,24,27,.97);color:#f4f4f5;border-color:rgba(255,255,255,.14);box-shadow:0 14px 36px rgba(0,0,0,.45)}
+      .ag-sf-pop-title{padding:4px 8px 6px 8px;font-size:11.5px;font-weight:600;opacity:.58;border-bottom:1px solid rgba(128,128,128,.14);margin-bottom:4px}
+      .ag-sf-pop-list{max-height:220px;overflow-y:auto}
+      .ag-sf-pop-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;border:none;background:transparent;color:inherit;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:13.5px;line-height:19px}
+      .ag-sf-pop-item:hover{background:rgba(128,128,128,.12)}
+      .ag-sf-pop-item[data-checked="true"]{background:var(--ag-accent-bg,rgba(167,139,250,.14));font-weight:500}
+      .ag-sf-pop-item.danger{color:#f87171}
+      .ag-sf-pop-item.danger:hover{background:rgba(248,113,113,.14)}
+      .ag-sf-pop-check{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:4px;border:1px solid rgba(128,128,128,.45);font-size:10px;flex-shrink:0}
+      .ag-sf-pop-item[data-checked="true"] .ag-sf-pop-check{background:var(--ag-effective-accent,#a78bfa);border-color:var(--ag-effective-accent,#a78bfa);color:#fff}
+      .ag-sf-pop-div{height:1px;background:rgba(128,128,128,.16);margin:4px 0}
+      #${SIDEBAR_FOLDER_MODAL_ID}{position:fixed;inset:0;z-index:2147483100;background:rgba(0,0,0,.46);display:flex;align-items:center;justify-content:center;padding:16px}
+      .ag-sf-modal{width:100%;max-width:420px;border-radius:12px;padding:16px;border:1px solid rgba(128,128,128,.22);box-shadow:0 20px 48px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:12px}
+      #${SIDEBAR_FOLDER_MODAL_ID}[data-ag-theme="light"] .ag-sf-modal{background:#fff;color:#18181b;border-color:rgba(0,0,0,.12)}
+      #${SIDEBAR_FOLDER_MODAL_ID}[data-ag-theme="dark"] .ag-sf-modal{background:#18181b;color:#f4f4f5;border-color:rgba(255,255,255,.14)}
+      .ag-sf-modal-hdr{display:flex;align-items:center;justify-content:space-between;font-size:15px;font-weight:600}
+      #${SIDEBAR_FOLDER_MODAL_ID} .ag-sf-input{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.32);background:var(--ag-bg-input,rgba(128,128,128,.08));color:inherit;font-size:14px;outline:none!important;box-shadow:none!important;--tw-ring-shadow:0 0 #0000!important;--tw-ring-offset-shadow:0 0 #0000!important;--tw-ring-offset-width:0px!important;-webkit-appearance:none;appearance:none;transition:border-color .14s ease}
+      #${SIDEBAR_FOLDER_MODAL_ID} .ag-sf-input:focus,#${SIDEBAR_FOLDER_MODAL_ID} .ag-sf-input:focus-visible{border-color:var(--ag-effective-accent,#a78bfa)!important;outline:none!important;box-shadow:none!important;--tw-ring-shadow:0 0 #0000!important;--tw-ring-offset-shadow:0 0 #0000!important}
+      .ag-sf-err{font-size:12.5px;color:#f87171}
+      .ag-sf-manage-list{max-height:290px;overflow-y:auto;border:1px solid rgba(128,128,128,.18);border-radius:8px;padding:4px}
+      .ag-sf-manage-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:13.5px;line-height:19px}
+      .ag-sf-manage-item:hover{background:rgba(128,128,128,.10)}
+      .ag-sf-manage-proj{font-size:11.5px;opacity:.52;flex-shrink:0;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .ag-sf-modal-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+      #${SIDEBAR_FOLDER_MODAL_ID} .ag-sf-btn{padding:6px 14px;border-radius:7px;font-size:13px;font-weight:500;cursor:pointer;border:1px solid rgba(128,128,128,.28);background:transparent;color:inherit;outline:none;box-shadow:none}
+      #${SIDEBAR_FOLDER_MODAL_ID} .ag-sf-btn:focus-visible{--tw-ring-shadow:0 0 #0000!important;--tw-ring-offset-shadow:0 0 #0000!important;box-shadow:none!important;outline:1px solid var(--ag-effective-accent,#a78bfa);outline-offset:1px}
+      #${SIDEBAR_FOLDER_MODAL_ID} .ag-sf-btn:hover{background:rgba(128,128,128,.12)}
+      #${SIDEBAR_FOLDER_MODAL_ID} .ag-sf-btn.primary{border-color:var(--ag-accent-border,rgba(167,139,250,.34));background:var(--ag-accent-bg,rgba(167,139,250,.14));color:var(--ag-effective-accent,#a78bfa);font-weight:600}
+      #${SIDEBAR_FOLDER_MODAL_ID} .ag-sf-btn.primary:hover{background:var(--ag-accent-bg-hover,rgba(167,139,250,.24))}
+      #${SIDEBAR_FOLDER_MODAL_ID} .ag-sf-btn.danger{border-color:rgba(248,113,113,.42);background:rgba(248,113,113,.14);color:#f87171}
+    `;
+    document.head.appendChild(style);
+  }
+  function resolveSidebarFolderTheme() {
+    const { host } = getMeterHostAndShadow();
+    return resolveSurfaceTheme(host);
+  }
+
+  function findSidebarFoldersHost() {
+    if (typeof document === 'undefined') return null;
+    const explicit = document.querySelector?.('[data-testid="sidebar-folders-host"]');
+    if (explicit) return explicit;
+    const sidebars = document.querySelectorAll?.('div.bg-sidebar, aside') || [];
+    for (const sb of sidebars) {
+      if (!sb || !sb.children) continue;
+      for (const ch of sb.children) {
+        const cls = String(ch?.className || '');
+        if (cls.includes('overflow-y-auto') && cls.includes('flex-col')) {
+          return ch;
+        }
+      }
+    }
+    const row = document.querySelector?.('[data-testid="conversation-row-sidebar"]');
+    let cur = row?.parentElement;
+    for (let i = 0; i < 8 && cur; i++, cur = cur.parentElement) {
+      const cls = String(cur.className || '');
+      if (cls.includes('overflow-y-auto') && cls.includes('flex-col')) return cur;
+    }
+    return null;
+  }
+
+  function folderSvgIcon(size = 15) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
+  }
+
+  function chevronSvgIcon() {
+    return '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+  }
+
+  function sectionChevronSvgIcon() {
+    return '<svg width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z"/></svg>';
+  }
+
+  function plusSvgIcon() {
+    return '<svg width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M450-450H250q-12.75,0-21.37-8.63T220-480.01t8.62-21.37T250-510H450V-710q0-12.75 8.63-21.37T480.01-740t21.37,8.62T510-710v200H710q12.75,0 21.37,8.63T740-479.99t-8.62,21.37T710-450H510v200q0,12.75-8.63,21.37T479.99-220t-21.37-8.62T450-250V-450Z"/></svg>';
+  }
+
+  function dotsSvgIcon() {
+    return '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+  }
+
+  function sortModeSvgIcon(mode) {
+    if (mode === 'recent') {
+      return '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
+    }
+    return '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>';
+  }
+
+  function parseCompactRelativeTimeToMs(text, nowMs = Date.now()) {
+    const raw = String(text || '').trim().toLowerCase();
+    if (!raw) return 0;
+    if (raw === 'now' || raw === 'just now' || raw === '刚刚') return nowMs;
+    const m = raw.match(/^(\d+)\s*(s|sec|秒|m|min|分|分钟|h|hr|小时|时|d|day|天|w|wk|周|mo|mon|月|个月|y|yr|年)$/);
+    if (!m) return 0;
+    const n = Number(m[1]);
+    const u = m[2];
+    let sec = 0;
+    if (u === 's' || u === 'sec' || u === '秒') sec = n;
+    else if (u === 'm' || u === 'min' || u === '分' || u === '分钟') sec = n * 60;
+    else if (u === 'h' || u === 'hr' || u === '小时' || u === '时') sec = n * 3600;
+    else if (u === 'd' || u === 'day' || u === '天') sec = n * 86400;
+    else if (u === 'w' || u === 'wk' || u === '周') sec = n * 7 * 86400;
+    else if (u === 'mo' || u === 'mon' || u === '月' || u === '个月') sec = n * 30 * 86400;
+    else if (u === 'y' || u === 'yr' || u === '年') sec = n * 365 * 86400;
+    return sec > 0 ? Math.max(1, nowMs - sec * 1000) : 0;
+  }
+
+  function collectNativeSidebarRowOrderMap() {
+    const map = new Map();
+    if (typeof document === 'undefined') return map;
+    const rows = document.querySelectorAll?.('[data-testid="conversation-row-sidebar"]') || [];
+    let rank = 0;
+    for (const row of rows) {
+      const cid = extractSidebarRowId(row);
+      if (cid && !map.has(cid)) {
+        map.set(cid, rank++);
+      }
+    }
+    return map;
+  }
+
+  const sidebarFolderActiveGuard = { cid: '', switchedAt: 0 };
+  const sidebarFolderOptimisticActive = { cid: '', locAtSet: '', until: 0 };
+  let sidebarFolderActiveSyncTimer = null;
+
+  function resolveEffectiveSidebarActiveCid() {
+    const locCid = getSessionIdFromLocation() || '';
+    if (sidebarFolderOptimisticActive.until > 0) {
+      if (
+        Date.now() >= sidebarFolderOptimisticActive.until ||
+        locCid === sidebarFolderOptimisticActive.cid ||
+        locCid !== sidebarFolderOptimisticActive.locAtSet
+      ) {
+        sidebarFolderOptimisticActive.cid = '';
+        sidebarFolderOptimisticActive.locAtSet = '';
+        sidebarFolderOptimisticActive.until = 0;
+        return locCid;
+      }
+      return sidebarFolderOptimisticActive.cid;
+    }
+    return locCid;
+  }
+
+  function applySidebarFolderActiveImmediate(targetCid, opts = {}) {
+    const cleanCid = String(targetCid || '').trim();
+    const locCid = getSessionIdFromLocation() || '';
+    const now = Date.now();
+    sidebarFolderOptimisticActive.cid = cleanCid;
+    sidebarFolderOptimisticActive.locAtSet = locCid;
+    sidebarFolderOptimisticActive.until = now + 900;
+    sidebarFolderActiveGuard.cid = cleanCid;
+    sidebarFolderActiveGuard.switchedAt = cleanCid ? now : 0;
+    if (cleanCid) {
+      sidebarFolderBgUnreadSet.delete(cleanCid);
+      sidebarFolderViewedAtMap.set(cleanCid, now);
+      const sum = cascadeSummaryMap.get(cleanCid);
+      if (sum) {
+        sum.markedAsUnread = false;
+        sum.unread = false;
+      }
+    }
+    if (typeof document !== 'undefined') {
+      const sec = document.getElementById(SIDEBAR_FOLDERS_SECTION_ID);
+      if (sec) {
+        let scrolled = false;
+        const rows = sec.querySelectorAll?.('.ag-sf-conv-row') || [];
+        for (const row of rows) {
+          const rCid = row.getAttribute?.('data-cid') || '';
+          const matched = Boolean(cleanCid && rCid === cleanCid);
+          row.setAttribute?.('data-active', matched ? 'true' : 'false');
+          if (matched) {
+            if (row.getAttribute?.('data-unread') === 'true') {
+              row.setAttribute?.('data-unread', 'false');
+              const unreadDot = row.querySelector?.('.ag-sf-st-unread');
+              if (unreadDot?.parentElement) safeRemove(unreadDot.parentElement);
+            }
+            if (opts.scrollIntoView && !scrolled) {
+              scrolled = true;
+              try { row.scrollIntoView?.({ block: 'nearest' }); } catch {}
+            }
+          }
+        }
+      }
+    }
+    sidebarFoldersState.lastRenderSig = '';
+    if (sidebarFolderActiveSyncTimer) {
+      clearTimeout(sidebarFolderActiveSyncTimer);
+      sidebarFolderActiveSyncTimer = null;
+    }
+    sidebarFolderActiveSyncTimer = setTimeout(() => {
+      sidebarFolderActiveSyncTimer = null;
+      if (!disposed && featureFlags.showSidebarFolders !== false && typeof syncSidebarFoldersUi === 'function') {
+        syncSidebarFoldersUi();
+        syncSidebarShortcutBadges();
+      }
+    }, 60);
+  }
+
+  function trackSidebarFolderActiveSession(activeCid = '') {
+    const clean = String(activeCid || '').trim();
+    if (clean === sidebarFolderActiveGuard.cid) return;
+    const prev = sidebarFolderActiveGuard.cid;
+    sidebarFolderActiveGuard.cid = clean;
+    sidebarFolderActiveGuard.switchedAt = (prev && clean) ? Date.now() : 0;
+  }
+
+  function isCurrentActiveConversationWaiting(cid, activeCid = '') {
+    if (!cid || !activeCid || cid !== activeCid) return false;
+    if (dockStateTracker.lastTrackedCid !== cid) return false;
+    if (sidebarFolderActiveGuard.switchedAt > 0 && (Date.now() - sidebarFolderActiveGuard.switchedAt) < 600) {
+      return false;
+    }
+    return dockStateTracker.approvalCount > 0;
+  }
+
+  function isCurrentActiveConversationBusy(cid, activeCid = '') {
+    if (!cid || !activeCid || cid !== activeCid) return false;
+    if (dockStateTracker.lastTrackedCid !== cid) return false;
+    if (sidebarFolderActiveGuard.switchedAt > 0 && (Date.now() - sidebarFolderActiveGuard.switchedAt) < 600) {
+      return false;
+    }
+    if (typeof detectAssistantBusySignal !== 'function') return false;
+    const sig = detectAssistantBusySignal();
+    return sig === 'cancel-btn' || sig === 'thinking';
+  }
+
+  function resolveConversationActivityTimestamp(cid, activeCid = '', domStatusMap = null, nativeOrderMap = null, nowMs = Date.now()) {
+    const id = String(cid || '').trim();
+    if (!id) return 0;
+    const domSt = domStatusMap ? domStatusMap.get(id) : null;
+    const sum = cascadeSummaryMap.get(id);
+    const isActive = Boolean(activeCid && activeCid === id);
+    const isBusy = Boolean(
+      domSt?.running ||
+      sum?.runState === 'running' ||
+      sum?.runState === 'waiting' ||
+      (!isActive && dockStateTracker.bgBusyIds?.has?.(id)) ||
+      isCurrentActiveConversationBusy(id, activeCid) ||
+      isCurrentActiveConversationWaiting(id, activeCid)
+    );
+    if (isBusy) {
+      return Math.max(Number(sum?.mtime) || 0, nowMs);
+    }
+    if (sum?.mtime > 0) return sum.mtime;
+    const parsedTime = parseCompactRelativeTimeToMs(domSt?.timeText, nowMs);
+    if (parsedTime > 0) return parsedTime;
+    if (nativeOrderMap && nativeOrderMap.has(id)) {
+      return Math.max(1, 100000 - nativeOrderMap.get(id));
+    }
+    return 0;
+  }
+
+  function getDisplayedFolderConversationIds(folder, activeCid = '', domStatusMap = null, nativeOrderMap = null) {
+    const ids = Array.isArray(folder?.conversationIds) ? [...folder.conversationIds] : [];
+    if (sidebarFoldersState.sortMode !== 'recent' || ids.length <= 1) {
+      return ids;
+    }
+    const nowMs = Date.now();
+    const sMap = domStatusMap || collectNativeSidebarRowStatusMap();
+    const oMap = nativeOrderMap || collectNativeSidebarRowOrderMap();
+    const decorated = ids.map((cid, idx) => ({
+      cid,
+      idx,
+      ts: resolveConversationActivityTimestamp(cid, activeCid, sMap, oMap, nowMs),
+      nativeRank: oMap.has(cid) ? oMap.get(cid) : 999999
+    }));
+    decorated.sort((a, b) => {
+      if (b.ts !== a.ts) return b.ts - a.ts;
+      if (a.nativeRank !== b.nativeRank) return a.nativeRank - b.nativeRank;
+      return a.idx - b.idx;
+    });
+    return decorated.map((x) => x.cid);
+  }
+
+  function setSidebarFoldersSortMode(mode, opts = {}) {
+    loadSidebarFoldersFromLocalStorage();
+    const next = mode === 'recent' ? 'recent' : 'manual';
+    sidebarFoldersState.sortMode = next;
+    if (next === 'recent' && resolveLanguageServerCsrfToken()) {
+      lastCascadeSummaryFetchAt = Date.now();
+      void refreshCascadeTrajectorySummaries();
+    }
+    persistSidebarFolders({ immediate: true });
+    syncSidebarFoldersUi({ force: true });
+    if (!opts.silent) {
+      showQuickToast(
+        next === 'recent'
+          ? tr('文件夹对话已切换为按最近活跃排序', 'Folder chats sorted by recent activity')
+          : tr('文件夹对话已切换为手动排序（支持拖拽调序）', 'Folder chats switched to manual order')
+      );
+    }
+    return { ok: true, sortMode: next };
+  }
+
+  function toggleSidebarFoldersSortMode(opts = {}) {
+    loadSidebarFoldersFromLocalStorage();
+    const next = sidebarFoldersState.sortMode === 'recent' ? 'manual' : 'recent';
+    return setSidebarFoldersSortMode(next, opts);
+  }
+
+  function formatCompactRelativeTime(tsMs, nowMs = Date.now()) {
+    const ms = Number(tsMs || 0);
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+    if (diffSec < 60) return '1m';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h`;
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 30) return `${diffDay}d`;
+    return `${Math.floor(diffDay / 30)}mo`;
+  }
+
+  function collectNativeSidebarRowStatusMap() {
+    const map = new Map();
+    if (typeof document === 'undefined') return map;
+    const rows = document.querySelectorAll?.('[data-testid="conversation-row-sidebar"]') || [];
+    for (const row of rows) {
+      const cid = extractSidebarRowId(row);
+      if (!cid) continue;
+      const running = Boolean(row.querySelector?.('[data-testid="status-loading-spinner"], button[aria-label*="停止"], button[aria-label*="Stop"]'));
+      const unread = Boolean(row.querySelector?.('[data-testid="status-unread-dot"]'));
+      const stEl = row.querySelector?.('.agy-row-status');
+      const timeText = (!running && !unread && stEl)
+        ? String(stEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 12)
+        : '';
+      map.set(cid, { running, unread, timeText });
+    }
+    return map;
+  }
+
+  function resolveConversationStatusMeta(cid, activeCid = '', domStatusMap = null) {
+    const id = String(cid || '').trim();
+    if (!id) return { state: 'idle', label: '', timeText: '' };
+    const isActive = Boolean(activeCid && activeCid === id);
+    const domSt = domStatusMap ? domStatusMap.get(id) : null;
+    const sum = cascadeSummaryMap.get(id);
+
+    if (isActive && !sum?.markedAsUnread) {
+      sidebarFolderBgUnreadSet.delete(id);
+      sidebarFolderViewedAtMap.set(id, Date.now());
+    }
+
+    if (sum?.runState === 'waiting' || isCurrentActiveConversationWaiting(id, activeCid)) {
+      return { state: 'waiting', label: tr('等待确认', 'Waiting for input'), timeText: '' };
+    }
+    if (domSt?.running || sum?.runState === 'running' || (!isActive && dockStateTracker.bgBusyIds?.has?.(id)) || isCurrentActiveConversationBusy(id, activeCid)) {
+      return { state: 'running', label: tr('运行中', 'Running'), timeText: '' };
+    }
+    if (sum?.runState === 'error') {
+      return { state: 'error', label: tr('执行异常', 'Error'), timeText: '' };
+    }
+
+    if (sum?.markedAsUnread) {
+      return { state: 'unread', label: tr('未读', 'Unread'), timeText: '' };
+    }
+
+    if (!isActive) {
+      const manualReadUntil = sidebarFolderManualReadUntilMap.get(id) || 0;
+      const recentlyMarkedRead = manualReadUntil > Date.now();
+      const viewedAt = sidebarFolderViewedAtMap.get(id) || 0;
+      const summaryUnread = Boolean(sum?.unread && !(viewedAt > 0 && viewedAt >= (sum.mtime || 0)));
+      const hasUnread = !recentlyMarkedRead && Boolean(
+        domSt?.unread ||
+        dockStateTracker.domUnreadIds?.has?.(id) ||
+        dockStateTracker.bgCompletedUnreadIds?.has?.(id) ||
+        sidebarFolderBgUnreadSet.has(id) ||
+        summaryUnread
+      );
+      if (hasUnread) {
+        return { state: 'unread', label: tr('未读完成', 'Unread'), timeText: '' };
+      }
+    }
+
+    const timeText = domSt?.timeText || (sum?.mtime ? formatCompactRelativeTime(sum.mtime) : '');
+    return { state: 'idle', label: timeText, timeText };
+  }
+
+  function renderConvStatusHtml(statusMeta) {
+    if (!statusMeta || statusMeta.state === 'idle') {
+      if (!statusMeta?.timeText) return '';
+      return `<span class="ag-sf-cstatus"><span class="ag-sf-st-time">${escapeHtml(statusMeta.timeText)}</span></span>`;
+    }
+    const label = escapeHtml(statusMeta.label || '');
+    if (statusMeta.state === 'running') {
+      return `<span class="ag-sf-cstatus" title="${label}"><span class="ag-sf-st-running" aria-label="${label}"><span></span><span></span><span></span><span></span></span></span>`;
+    }
+    const clsMap = {
+      waiting: 'ag-sf-st-waiting',
+      error: 'ag-sf-st-error',
+      unread: 'ag-sf-st-unread'
+    };
+    const cls = clsMap[statusMeta.state] || 'ag-sf-st-unread';
+    return `<span class="ag-sf-cstatus" title="${label}"><span class="ag-sf-st-dot ${cls}" aria-label="${label}"></span></span>`;
+  }
+
+  function detectSidebarFolderHeightMode(sec) {
+    const parent = sec?.parentElement;
+    if (!parent) return 'split';
+    let hasVisibleRows = false;
+    let toggleCount = 0;
+    let allCollapsed = true;
+    const siblings = Array.from(parent.children || []);
+    for (const sib of siblings) {
+      if (!sib || sib === sec) continue;
+      if (sib.getAttribute?.('data-testid') === 'conversation-row-sidebar' || sib.querySelector?.('[data-testid="conversation-row-sidebar"]')) {
+        hasVisibleRows = true;
+      }
+      const btns = sib.tagName === 'BUTTON' ? [sib] : Array.from(sib.querySelectorAll?.('button') || []);
+      for (const btn of btns) {
+        if (!btn.hasAttribute?.('aria-expanded')) continue;
+        toggleCount += 1;
+        if (btn.getAttribute('aria-expanded') !== 'false') {
+          allCollapsed = false;
+        }
+      }
+    }
+    return (!hasVisibleRows && toggleCount > 0 && allCollapsed) ? 'full' : 'split';
+  }
+
+  function getFoldersContainingConversation(cid) {
+    if (!cid) return [];
+    return sidebarFoldersState.folders.filter((f) => f.conversationIds.includes(cid));
+  }
+
+  function syncNativeRowFolderButtons() {
+    if (disposed || featureFlags.showSidebarFolders === false || typeof document === 'undefined') return;
+    const rows = document.querySelectorAll?.('[data-testid="conversation-row-sidebar"]') || [];
+    for (const row of rows) {
+      const cid = extractSidebarRowId(row);
+      if (!cid) continue;
+      const actionsWrap = row.querySelector?.('.agy-row-actions')
+        || row.querySelector?.('[data-testid="conversation-kebab"]')?.parentElement
+        || row.querySelector?.('[data-testid="conversation-row-actions"]');
+      if (!actionsWrap) continue;
+      const matchedFolders = getFoldersContainingConversation(cid);
+      const inFolder = matchedFolders.length > 0;
+      const folderNames = matchedFolders.map((f) => f.name).join(', ');
+      const titleTip = inFolder
+        ? tr(`已归入：${folderNames}（点击管理文件夹）`, `In: ${folderNames} (manage folders)`)
+        : tr('归入自定义文件夹', 'Move to custom folder');
+      let btn = actionsWrap.querySelector?.('[data-ag-folder-row-btn]');
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-ag-folder-row-btn', '1');
+        btn.className = 'agy-button agy-button-icon';
+        btn.innerHTML = folderSvgIcon(13);
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+          const btnCid = btn.getAttribute('data-cid') || '';
+          if (btnCid) openFolderPickerPopover(btnCid, btn);
+        });
+        if (actionsWrap.firstChild && typeof actionsWrap.insertBefore === 'function') {
+          actionsWrap.insertBefore(btn, actionsWrap.firstChild);
+        } else {
+          actionsWrap.appendChild(btn);
+        }
+      }
+      if (btn.getAttribute('data-cid') !== cid) btn.setAttribute('data-cid', cid);
+      const curFlag = inFolder ? 'true' : 'false';
+      if (btn.getAttribute('data-in-folder') !== curFlag) btn.setAttribute('data-in-folder', curFlag);
+      if (btn.title !== titleTip) {
+        btn.title = titleTip;
+        btn.setAttribute('aria-label', titleTip);
+      }
+    }
+  }
+
+  function renderSidebarFoldersSectionDom(sec, domStatusMap = null, nativeOrderMap = null) {
+    const activeCid = resolveEffectiveSidebarActiveCid();
+    const statusMap = domStatusMap || collectNativeSidebarRowStatusMap();
+    const orderMap = nativeOrderMap || collectNativeSidebarRowOrderMap();
+    const sortMode = sidebarFoldersState.sortMode === 'recent' ? 'recent' : 'manual';
+    const liveTitleMap = new Map();
+    try {
+      const rows = document.querySelectorAll?.('[data-testid="conversation-row-sidebar"]') || [];
+      for (const row of rows) {
+        const cid = extractSidebarRowId(row);
+        if (cid) liveTitleMap.set(cid, getSidebarRowDisplayTitle(row));
+      }
+    } catch {}
+
+    const sectionCollapsed = Boolean(sidebarFoldersState.sectionCollapsed);
+    sec.setAttribute('data-section-collapsed', sectionCollapsed ? 'true' : 'false');
+    let sectionBestState = 'idle';
+    const rankState = { waiting: 4, running: 3, error: 2, unread: 1, idle: 0 };
+    const aggLabelMap = {
+      waiting: tr('有对话等待确认', 'Chat waiting for input'),
+      running: tr('有对话运行中', 'Chat running'),
+      error: tr('有对话异常', 'Chat error'),
+      unread: tr('有未读完成对话', 'Unread chat')
+    };
+
+    const folders = sidebarFoldersState.folders;
+    let bodyHtml = '';
+    if (sectionCollapsed) {
+      for (const f of folders) {
+        const cids = Array.isArray(f?.conversationIds) ? f.conversationIds : [];
+        for (const cid of cids) {
+          const st = resolveConversationStatusMeta(cid, activeCid, statusMap);
+          if ((rankState[st.state] || 0) > (rankState[sectionBestState] || 0)) {
+            sectionBestState = st.state;
+          }
+        }
+      }
+    } else if (!folders.length) {
+      bodyHtml = `<div class="ag-sf-empty" data-sf-act="create-folder">${escapeHtml(tr('点击右上角 ＋ 创建文件夹整理对话', 'Click + to organize chats into folders'))}</div>`;
+    } else {
+      bodyHtml = folders.map((f) => {
+        let bestState = 'idle';
+        const rowHtmlList = [];
+        const displayCids = getDisplayedFolderConversationIds(f, activeCid, statusMap, orderMap);
+        for (const cid of displayCids) {
+          const st = resolveConversationStatusMeta(cid, activeCid, statusMap);
+          if ((rankState[st.state] || 0) > (rankState[bestState] || 0)) {
+            bestState = st.state;
+          }
+          if ((rankState[st.state] || 0) > (rankState[sectionBestState] || 0)) {
+            sectionBestState = st.state;
+          }
+          if (!f.collapsed) {
+            const titleText = resolveConversationDisplayTitle(cid, liveTitleMap);
+            const isActive = Boolean(activeCid && activeCid === cid);
+            const isUnread = st.state === 'unread';
+            rowHtmlList.push(
+              `<div class="ag-sf-conv-row" draggable="true" data-sf-act="switch-conv" data-cid="${escapeHtml(cid)}" data-fid="${escapeHtml(f.id)}" data-active="${isActive ? 'true' : 'false'}" data-status="${escapeHtml(st.state)}" data-unread="${isUnread ? 'true' : 'false'}" title="${escapeHtml(titleText)}">`
+              + `<span class="ag-sf-ctitle">${escapeHtml(titleText)}</span>`
+              + renderConvStatusHtml(st)
+              + `<button class="ag-sf-cremove" type="button" data-sf-act="remove-conv" data-cid="${escapeHtml(cid)}" data-fid="${escapeHtml(f.id)}" title="${escapeHtml(tr('从文件夹移出', 'Remove from folder'))}" aria-label="${escapeHtml(tr('从文件夹移出', 'Remove from folder'))}">×</button>`
+              + `</div>`
+            );
+          }
+        }
+        const itemsHtml = f.collapsed
+          ? ''
+          : `<div class="ag-sf-items">${
+              f.conversationIds.length === 0
+                ? `<div class="ag-sf-conv-empty" data-sf-act="manage-folder" data-fid="${escapeHtml(f.id)}">${escapeHtml(tr('空文件夹 · 点击添加对话', 'Empty · Click to add chats'))}</div>`
+                : rowHtmlList.join('')
+            }</div>`;
+        const folderDotHtml = (f.collapsed && bestState !== 'idle')
+          ? `<span class="ag-sf-fdot" data-state="${escapeHtml(bestState)}" title="${escapeHtml(aggLabelMap[bestState] || '')}"></span>`
+          : '';
+        return `<div class="ag-sf-folder" data-fid="${escapeHtml(f.id)}">`
+          + `<div class="ag-sf-folder-row" draggable="true" data-sf-act="toggle-folder" data-fid="${escapeHtml(f.id)}" data-collapsed="${f.collapsed ? 'true' : 'false'}">`
+          + `<span class="ag-sf-caret">${chevronSvgIcon()}</span>`
+          + `<span class="ag-sf-ficon">${folderSvgIcon(15)}</span>`
+          + `<span class="ag-sf-fname" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span>`
+          + folderDotHtml
+          + `<span class="ag-sf-fcount">${f.conversationIds.length}</span>`
+          + `<button class="ag-sf-fmore" type="button" data-sf-act="folder-menu" data-fid="${escapeHtml(f.id)}" title="${escapeHtml(tr('管理文件夹', 'Folder actions'))}" aria-label="${escapeHtml(tr('管理文件夹', 'Folder actions'))}">${dotsSvgIcon()}</button>`
+          + `</div>`
+          + itemsHtml
+          + `</div>`;
+      }).join('');
+    }
+
+    const sortTitle = sortMode === 'recent'
+      ? tr('当前：按最近活跃时间排序（点击切回手动排序）', 'Sorted by recent activity (click for manual order)')
+      : tr('当前：手动排序（点击切换为按最近活跃时间排序）', 'Manual order (click to sort by recent activity)');
+    const sortLabel = sortMode === 'recent' ? tr('时间', 'Recent') : tr('手动', 'Manual');
+    const sectionToggleTip = sectionCollapsed
+      ? tr('展开文件夹列表', 'Expand folders')
+      : tr('折叠文件夹列表', 'Collapse folders');
+    const sectionDotHtml = (sectionCollapsed && sectionBestState !== 'idle')
+      ? `<span class="ag-sf-fdot" data-state="${escapeHtml(sectionBestState)}" title="${escapeHtml(aggLabelMap[sectionBestState] || '')}"></span>`
+      : '';
+    sec.innerHTML = `<div class="ag-sf-hdr">`
+      + `<button class="ag-sf-hdr-toggle" type="button" data-sf-act="toggle-section" aria-expanded="${sectionCollapsed ? 'false' : 'true'}" title="${escapeHtml(sectionToggleTip)}" aria-label="${escapeHtml(sectionToggleTip)}">`
+      + `<span class="ag-sf-hdr-title">${escapeHtml(tr('文件夹', 'Folders'))}</span>`
+      + `<span class="ag-sf-hdr-caret">${sectionChevronSvgIcon()}</span>`
+      + sectionDotHtml
+      + `</button>`
+      + `<div class="ag-sf-hdr-acts">`
+      + (sectionCollapsed ? '' : `<button class="ag-sf-sort-btn" type="button" data-sf-act="toggle-sort" data-sort-mode="${sortMode}" title="${escapeHtml(sortTitle)}" aria-label="${escapeHtml(sortTitle)}">${sortModeSvgIcon(sortMode)}<span>${escapeHtml(sortLabel)}</span></button>`)
+      + `<button class="ag-sf-icon-btn" type="button" data-sf-act="create-folder" title="${escapeHtml(tr('新建文件夹', 'New Folder'))}" aria-label="${escapeHtml(tr('新建文件夹', 'New Folder'))}">${plusSvgIcon()}</button>`
+      + `</div>`
+      + `</div>`
+      + bodyHtml;
+    syncSidebarShortcutBadges();
+  }
+
+  function computeSidebarDropEdgePos(targetEl, clientY, fallbackPos = 'after') {
+    if (!targetEl || !Number.isFinite(Number(clientY))) return fallbackPos;
+    const rect = targetEl.getBoundingClientRect?.();
+    if (!rect || !(Number(rect.height) > 0)) return fallbackPos;
+    return Number(clientY) < (rect.top + rect.height / 2) ? 'before' : 'after';
+  }
+
+  function resolveSidebarDropContext(sec, ev) {
+    const kind = sidebarFolderDragState.kind;
+    if (!kind) return null;
+    const targetNode = (ev.target && ev.target.nodeType === 1) ? ev.target : ev.target?.parentElement;
+    if (!targetNode || (sec && !sec.contains(targetNode))) return null;
+
+    if (kind === 'folder') {
+      const folderBox = targetNode.closest?.('.ag-sf-folder');
+      const targetRow = targetNode.closest?.('.ag-sf-folder-row') || folderBox?.querySelector?.('.ag-sf-folder-row');
+      if (!targetRow) return null;
+      const targetFid = targetRow.getAttribute('data-fid') || '';
+      if (!targetFid || targetFid === sidebarFolderDragState.folderId) return null;
+      const fromChildArea = !targetNode.closest?.('.ag-sf-folder-row');
+      const pos = fromChildArea ? 'after' : computeSidebarDropEdgePos(targetRow, ev.clientY, sidebarFolderDragState.dropPos || 'after');
+      return { kind: 'folder', el: targetRow, targetFid, targetCid: '', pos };
+    }
+
+    if (kind === 'conv') {
+      const convRow = targetNode.closest?.('.ag-sf-conv-row');
+      if (convRow) {
+        const targetFid = convRow.getAttribute('data-fid') || '';
+        const targetCid = convRow.getAttribute('data-cid') || '';
+        if (!targetFid || !targetCid) return null;
+        if (targetFid === sidebarFolderDragState.folderId && targetCid === sidebarFolderDragState.cid) return null;
+        const pos = computeSidebarDropEdgePos(convRow, ev.clientY, sidebarFolderDragState.dropPos || 'before');
+        return { kind: 'conv', el: convRow, targetFid, targetCid, pos };
+      }
+      const folderRow = targetNode.closest?.('.ag-sf-folder-row') || targetNode.closest?.('.ag-sf-conv-empty');
+      if (folderRow) {
+        const targetFid = folderRow.getAttribute('data-fid') || '';
+        if (!targetFid) return null;
+        return { kind: 'conv', el: folderRow, targetFid, targetCid: '', pos: 'inside' };
+      }
+    }
+    return null;
+  }
+
+  function handleSidebarFoldersContextMenu(ev) {
+    if (disposed || featureFlags.showSidebarFolders === false || typeof document === 'undefined') return false;
+    const t = (ev?.target && ev.target.nodeType === 1) ? ev.target : ev?.target?.parentElement;
+    if (!t) return false;
+    if (t.closest?.(`#${SIDEBAR_FOLDER_MENU_ID}, #${SIDEBAR_FOLDER_PICKER_ID}, #${SIDEBAR_FOLDER_MODAL_ID}`)) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+      return true;
+    }
+    const sec = document.getElementById(SIDEBAR_FOLDERS_SECTION_ID);
+    if (!sec || !sec.contains?.(t)) return false;
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+    const point = {
+      clientX: Number(ev.clientX) || 0,
+      clientY: Number(ev.clientY) || 0
+    };
+    const convRow = t.closest?.('.ag-sf-conv-row');
+    if (convRow) {
+      const cid = convRow.getAttribute('data-cid') || '';
+      const fid = convRow.getAttribute('data-fid') || '';
+      if (cid) {
+        openFolderConvContextMenu(cid, fid, point);
+        return true;
+      }
+    }
+    const folderRow = t.closest?.('.ag-sf-folder-row');
+    if (folderRow) {
+      const fid = folderRow.getAttribute('data-fid') || '';
+      if (fid) {
+        openFolderActionMenu(fid, point, { isContextMenu: true });
+        return true;
+      }
+    }
+    openFolderSectionContextMenu(point);
+    return true;
+  }
+
+  function bindSidebarFoldersSectionEvents(sec) {
+    if (sec.__agFoldersBound) return;
+    sec.__agFoldersBound = true;
+    sec.addEventListener('click', (ev) => {
+      const actEl = ev.target?.closest?.('[data-sf-act]');
+      if (!actEl) return;
+      const act = actEl.getAttribute('data-sf-act');
+      const fid = actEl.getAttribute('data-fid') || '';
+      const cid = actEl.getAttribute('data-cid') || '';
+      if (act === 'create-folder') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openFolderModal({ mode: 'create' });
+      } else if (act === 'toggle-section') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleSidebarFoldersSectionCollapsed();
+      } else if (act === 'toggle-sort') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleSidebarFoldersSortMode();
+      } else if (act === 'folder-menu' && fid) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openFolderActionMenu(fid, actEl);
+      } else if (act === 'toggle-folder' && fid) {
+        ev.preventDefault();
+        toggleSidebarFolderCollapsed(fid);
+      } else if (act === 'manage-folder' && fid) {
+        ev.preventDefault();
+        openFolderModal({ mode: 'manage', folderId: fid });
+      } else if (act === 'remove-conv' && fid && cid) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        removeConversationFromFolder(cid, fid);
+      } else if (act === 'switch-conv' && cid) {
+        ev.preventDefault();
+        applySidebarFolderActiveImmediate(cid);
+        void switchToConversationInternal(cid, { fastSwitch: true, avoidExpandNative: true }).finally(() => {
+          if (!disposed && featureFlags.showSidebarFolders !== false && typeof syncSidebarFoldersUi === 'function') {
+            syncSidebarFoldersUi();
+            syncSidebarShortcutBadges();
+          }
+        });
+      }
+    });
+
+    sec.addEventListener('contextmenu', (ev) => {
+      handleSidebarFoldersContextMenu(ev);
+    });
+
+    sec.addEventListener('dragstart', (ev) => {
+      const t = (ev.target && ev.target.nodeType === 1) ? ev.target : ev.target?.parentElement;
+      if (!t || t.closest?.('button')) {
+        ev.preventDefault?.();
+        return;
+      }
+      const convRow = t.closest?.('.ag-sf-conv-row');
+      const folderRow = !convRow ? t.closest?.('.ag-sf-folder-row') : null;
+      if (!convRow && !folderRow) return;
+      clearSidebarFolderDragState();
+      closeSidebarFolderPopovers(true);
+      if (convRow) {
+        const fid = convRow.getAttribute('data-fid') || '';
+        const cid = convRow.getAttribute('data-cid') || '';
+        if (!fid || !cid) return;
+        sidebarFolderDragState.kind = 'conv';
+        sidebarFolderDragState.folderId = fid;
+        sidebarFolderDragState.cid = cid;
+        sidebarFolderDragState.sourceEl = convRow;
+      } else {
+        const fid = folderRow.getAttribute('data-fid') || '';
+        if (!fid) return;
+        sidebarFolderDragState.kind = 'folder';
+        sidebarFolderDragState.folderId = fid;
+        sidebarFolderDragState.cid = '';
+        sidebarFolderDragState.sourceEl = folderRow;
+      }
+      try { sidebarFolderDragState.sourceEl.classList?.add?.('ag-sf-dragging'); } catch {}
+      try {
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = 'move';
+          ev.dataTransfer.setData('text/plain', `${sidebarFolderDragState.kind}:${sidebarFolderDragState.folderId}:${sidebarFolderDragState.cid}`);
+        }
+      } catch {}
+    });
+
+    sec.addEventListener('dragover', (ev) => {
+      if (!sidebarFolderDragState.kind) return;
+      const ctx = resolveSidebarDropContext(sec, ev);
+      if (!ctx) {
+        setSidebarFolderDropIndicator(null, '');
+        if (sidebarFolderDragState.expandTimer) {
+          clearTimeout(sidebarFolderDragState.expandTimer);
+          sidebarFolderDragState.expandTimer = null;
+        }
+        return;
+      }
+      ev.preventDefault?.();
+      try { if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move'; } catch {}
+      const prevEl = sidebarFolderDragState.dropTargetEl;
+      setSidebarFolderDropIndicator(ctx.el, ctx.pos);
+
+      if (ctx.kind === 'conv' && ctx.pos === 'inside') {
+        if (prevEl !== ctx.el) {
+          if (sidebarFolderDragState.expandTimer) {
+            clearTimeout(sidebarFolderDragState.expandTimer);
+            sidebarFolderDragState.expandTimer = null;
+          }
+          const hoverFolder = sidebarFoldersState.folders.find((f) => f.id === ctx.targetFid);
+          if (hoverFolder && hoverFolder.collapsed) {
+            const hoverFid = hoverFolder.id;
+            sidebarFolderDragState.expandTimer = setTimeout(() => {
+              sidebarFolderDragState.expandTimer = null;
+              const fObj = sidebarFoldersState.folders.find((f) => f.id === hoverFid);
+              if (fObj && fObj.collapsed && sidebarFolderDragState.kind === 'conv') {
+                fObj.collapsed = false;
+                persistSidebarFolders();
+                syncSidebarFoldersUi({ force: true });
+                sidebarFolderDragState.dropTargetEl = null;
+                const newSrc = Array.from(sec.querySelectorAll?.('.ag-sf-conv-row') || [])
+                  .find((el) => el.getAttribute('data-cid') === sidebarFolderDragState.cid && el.getAttribute('data-fid') === sidebarFolderDragState.folderId);
+                if (newSrc) {
+                  sidebarFolderDragState.sourceEl = newSrc;
+                  newSrc.classList?.add?.('ag-sf-dragging');
+                }
+              }
+            }, 550);
+          }
+        }
+      } else if (sidebarFolderDragState.expandTimer) {
+        clearTimeout(sidebarFolderDragState.expandTimer);
+        sidebarFolderDragState.expandTimer = null;
+      }
+    });
+
+    sec.addEventListener('dragleave', (ev) => {
+      if (!sidebarFolderDragState.kind || !sidebarFolderDragState.dropTargetEl) return;
+      const rel = ev.relatedTarget;
+      if (rel && sidebarFolderDragState.dropTargetEl.contains?.(rel)) return;
+      if (rel && sec.contains?.(rel)) return;
+      setSidebarFolderDropIndicator(null, '');
+      if (sidebarFolderDragState.expandTimer) {
+        clearTimeout(sidebarFolderDragState.expandTimer);
+        sidebarFolderDragState.expandTimer = null;
+      }
+    });
+
+    sec.addEventListener('drop', (ev) => {
+      if (!sidebarFolderDragState.kind) return;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      const ctx = resolveSidebarDropContext(sec, ev);
+      const dragKind = sidebarFolderDragState.kind;
+      const dragFid = sidebarFolderDragState.folderId;
+      const dragCid = sidebarFolderDragState.cid;
+      const savedPos = sidebarFolderDragState.dropPos;
+      clearSidebarFolderDragState();
+      if (!ctx) return;
+      if (dragKind === 'folder') {
+        reorderSidebarFolder(dragFid, ctx.targetFid, ctx.pos || savedPos || 'after');
+      } else if (dragKind === 'conv') {
+        const finalPos = ctx.pos === 'inside' ? 'after' : (ctx.pos || savedPos || 'before');
+        moveConversationInFolders(dragCid, dragFid, ctx.targetFid, ctx.targetCid, finalPos);
+      }
+    });
+
+    sec.addEventListener('dragend', () => {
+      clearSidebarFolderDragState();
+    });
+  }
+
+  function syncSidebarFoldersUi(opts = {}) {
+    if (disposed || featureFlags.showSidebarFolders === false || typeof document === 'undefined') return false;
+    loadSidebarFoldersFromLocalStorage();
+    if (refreshCachedTitlesFromVisibleRows() && !opts.skipPersistTitle) {
+      persistSidebarFolders({ syncHost: true });
+    }
+    const host = findSidebarFoldersHost();
+    if (!host) return false;
+    ensureSidebarFoldersStyles();
+    const theme = resolveSidebarFolderTheme();
+    let sec = document.getElementById(SIDEBAR_FOLDERS_SECTION_ID);
+    if (!sec || sec.parentElement !== host) {
+      if (sec) safeRemove(sec);
+      sec = document.createElement('section');
+      sec.id = SIDEBAR_FOLDERS_SECTION_ID;
+      sec.setAttribute('aria-label', tr('自定义会话文件夹', 'Custom Chat Folders'));
+      if (host.firstChild && typeof host.insertBefore === 'function') {
+        host.insertBefore(sec, host.firstChild);
+      } else {
+        host.appendChild(sec);
+      }
+      bindSidebarFoldersSectionEvents(sec);
+    }
+    sec.setAttribute('data-ag-theme', theme);
+    const heightMode = detectSidebarFolderHeightMode(sec);
+    if (sec.getAttribute('data-height-mode') !== heightMode) {
+      sec.setAttribute('data-height-mode', heightMode);
+    }
+    if (sidebarFolderDragState.kind && !opts.force) {
+      return true;
+    }
+    const activeCid = resolveEffectiveSidebarActiveCid();
+    trackSidebarFolderActiveSession(activeCid);
+    const domStatusMap = collectNativeSidebarRowStatusMap();
+    const nativeOrderMap = collectNativeSidebarRowOrderMap();
+    const sortMode = sidebarFoldersState.sortMode === 'recent' ? 'recent' : 'manual';
+    const titleSig = sidebarFoldersState.folders.map((f) => {
+      const displayCids = getDisplayedFolderConversationIds(f, activeCid, domStatusMap, nativeOrderMap);
+      return `${f.id}:${f.collapsed ? 1 : 0}:${f.name}:${displayCids.map((c) => {
+        const st = resolveConversationStatusMeta(c, activeCid, domStatusMap);
+        return `${c}=${resolveConversationDisplayTitle(c)}=${st.state}=${st.timeText}`;
+      }).join(',')}`;
+    }).join('|');
+    const sig = `${theme}::${uiLang}::${sidebarFoldersState.sectionCollapsed ? '1' : '0'}::${sortMode}::${heightMode}::${activeCid}::${sidebarFoldersState.rev}::${titleSig}`;
+    if (opts.force || sidebarFoldersState.lastRenderSig !== sig) {
+      sidebarFoldersState.lastRenderSig = sig;
+      renderSidebarFoldersSectionDom(sec, domStatusMap, nativeOrderMap);
+    }
+    syncNativeRowFolderButtons();
+    return true;
+  }
+
+  function closeSidebarFolderPopovers(keepModal = false) {
+    folderPickerState = { open: false, cid: '', anchorEl: null };
+    folderMenuState = { open: false, kind: '', folderId: '', cid: '', anchorEl: null };
+    safeRemove(document.getElementById(SIDEBAR_FOLDER_PICKER_ID));
+    safeRemove(document.getElementById(SIDEBAR_FOLDER_MENU_ID));
+    if (!keepModal) {
+      folderModalState = { open: false, mode: '', folderId: '', cid: '', assignCid: '', selectedIds: new Set(), search: '', error: '', busy: false };
+      safeRemove(document.getElementById(SIDEBAR_FOLDER_MODAL_ID));
+    }
+  }
+
+  function clearSidebarFoldersUi() {
+    clearSidebarFolderDragState();
+    closeSidebarFolderPopovers(false);
+    sidebarFolderActiveGuard.cid = '';
+    sidebarFolderActiveGuard.switchedAt = 0;
+    sidebarFolderOptimisticActive.cid = '';
+    sidebarFolderOptimisticActive.locAtSet = '';
+    sidebarFolderOptimisticActive.until = 0;
+    if (sidebarFolderActiveSyncTimer) {
+      clearTimeout(sidebarFolderActiveSyncTimer);
+      sidebarFolderActiveSyncTimer = null;
+    }
+    sidebarFolderTitleOverrideMap.clear();
+    sidebarFolderManualReadUntilMap.clear();
+    sidebarFoldersState.lastRenderSig = '';
+    if (sidebarFoldersState.saveTimer) {
+      clearTimeout(sidebarFoldersState.saveTimer);
+      sidebarFoldersState.saveTimer = null;
+    }
+    if (sidebarFoldersState.hydrateRetryTimer) {
+      clearTimeout(sidebarFoldersState.hydrateRetryTimer);
+      sidebarFoldersState.hydrateRetryTimer = null;
+    }
+    if (typeof document !== 'undefined') {
+      safeRemove(document.getElementById(SIDEBAR_FOLDERS_SECTION_ID));
+      safeRemove(document.getElementById(SIDEBAR_FOLDERS_STYLE_ID));
+      document.querySelectorAll?.('[data-ag-folder-row-btn]')?.forEach?.(safeRemove);
+    }
+  }
+
+  async function callSidebarConversationLsRpc(rpcPath, payload = {}) {
+    if (disposed || typeof fetch !== 'function') {
+      return { ok: false, status: 0, error: tr('当前环境不支持该操作', 'Operation unavailable') };
+    }
+    const csrf = resolveLanguageServerCsrfToken();
+    if (!csrf) {
+      return { ok: false, status: 0, error: tr('未获取到客户端会话凭证，请稍后重试', 'Missing client session token') };
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 6000) : null;
+    try {
+      const resp = await fetch(rpcPath, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-codeium-csrf-token': csrf
+        },
+        body: JSON.stringify(payload || {}),
+        signal: controller ? controller.signal : undefined
+      });
+      let data = null;
+      try {
+        if (typeof resp.json === 'function') data = await resp.json();
+      } catch {}
+      if (!resp.ok) {
+        const msg = String(data?.message || data?.error || `HTTP ${resp.status}`).trim();
+        const unimplemented = resp.status === 404 || resp.status === 501 || /unimplemented/i.test(String(data?.code || msg));
+        return { ok: false, status: resp.status, unimplemented, error: msg, data };
+      }
+      return { ok: true, status: resp.status, data };
+    } catch (err) {
+      return { ok: false, status: 0, error: String(err?.message || tr('请求失败，请稍后重试', 'Request failed')) };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function updateSidebarConversationAnnotations(cid, annotations = {}) {
+    const cleanCid = String(cid || '').trim();
+    if (!cleanCid) return { ok: false, error: tr('无效对话 ID', 'Invalid chat ID') };
+    let res = await callSidebarConversationLsRpc(
+      '/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations',
+      { cascadeId: cleanCid, annotations, mergeAnnotations: true }
+    );
+    if (!res.ok && res.unimplemented) {
+      res = await callSidebarConversationLsRpc(
+        '/product.v1.ConversationService/UpdateConversation',
+        { conversationId: cleanCid, annotations }
+      );
+    }
+    return res;
+  }
+
+  function removeConversationFromAllFolders(cid, opts = {}) {
+    loadSidebarFoldersFromLocalStorage();
+    const cleanCid = String(cid || '').trim();
+    if (!cleanCid) return false;
+    let changed = false;
+    for (const f of sidebarFoldersState.folders) {
+      const prevLen = f.conversationIds.length;
+      if (prevLen > 0) {
+        f.conversationIds = f.conversationIds.filter((x) => x !== cleanCid);
+        if (f.conversationIds.length !== prevLen) changed = true;
+      }
+    }
+    if (opts.clearTitleCache && sidebarFoldersState.titleCache[cleanCid]) {
+      delete sidebarFoldersState.titleCache[cleanCid];
+      changed = true;
+    }
+    if (changed) {
+      persistSidebarFolders({ immediate: true });
+    }
+    return changed;
+  }
+
+  async function renameSidebarConversation(cid, rawTitle) {
+    const cleanCid = String(cid || '').trim();
+    const cleanTitle = String(rawTitle || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!cleanCid) return { ok: false, error: tr('无效对话', 'Invalid chat') };
+    if (!cleanTitle) return { ok: false, error: tr('请输入对话标题', 'Please enter a chat title') };
+    const res = await updateSidebarConversationAnnotations(cleanCid, { title: cleanTitle });
+    if (!res.ok) return res;
+    loadSidebarFoldersFromLocalStorage();
+    sidebarFolderTitleOverrideMap.set(cleanCid, { title: cleanTitle, until: Date.now() + 12000 });
+    sidebarFoldersState.titleCache[cleanCid] = cleanTitle;
+    const prevSum = cascadeSummaryMap.get(cleanCid);
+    if (prevSum) {
+      prevSum.title = cleanTitle;
+    } else {
+      cascadeSummaryMap.set(cleanCid, {
+        id: cleanCid,
+        title: cleanTitle,
+        projectId: '',
+        project: '',
+        mtime: Date.now(),
+        rawStatus: '',
+        runState: 'idle',
+        lastUserViewMs: 0,
+        markedAsUnread: false,
+        unread: false
+      });
+    }
+    persistSidebarFolders({ immediate: true });
+    syncSidebarFoldersUi({ force: true, skipPersistTitle: true });
+    showQuickToast(tr('已重命名对话', 'Chat renamed'));
+    return { ok: true, title: cleanTitle };
+  }
+
+  async function toggleSidebarConversationUnread(cid, targetUnread) {
+    const cleanCid = String(cid || '').trim();
+    if (!cleanCid) return { ok: false, error: tr('无效对话', 'Invalid chat') };
+    const activeCid = resolveEffectiveSidebarActiveCid();
+    const domStatusMap = collectNativeSidebarRowStatusMap();
+    const curState = resolveConversationStatusMeta(cleanCid, activeCid, domStatusMap);
+    const nextUnread = typeof targetUnread === 'boolean' ? targetUnread : (curState.state !== 'unread');
+    const now = Date.now();
+    const annotations = nextUnread
+      ? { markedAsUnread: true }
+      : { markedAsUnread: false, lastUserViewTime: new Date(now).toISOString() };
+    const res = await updateSidebarConversationAnnotations(cleanCid, annotations);
+    if (!res.ok) {
+      showQuickToast(res.error || tr('更新未读状态失败', 'Failed to update read status'));
+      return res;
+    }
+    const prevSum = cascadeSummaryMap.get(cleanCid);
+    if (nextUnread) {
+      sidebarFolderManualReadUntilMap.delete(cleanCid);
+      sidebarFolderBgUnreadSet.add(cleanCid);
+      sidebarFolderViewedAtMap.delete(cleanCid);
+      if (prevSum) {
+        prevSum.markedAsUnread = true;
+        prevSum.unread = true;
+      } else {
+        cascadeSummaryMap.set(cleanCid, {
+          id: cleanCid,
+          title: resolveConversationDisplayTitle(cleanCid),
+          projectId: '',
+          project: '',
+          mtime: now,
+          rawStatus: '',
+          runState: 'idle',
+          lastUserViewMs: 0,
+          markedAsUnread: true,
+          unread: true
+        });
+      }
+    } else {
+      sidebarFolderManualReadUntilMap.set(cleanCid, now + 8000);
+      sidebarFolderBgUnreadSet.delete(cleanCid);
+      dockStateTracker.domUnreadIds?.delete?.(cleanCid);
+      dockStateTracker.bgCompletedUnreadIds?.delete?.(cleanCid);
+      sidebarFolderViewedAtMap.set(cleanCid, now);
+      if (prevSum) {
+        prevSum.markedAsUnread = false;
+        prevSum.unread = false;
+        prevSum.lastUserViewMs = now;
+      }
+    }
+    syncSidebarFoldersUi({ force: true });
+    showQuickToast(nextUnread ? tr('已标为未读', 'Marked as unread') : tr('已标为已读', 'Marked as read'));
+    return { ok: true, unread: nextUnread };
+  }
+
+  async function stopSidebarConversation(cid) {
+    const cleanCid = String(cid || '').trim();
+    if (!cleanCid) return { ok: false, error: tr('无效对话', 'Invalid chat') };
+    const res = await callSidebarConversationLsRpc(
+      '/exa.language_server_pb.LanguageServerService/CancelCascadeInvocation',
+      { cascadeId: cleanCid }
+    );
+    if (!res.ok) {
+      showQuickToast(res.error || tr('停止对话失败', 'Failed to stop chat'));
+      return res;
+    }
+    const prevSum = cascadeSummaryMap.get(cleanCid);
+    if (prevSum) prevSum.runState = 'idle';
+    dockStateTracker.bgBusyIds?.delete?.(cleanCid);
+    syncSidebarFoldersUi({ force: true });
+    showQuickToast(tr('已发送停止指令', 'Stop requested'));
+    void refreshCascadeTrajectorySummaries();
+    return { ok: true };
+  }
+
+  async function archiveSidebarConversation(cid) {
+    const cleanCid = String(cid || '').trim();
+    if (!cleanCid) return { ok: false, error: tr('无效对话', 'Invalid chat') };
+    const res = await updateSidebarConversationAnnotations(cleanCid, { archived: true });
+    if (!res.ok) {
+      showQuickToast(res.error || tr('归档对话失败', 'Failed to archive chat'));
+      return res;
+    }
+    removeConversationFromAllFolders(cleanCid);
+    cascadeSummaryMap.delete(cleanCid);
+    sidebarFolderBgUnreadSet.delete(cleanCid);
+    sidebarFolderTitleOverrideMap.delete(cleanCid);
+    syncSidebarFoldersUi({ force: true });
+    showQuickToast(tr('已归档对话', 'Chat archived'));
+    return { ok: true };
+  }
+
+  async function deleteSidebarConversation(cid) {
+    const cleanCid = String(cid || '').trim();
+    if (!cleanCid) return { ok: false, error: tr('无效对话', 'Invalid chat') };
+    let res = await callSidebarConversationLsRpc(
+      '/exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory',
+      { cascadeId: cleanCid }
+    );
+    if (!res.ok && res.unimplemented) {
+      res = await callSidebarConversationLsRpc(
+        '/product.v1.ConversationService/DeleteConversation',
+        { conversationId: cleanCid }
+      );
+    }
+    if (!res.ok) return res;
+    removeConversationFromAllFolders(cleanCid, { clearTitleCache: true });
+    cascadeSummaryMap.delete(cleanCid);
+    sidebarFolderBgUnreadSet.delete(cleanCid);
+    sidebarFolderTitleOverrideMap.delete(cleanCid);
+    syncSidebarFoldersUi({ force: true });
+    showQuickToast(tr('已彻底删除对话', 'Chat deleted'));
+    return { ok: true };
+  }
+
+  function positionSidebarFolderPopover(pop, anchorOrPoint) {
+    if (!pop || typeof window === 'undefined') return;
+    const isPoint = Boolean(anchorOrPoint && typeof anchorOrPoint.getBoundingClientRect !== 'function' && (typeof anchorOrPoint.clientX === 'number' || typeof anchorOrPoint.clientY === 'number'));
+    const rect = isPoint
+      ? {
+          left: Number(anchorOrPoint.clientX) || 40,
+          right: Number(anchorOrPoint.clientX) || 40,
+          top: Number(anchorOrPoint.clientY) || 80,
+          bottom: Number(anchorOrPoint.clientY) || 80
+        }
+      : (anchorOrPoint?.getBoundingClientRect?.() || { left: 40, top: 80, bottom: 100, right: 200 });
+    const vw = Number(window.innerWidth) || 1280;
+    const vh = Number(window.innerHeight) || 800;
+    const pw = Math.max(196, Math.min(280, pop.offsetWidth || 215));
+    const ph = Math.min(360, pop.offsetHeight || 220);
+    const left = Math.max(8, Math.min(vw - pw - 8, rect.left));
+    const top = isPoint
+      ? ((rect.top + ph + 8 <= vh) ? Math.max(8, rect.top) : Math.max(8, Math.min(vh - ph - 8, rect.top - ph)))
+      : ((rect.bottom + ph + 10 <= vh) ? (rect.bottom + 4) : Math.max(8, rect.top - ph - 4));
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function openFolderPickerPopover(cid, anchorOrPoint) {
+    if (disposed || typeof document === 'undefined' || !document.body) return;
+    const cleanCid = String(cid || '').trim();
+    if (!cleanCid) return;
+    const isPoint = Boolean(anchorOrPoint && typeof anchorOrPoint.getBoundingClientRect !== 'function' && (typeof anchorOrPoint.clientX === 'number' || typeof anchorOrPoint.clientY === 'number'));
+    if (!isPoint && folderPickerState.open && folderPickerState.cid === cleanCid && document.getElementById(SIDEBAR_FOLDER_PICKER_ID)) {
+      closeSidebarFolderPopovers(true);
+      return;
+    }
+    try { closeFileContextMenu(); } catch {}
+    closeSidebarFolderPopovers(true);
+    loadSidebarFoldersFromLocalStorage();
+    ensureSidebarFoldersStyles();
+    folderPickerState = { open: true, cid: cleanCid, anchorEl: isPoint ? null : anchorOrPoint };
+    const pop = document.createElement('div');
+    pop.id = SIDEBAR_FOLDER_PICKER_ID;
+    pop.setAttribute('data-ag-theme', resolveSidebarFolderTheme());
+    const renderPicker = () => {
+      const folders = sidebarFoldersState.folders;
+      const itemsHtml = folders.length
+        ? folders.map((f) => {
+            const checked = f.conversationIds.includes(cleanCid);
+            return `<button class="ag-sf-pop-item" type="button" data-fp-toggle="${escapeHtml(f.id)}" data-checked="${checked ? 'true' : 'false'}">`
+              + `<span class="ag-sf-pop-check">${checked ? '✓' : ''}</span>`
+              + `<span class="ag-sf-fname">${escapeHtml(f.name)}</span>`
+              + `</button>`;
+          }).join('')
+        : `<div class="ag-sf-conv-empty" style="padding:6px 8px">${escapeHtml(tr('暂无文件夹，请先新建', 'No folders yet'))}</div>`;
+      pop.innerHTML = `<div class="ag-sf-pop-title">${escapeHtml(tr('归入自定义文件夹', 'Add to Folder'))}</div>`
+        + `<div class="ag-sf-pop-list">${itemsHtml}</div>`
+        + `<div class="ag-sf-pop-div"></div>`
+        + `<button class="ag-sf-pop-item" type="button" data-fp-new="1"><span>＋</span><span>${escapeHtml(tr('新建文件夹并归入…', 'New folder & add…'))}</span></button>`;
+    };
+    renderPicker();
+    pop.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+    });
+    pop.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const tBtn = ev.target?.closest?.('[data-fp-toggle]');
+      if (tBtn) {
+        const fid = tBtn.getAttribute('data-fp-toggle');
+        const folder = sidebarFoldersState.folders.find((f) => f.id === fid);
+        if (folder) {
+          if (folder.conversationIds.includes(cleanCid)) removeConversationFromFolder(cleanCid, fid);
+          else assignConversationToFolder(cleanCid, fid);
+          renderPicker();
+        }
+        return;
+      }
+      if (ev.target?.closest?.('[data-fp-new]')) {
+        closeSidebarFolderPopovers(true);
+        openFolderModal({ mode: 'create', assignCid: cleanCid });
+      }
+    });
+    document.body.appendChild(pop);
+    positionSidebarFolderPopover(pop, anchorOrPoint);
+  }
+
+  function openFolderActionMenu(folderId, anchorOrPoint, opts = {}) {
+    if (disposed || typeof document === 'undefined' || !document.body) return;
+    const isCtx = Boolean(opts.isContextMenu);
+    if (!isCtx && folderMenuState.open && folderMenuState.kind === 'folder' && folderMenuState.folderId === folderId && document.getElementById(SIDEBAR_FOLDER_MENU_ID)) {
+      closeSidebarFolderPopovers(true);
+      return;
+    }
+    const idx = sidebarFoldersState.folders.findIndex((f) => f.id === folderId);
+    if (idx < 0) return;
+    const folder = sidebarFoldersState.folders[idx];
+    try { closeFileContextMenu(); } catch {}
+    closeSidebarFolderPopovers(true);
+    ensureSidebarFoldersStyles();
+    const isPoint = Boolean(anchorOrPoint && typeof anchorOrPoint.getBoundingClientRect !== 'function' && (typeof anchorOrPoint.clientX === 'number' || typeof anchorOrPoint.clientY === 'number'));
+    folderMenuState = { open: true, kind: 'folder', folderId, cid: '', anchorEl: isPoint ? null : anchorOrPoint };
+    const menu = document.createElement('div');
+    menu.id = SIDEBAR_FOLDER_MENU_ID;
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-menu-kind', 'folder');
+    menu.setAttribute('data-ag-theme', resolveSidebarFolderTheme());
+    const canUp = idx > 0;
+    const canDown = idx < sidebarFoldersState.folders.length - 1;
+    const collapseLabel = folder.collapsed ? tr('展开文件夹', 'Expand folder') : tr('折叠文件夹', 'Collapse folder');
+    menu.innerHTML = `<button class="ag-sf-pop-item" type="button" data-fm-act="toggle-collapse">${escapeHtml(collapseLabel)}</button>`
+      + `<button class="ag-sf-pop-item" type="button" data-fm-act="manage">${escapeHtml(tr('管理文件夹对话…', 'Manage chats…'))}</button>`
+      + `<button class="ag-sf-pop-item" type="button" data-fm-act="rename">${escapeHtml(tr('重命名文件夹', 'Rename folder'))}</button>`
+      + (canUp ? `<button class="ag-sf-pop-item" type="button" data-fm-act="up">${escapeHtml(tr('上移一位', 'Move up'))}</button>` : '')
+      + (canDown ? `<button class="ag-sf-pop-item" type="button" data-fm-act="down">${escapeHtml(tr('下移一位', 'Move down'))}</button>` : '')
+      + `<div class="ag-sf-pop-div"></div>`
+      + `<button class="ag-sf-pop-item danger" type="button" data-fm-act="delete">${escapeHtml(tr('删除文件夹…', 'Delete folder…'))}</button>`;
+    menu.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+    });
+    menu.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const act = ev.target?.closest?.('[data-fm-act]')?.getAttribute('data-fm-act');
+      closeSidebarFolderPopovers(true);
+      if (act === 'toggle-collapse') toggleSidebarFolderCollapsed(folderId);
+      else if (act === 'manage') openFolderModal({ mode: 'manage', folderId });
+      else if (act === 'rename') openFolderModal({ mode: 'rename', folderId });
+      else if (act === 'up') moveSidebarFolder(folderId, -1);
+      else if (act === 'down') moveSidebarFolder(folderId, 1);
+      else if (act === 'delete') openFolderModal({ mode: 'delete', folderId });
+    });
+    document.body.appendChild(menu);
+    positionSidebarFolderPopover(menu, anchorOrPoint);
+  }
+
+  function openFolderConvContextMenu(cid, folderId, anchorOrPoint) {
+    if (disposed || typeof document === 'undefined' || !document.body) return;
+    const cleanCid = String(cid || '').trim();
+    const cleanFid = String(folderId || '').trim();
+    if (!cleanCid) return;
+    try { closeFileContextMenu(); } catch {}
+    closeSidebarFolderPopovers(true);
+    loadSidebarFoldersFromLocalStorage();
+    ensureSidebarFoldersStyles();
+    const isPoint = Boolean(anchorOrPoint && typeof anchorOrPoint.getBoundingClientRect !== 'function' && (typeof anchorOrPoint.clientX === 'number' || typeof anchorOrPoint.clientY === 'number'));
+    folderMenuState = { open: true, kind: 'conv', folderId: cleanFid, cid: cleanCid, anchorEl: isPoint ? null : anchorOrPoint };
+    const folder = cleanFid ? sidebarFoldersState.folders.find((f) => f.id === cleanFid) : null;
+    const activeCid = resolveEffectiveSidebarActiveCid();
+    const domStatusMap = collectNativeSidebarRowStatusMap();
+    const statusMeta = resolveConversationStatusMeta(cleanCid, activeCid, domStatusMap);
+    const isUnread = statusMeta.state === 'unread';
+    const isRunning = statusMeta.state === 'running' || statusMeta.state === 'waiting';
+    const removeLabel = folder
+      ? tr(`从「${folder.name}」移出`, `Remove from "${folder.name}"`)
+      : tr('从文件夹移出', 'Remove from folder');
+    const menu = document.createElement('div');
+    menu.id = SIDEBAR_FOLDER_MENU_ID;
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-menu-kind', 'conv');
+    menu.setAttribute('data-cid', cleanCid);
+    menu.setAttribute('data-ag-theme', resolveSidebarFolderTheme());
+    menu.innerHTML = `<button class="ag-sf-pop-item" type="button" data-fcm-act="assign">${escapeHtml(tr('归入文件夹…', 'Add to folder…'))}</button>`
+      + `<button class="ag-sf-pop-item" type="button" data-fcm-act="rename">${escapeHtml(tr('重命名对话…', 'Rename chat…'))}</button>`
+      + `<button class="ag-sf-pop-item" type="button" data-fcm-act="toggle-unread">${escapeHtml(isUnread ? tr('标为已读', 'Mark as read') : tr('标为未读', 'Mark as unread'))}</button>`
+      + `<button class="ag-sf-pop-item" type="button" data-fcm-act="copy-title">${escapeHtml(tr('复制对话标题', 'Copy chat title'))}</button>`
+      + (isRunning ? `<button class="ag-sf-pop-item" type="button" data-fcm-act="stop">${escapeHtml(tr('停止运行', 'Stop running'))}</button>` : '')
+      + `<div class="ag-sf-pop-div"></div>`
+      + (cleanFid ? `<button class="ag-sf-pop-item" type="button" data-fcm-act="remove-from-folder">${escapeHtml(removeLabel)}</button>` : '')
+      + `<button class="ag-sf-pop-item" type="button" data-fcm-act="archive">${escapeHtml(tr('归档对话', 'Archive chat'))}</button>`
+      + `<button class="ag-sf-pop-item danger" type="button" data-fcm-act="delete-conv">${escapeHtml(tr('彻底删除对话…', 'Delete chat…'))}</button>`;
+    menu.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+    });
+    menu.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const act = ev.target?.closest?.('[data-fcm-act]')?.getAttribute('data-fcm-act');
+      closeSidebarFolderPopovers(true);
+      if (act === 'assign') {
+        openFolderPickerPopover(cleanCid, anchorOrPoint);
+      } else if (act === 'rename') {
+        openFolderModal({ mode: 'rename-conv', cid: cleanCid });
+      } else if (act === 'toggle-unread') {
+        void toggleSidebarConversationUnread(cleanCid, !isUnread);
+      } else if (act === 'copy-title') {
+        const title = resolveConversationDisplayTitle(cleanCid);
+        void copyToClipboard(title).then((ok) => {
+          showQuickToast(ok ? tr('已复制对话标题', 'Chat title copied') : tr('复制失败，请检查剪贴板权限', 'Copy failed'));
+        });
+      } else if (act === 'stop') {
+        void stopSidebarConversation(cleanCid);
+      } else if (act === 'remove-from-folder' && cleanFid) {
+        removeConversationFromFolder(cleanCid, cleanFid);
+        showQuickToast(tr('已从文件夹移出（原对话保留）', 'Removed from folder (chat kept)'));
+      } else if (act === 'archive') {
+        void archiveSidebarConversation(cleanCid);
+      } else if (act === 'delete-conv') {
+        openFolderModal({ mode: 'delete-conv', cid: cleanCid });
+      }
+    });
+    document.body.appendChild(menu);
+    positionSidebarFolderPopover(menu, anchorOrPoint);
+  }
+
+  function openFolderSectionContextMenu(anchorOrPoint) {
+    if (disposed || typeof document === 'undefined' || !document.body) return;
+    try { closeFileContextMenu(); } catch {}
+    closeSidebarFolderPopovers(true);
+    loadSidebarFoldersFromLocalStorage();
+    ensureSidebarFoldersStyles();
+    const isPoint = Boolean(anchorOrPoint && typeof anchorOrPoint.getBoundingClientRect !== 'function' && (typeof anchorOrPoint.clientX === 'number' || typeof anchorOrPoint.clientY === 'number'));
+    folderMenuState = { open: true, kind: 'section', folderId: '', cid: '', anchorEl: isPoint ? null : anchorOrPoint };
+    const isRecent = sidebarFoldersState.sortMode === 'recent';
+    const isSecCollapsed = Boolean(sidebarFoldersState.sectionCollapsed);
+    const menu = document.createElement('div');
+    menu.id = SIDEBAR_FOLDER_MENU_ID;
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-menu-kind', 'section');
+    menu.setAttribute('data-ag-theme', resolveSidebarFolderTheme());
+    menu.innerHTML = `<button class="ag-sf-pop-item" type="button" data-fsm-act="create">${escapeHtml(tr('新建文件夹…', 'New folder…'))}</button>`
+      + `<button class="ag-sf-pop-item" type="button" data-fsm-act="toggle-sort">${escapeHtml(isRecent ? tr('切换为手动排序', 'Switch to manual order') : tr('切换为按最近活跃排序', 'Sort by recent activity'))}</button>`
+      + `<button class="ag-sf-pop-item" type="button" data-fsm-act="toggle-section">${escapeHtml(isSecCollapsed ? tr('展开「文件夹」区块', 'Expand Folders section') : tr('折叠「文件夹」区块', 'Collapse Folders section'))}</button>`;
+    menu.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+    });
+    menu.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const act = ev.target?.closest?.('[data-fsm-act]')?.getAttribute('data-fsm-act');
+      closeSidebarFolderPopovers(true);
+      if (act === 'create') openFolderModal({ mode: 'create' });
+      else if (act === 'toggle-sort') toggleSidebarFoldersSortMode();
+      else if (act === 'toggle-section') toggleSidebarFoldersSectionCollapsed();
+    });
+    document.body.appendChild(menu);
+    positionSidebarFolderPopover(menu, anchorOrPoint);
+  }
+
+  function openFolderModal(opts = {}) {
+    if (disposed || typeof document === 'undefined' || !document.body) return;
+    closeSidebarFolderPopovers(false);
+    loadSidebarFoldersFromLocalStorage();
+    ensureSidebarFoldersStyles();
+    const mode = opts.mode || 'create';
+    const folder = opts.folderId ? sidebarFoldersState.folders.find((f) => f.id === opts.folderId) : null;
+    const targetCid = String(opts.cid || '').trim();
+    if ((mode === 'rename' || mode === 'manage' || mode === 'delete') && !folder) return;
+    if ((mode === 'rename-conv' || mode === 'delete-conv') && !targetCid) return;
+
+    folderModalState = {
+      open: true,
+      mode,
+      folderId: folder?.id || '',
+      cid: targetCid,
+      assignCid: String(opts.assignCid || '').trim(),
+      selectedIds: new Set(folder?.conversationIds || []),
+      search: '',
+      error: '',
+      busy: false
+    };
+    const backdrop = document.createElement('div');
+    backdrop.id = SIDEBAR_FOLDER_MODAL_ID;
+    backdrop.setAttribute('data-ag-theme', resolveSidebarFolderTheme());
+
+    const convChoices = [];
+    const seenChoice = new Set();
+    if (mode === 'manage') {
+      for (const c of collectSidebarConversations(300)) {
+        if (!c?.id || seenChoice.has(c.id)) continue;
+        seenChoice.add(c.id);
+        convChoices.push({ id: c.id, title: c.title || resolveConversationDisplayTitle(c.id), projectName: c.projectName || '' });
+      }
+      for (const cid of (folder?.conversationIds || [])) {
+        if (!seenChoice.has(cid)) {
+          seenChoice.add(cid);
+          convChoices.push({ id: cid, title: resolveConversationDisplayTitle(cid), projectName: '' });
+        }
+      }
+    }
+
+    const getManageRowsHtml = () => {
+      const kw = folderModalState.search.trim().toLowerCase();
+      const filtered = kw
+        ? convChoices.filter((c) => c.title.toLowerCase().includes(kw) || c.projectName.toLowerCase().includes(kw))
+        : convChoices;
+      return filtered.length
+        ? filtered.map((c) => {
+            const chk = folderModalState.selectedIds.has(c.id);
+            return `<label class="ag-sf-manage-item">`
+              + `<input type="checkbox" data-fm-cid="${escapeHtml(c.id)}" ${chk ? 'checked' : ''} />`
+              + `<span class="ag-sf-fname">${escapeHtml(c.title)}</span>`
+              + (c.projectName ? `<span class="ag-sf-manage-proj">${escapeHtml(c.projectName)}</span>` : '')
+              + `</label>`;
+          }).join('')
+        : `<div class="ag-sf-conv-empty" style="padding:12px;text-align:center">${escapeHtml(tr('没有匹配的对话', 'No matching chats'))}</div>`;
+    };
+
+    const renderModal = () => {
+      const errHtml = folderModalState.error ? `<div class="ag-sf-err">${escapeHtml(folderModalState.error)}</div>` : '';
+      if (mode === 'create' || mode === 'rename' || mode === 'rename-conv') {
+        const title = mode === 'create'
+          ? tr('新建会话文件夹', 'New Chat Folder')
+          : (mode === 'rename' ? tr('重命名文件夹', 'Rename Folder') : tr('重命名对话', 'Rename Chat'));
+        const defVal = mode === 'rename'
+          ? (folder?.name || '')
+          : (mode === 'rename-conv' ? resolveConversationDisplayTitle(targetCid) : '');
+        const maxLen = mode === 'rename-conv' ? 120 : 40;
+        const placeholder = mode === 'rename-conv'
+          ? tr('输入新的对话标题…', 'Enter new chat title…')
+          : tr('输入文件夹名称，如：运维排查、改造需求', 'Enter folder name…');
+        backdrop.innerHTML = `<div class="ag-sf-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">`
+          + `<div class="ag-sf-modal-hdr"><span>${escapeHtml(title)}</span></div>`
+          + `<input id="ag-sf-name-input" class="ag-sf-input" type="text" maxlength="${maxLen}" value="${escapeHtml(defVal)}" placeholder="${escapeHtml(placeholder)}" />`
+          + errHtml
+          + `<div class="ag-sf-modal-foot">`
+          + `<button class="ag-sf-btn" type="button" data-fm-cancel="1">${escapeHtml(tr('取消', 'Cancel'))}</button>`
+          + `<button class="ag-sf-btn primary" type="button" data-fm-confirm="1"${folderModalState.busy ? ' disabled' : ''}>${escapeHtml(tr('确定', 'Confirm'))}</button>`
+          + `</div></div>`;
+        const inp = backdrop.querySelector('#ag-sf-name-input');
+        setTimeout(() => { try { inp?.focus?.(); inp?.select?.(); } catch {} }, 10);
+      } else if (mode === 'delete') {
+        const title = tr('删除文件夹', 'Delete Folder');
+        backdrop.innerHTML = `<div class="ag-sf-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">`
+          + `<div class="ag-sf-modal-hdr"><span>${escapeHtml(title)}</span></div>`
+          + `<div style="font-size:13px;line-height:1.55">${escapeHtml(tr(`确定移除文件夹「${folder.name}」吗？里面的对话记录会完整保留，不会删除任何聊天内容。`, `Remove folder "${folder.name}"? All chat histories remain intact and will not be deleted.`))}</div>`
+          + `<div class="ag-sf-modal-foot">`
+          + `<button class="ag-sf-btn" type="button" data-fm-cancel="1">${escapeHtml(tr('取消', 'Cancel'))}</button>`
+          + `<button class="ag-sf-btn danger" type="button" data-fm-confirm="1">${escapeHtml(tr('确认移除', 'Remove'))}</button>`
+          + `</div></div>`;
+      } else if (mode === 'delete-conv') {
+        const title = tr('彻底删除对话', 'Delete Chat Permanently');
+        const convTitle = resolveConversationDisplayTitle(targetCid);
+        backdrop.innerHTML = `<div class="ag-sf-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">`
+          + `<div class="ag-sf-modal-hdr"><span>${escapeHtml(title)}</span></div>`
+          + `<div style="font-size:13px;line-height:1.55">${escapeHtml(tr(`确定彻底删除对话「${convTitle}」吗？此操作会从 Antigravity 中永久移除聊天记录且无法恢复。如只想移出文件夹，请使用「从文件夹移出」。`, `Permanently delete chat "${convTitle}"? This removes the conversation history from Antigravity and cannot be undone.`))}</div>`
+          + errHtml
+          + `<div class="ag-sf-modal-foot">`
+          + `<button class="ag-sf-btn" type="button" data-fm-cancel="1">${escapeHtml(tr('取消', 'Cancel'))}</button>`
+          + `<button class="ag-sf-btn danger" type="button" data-fm-confirm="1"${folderModalState.busy ? ' disabled' : ''}>${escapeHtml(tr('彻底删除', 'Delete Permanently'))}</button>`
+          + `</div></div>`;
+      } else if (mode === 'manage') {
+        const title = tr(`管理「${folder.name}」的对话（已选 ${folderModalState.selectedIds.size}）`, `Manage "${folder.name}" (${folderModalState.selectedIds.size} selected)`);
+        backdrop.innerHTML = `<div class="ag-sf-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">`
+          + `<div class="ag-sf-modal-hdr"><span>${escapeHtml(title)}</span></div>`
+          + `<input id="ag-sf-search-input" class="ag-sf-input" type="text" value="${escapeHtml(folderModalState.search)}" placeholder="${escapeHtml(tr('搜索对话标题或项目名…', 'Search chats or projects…'))}" />`
+          + `<div class="ag-sf-manage-list">${getManageRowsHtml()}</div>`
+          + `<div class="ag-sf-modal-foot">`
+          + `<button class="ag-sf-btn" type="button" data-fm-cancel="1">${escapeHtml(tr('取消', 'Cancel'))}</button>`
+          + `<button class="ag-sf-btn primary" type="button" data-fm-confirm="1">${escapeHtml(tr('保存归类', 'Save'))}</button>`
+          + `</div></div>`;
+        const sInp = backdrop.querySelector('#ag-sf-search-input');
+        setTimeout(() => { try { sInp?.focus?.(); const vLen = (sInp?.value || '').length; sInp?.setSelectionRange?.(vLen, vLen); } catch {} }, 10);
+      }
+    };
+
+    const updateManageRowsOnly = () => {
+      const listEl = backdrop.querySelector('.ag-sf-manage-list');
+      if (listEl) listEl.innerHTML = getManageRowsHtml();
+    };
+
+    const submitModal = async () => {
+      if (folderModalState.busy) return;
+      if (mode === 'create' || mode === 'rename') {
+        const val = backdrop.querySelector('#ag-sf-name-input')?.value || '';
+        const res = mode === 'create'
+          ? createSidebarFolder(val, { initialConversationId: folderModalState.assignCid, immediate: true })
+          : renameSidebarFolder(folder.id, val);
+        if (!res.ok) {
+          folderModalState.error = res.error || tr('操作失败', 'Operation failed');
+          renderModal();
+          return;
+        }
+        closeSidebarFolderPopovers(false);
+      } else if (mode === 'rename-conv') {
+        const val = backdrop.querySelector('#ag-sf-name-input')?.value || '';
+        folderModalState.busy = true;
+        const res = await renameSidebarConversation(targetCid, val);
+        folderModalState.busy = false;
+        if (!res.ok) {
+          folderModalState.error = res.error || tr('重命名失败，请稍后重试', 'Rename failed');
+          renderModal();
+          return;
+        }
+        closeSidebarFolderPopovers(false);
+      } else if (mode === 'delete') {
+        deleteSidebarFolder(folder.id);
+        closeSidebarFolderPopovers(false);
+      } else if (mode === 'delete-conv') {
+        folderModalState.busy = true;
+        const res = await deleteSidebarConversation(targetCid);
+        folderModalState.busy = false;
+        if (!res.ok) {
+          folderModalState.error = res.error || tr('删除对话失败，请稍后重试', 'Failed to delete chat');
+          renderModal();
+          return;
+        }
+        closeSidebarFolderPopovers(false);
+      } else if (mode === 'manage') {
+        const titleMap = {};
+        for (const c of convChoices) titleMap[c.id] = c.title;
+        setFolderConversations(folder.id, Array.from(folderModalState.selectedIds), titleMap);
+        closeSidebarFolderPopovers(false);
+      }
+    };
+
+    renderModal();
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop || ev.target?.closest?.('[data-fm-cancel]')) {
+        closeSidebarFolderPopovers(false);
+        return;
+      }
+      if (ev.target?.closest?.('[data-fm-confirm]')) {
+        void submitModal();
+      }
+    });
+    backdrop.addEventListener('change', (ev) => {
+      const chk = ev.target?.closest?.('[data-fm-cid]');
+      if (!chk) return;
+      const cid = chk.getAttribute('data-fm-cid');
+      if (!cid) return;
+      if (chk.checked) folderModalState.selectedIds.add(cid);
+      else folderModalState.selectedIds.delete(cid);
+      const hdr = backdrop.querySelector('.ag-sf-modal-hdr span');
+      if (hdr && folder) {
+        hdr.textContent = tr(`管理「${folder.name}」的对话（已选 ${folderModalState.selectedIds.size}）`, `Manage "${folder.name}" (${folderModalState.selectedIds.size} selected)`);
+      }
+    });
+    backdrop.addEventListener('input', (ev) => {
+      if (ev.target?.id === 'ag-sf-search-input') {
+        folderModalState.search = ev.target.value || '';
+        updateManageRowsOnly();
+      }
+    });
+    backdrop.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (mode === 'create' || mode === 'rename' || mode === 'rename-conv') && !ev.isComposing) {
+        ev.preventDefault();
+        void submitModal();
+      }
+    });
+    document.body.appendChild(backdrop);
+  }
+
+  function handleSidebarFoldersDocClick(e, path = []) {
+    const t = (e.target && e.target.nodeType === 1) ? e.target : e.target?.parentElement;
+    if (folderPickerState.open) {
+      const pop = document.getElementById(SIDEBAR_FOLDER_PICKER_ID);
+      if (!pop || (!(t && pop.contains(t)) && !path.includes(pop) && !(folderPickerState.anchorEl && path.includes(folderPickerState.anchorEl)))) {
+        folderPickerState = { open: false, cid: '', anchorEl: null };
+        safeRemove(pop);
+      }
+    }
+    if (folderMenuState.open) {
+      const menu = document.getElementById(SIDEBAR_FOLDER_MENU_ID);
+      if (!menu || (!(t && menu.contains(t)) && !path.includes(menu) && !(folderMenuState.anchorEl && path.includes(folderMenuState.anchorEl)))) {
+        folderMenuState = { open: false, kind: '', folderId: '', cid: '', anchorEl: null };
+        safeRemove(menu);
+      }
+    }
+  }
+
+  function handleSidebarFoldersKeydown(e) {
+    if (e.key !== 'Escape') return false;
+    if (sidebarFolderDragState.kind) {
+      clearSidebarFolderDragState();
+    }
+    if (folderModalState.open || folderPickerState.open || folderMenuState.open) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      closeSidebarFolderPopovers(false);
+      return true;
+    }
+    return false;
+  }
+
+  globalThis.__AGEnhancer = {
     version: '1.7.8',
     isAlive: () => {
       if (disposed) return false;
@@ -16690,6 +19269,33 @@
     localizeThinkingShells,
     translateExpandedThoughts,
     syncSidebarShortcutBadges,
+    getOrderedSidebarNavEntries,
+    refreshCascadeTrajectorySummaries,
+    getSidebarFoldersState: () => buildSidebarFoldersPayload(),
+    createSidebarFolder,
+    renameSidebarFolder,
+    deleteSidebarFolder,
+    moveSidebarFolder,
+    reorderSidebarFolder,
+    moveConversationInFolders,
+    setSidebarFoldersSortMode,
+    toggleSidebarFoldersSortMode,
+    toggleSidebarFoldersSectionCollapsed,
+    toggleSidebarFolderCollapsed,
+    assignConversationToFolder,
+    removeConversationFromFolder,
+    setFolderConversations,
+    syncSidebarFoldersUi,
+    hydrateSidebarFoldersFromHost,
+    closeSidebarFolderPopovers,
+    openFolderActionMenu,
+    openFolderConvContextMenu,
+    openFolderSectionContextMenu,
+    renameSidebarConversation,
+    toggleSidebarConversationUnread,
+    stopSidebarConversation,
+    archiveSidebarConversation,
+    deleteSidebarConversation,
     switchConversationByIndex: switchSidebarConversationByIndex,
     cycleConversation: cycleSidebarConversation,
     countDistinctPendingApprovals,
@@ -16703,6 +19309,14 @@
   ensureNextStepGhost();
   ensureFileViewerEditor();
   syncSidebarShortcutBadges();
+  if (featureFlags.showSidebarFolders !== false) {
+    syncSidebarFoldersUi();
+    void hydrateSidebarFoldersFromHost().then(() => {
+      if (!disposed && sidebarFoldersState.folders.some((f) => f.conversationIds.length > 0) && resolveLanguageServerCsrfToken()) {
+        void refreshCascadeTrajectorySummaries();
+      }
+    });
+  }
   scanHighRiskCommands();
   scanLongFoldables();
   scanNativeSearchOverlay();

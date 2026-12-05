@@ -38,7 +38,7 @@ Acceso rápido: [Funciones clave](#funciones-clave) · [Instalación en 1 minuto
 | Comando de alto riesgo detectado | 🔴 Alerta roja | 🚨 `High Risk` / `高危待批` | Máxima prioridad hasta resolverlo |
 
 - **Limpia al volver, conserva lo pendiente**: Al regresar a la ventana borra los avisos azules y mantiene los rojos hasta atenderlos (o usa el modo solo insignia en **`⚙️` → `🌐 Language & Appearance`**).
-- **Ayudante con firma propia (`macOS 13.0+`)**: Usa la app auxiliar **`AntigravityDockOverlay.app`** para conservar el permiso de Accesibilidad entre reinicios y actualizaciones. Pulsa **Grant Access**, marca **`AntigravityDockOverlay`** (o `Antigravity`) en Ajustes del Sistema → Accesibilidad y pruébalo al instante con **Test Alert**.
+- **Ayudante con firma propia (`macOS 13.0+`)**: Usa la app auxiliar **`AntigravityDockOverlay.app`** para conservar el permiso de Accesibilidad entre reinicios y actualizaciones de la app oficial. Pulsa **Grant Access** en **`⚙️` → `🌐 Language & Appearance`** y marca **`AntigravityDockOverlay`** en Ajustes del Sistema → Accesibilidad (si no aparece en la lista, pulsa **Reveal in Finder** abajo y arrástrala, o usa **Copy App Path** y pégala con `⌘⇧G`; si tras actualizar el ayudante una entrada previa deja de responder, selecciónala, pulsa `-` para quitarla y vuelve a arrastrarla) y pruébalo al instante con **Test Alert**.
 
 ### 3. 📱 Control remoto ultrarrápido desde móvil o PC (mucho más rápido que el oficial)
 
@@ -86,6 +86,7 @@ Acceso rápido: [Funciones clave](#funciones-clave) · [Instalación en 1 minuto
 | **Navegador flotante** | Borde derecho del chat | Salta al inicio, al final o al turno anterior/siguiente |
 | **Edición directa en vista previa** | Panel derecho `Edit` + `⌘S` | Edita y guarda Markdown o código sin salir |
 | **Menú contextual en enlaces de archivos** | Clic derecho en enlaces de archivos/carpetas del chat | Abre un **menú contextual con clic derecho** para previsualizar rutas locales decodificadas, copiar ruta completa, carpeta o `path:line`, y mostrar directamente en Finder |
+| **Carpetas personalizadas laterales** | Barra lateral izquierda / **`⚙️` → `Módulos de función`** | Crea carpetas para organizar chats con plegado y ordenación; incluye protección anti-borrado al cambiar de puerto y doble respaldo local |
 | **Ajustes unificados y 5 temas** | **`⚙️`** arriba a la derecha | Centraliza interruptores y sincroniza el tema claro/oscuro con el móvil |
 
 - **Actualización sin reiniciar**: Cuando haya nueva versión en GitHub verás un punto rojo en **`⚙️`**; pulsa **Update Now** (o ejecuta `ag-context-meter update`) para aplicar en vivo (solo instalaciones con `git clone`).

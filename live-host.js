@@ -60,8 +60,11 @@ const ALLOWED_ROUTES = [
   '/dock-badge-status',
   '/dock-badge-test',
   '/dock-badge-open-ax',
+  '/dock-badge-reveal-app',
   '/search-transcripts',
-  '/turn-stats'
+  '/turn-stats',
+  '/get-conversation-folders',
+  '/save-conversation-folders'
 ];
 
 function readSuitePackageVersion() {
@@ -294,6 +297,128 @@ function getCustomConversationTitles() {
     }
   } catch {}
   return customTitlesCache.data;
+}
+
+const MAX_CONVERSATION_FOLDERS = 100;
+const MAX_FOLDER_NAME_LEN = 40;
+const MAX_FOLDER_CONVERSATIONS = 500;
+const MAX_FOLDER_TITLE_CACHE = 1000;
+
+function getConversationFoldersPath() {
+  return path.join(getStateDir(), 'conversation-folders.json');
+}
+
+function getConversationFoldersBackupPath() {
+  return path.join(getStateDir(), 'conversation-folders.bak.json');
+}
+
+function normalizeConversationFoldersData(raw) {
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const rawFolders = Array.isArray(src.folders) ? src.folders : [];
+  const folders = [];
+  const seenIds = new Set();
+  const referencedCids = new Set();
+
+  for (const item of rawFolders) {
+    if (folders.length >= MAX_CONVERSATION_FOLDERS) break;
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, MAX_FOLDER_NAME_LEN);
+    if (!name) continue;
+    let id = String(item.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    if (!id || seenIds.has(id)) {
+      id = `fld_${crypto.randomBytes(4).toString('hex')}`;
+      while (seenIds.has(id)) id = `fld_${crypto.randomBytes(4).toString('hex')}`;
+    }
+    seenIds.add(id);
+
+    const rawCids = Array.isArray(item.conversationIds) ? item.conversationIds : [];
+    const conversationIds = [];
+    const seenCids = new Set();
+    for (const cidVal of rawCids) {
+      if (conversationIds.length >= MAX_FOLDER_CONVERSATIONS) break;
+      const cid = String(cidVal || '').trim().slice(0, 128);
+      if (!cid || seenCids.has(cid)) continue;
+      seenCids.add(cid);
+      conversationIds.push(cid);
+      referencedCids.add(cid);
+    }
+
+    folders.push({
+      id,
+      name,
+      collapsed: Boolean(item.collapsed),
+      conversationIds
+    });
+  }
+
+  const rawTitleCache = (src.titleCache && typeof src.titleCache === 'object' && !Array.isArray(src.titleCache))
+    ? src.titleCache
+    : {};
+  const titleCache = {};
+  const entries = Object.entries(rawTitleCache);
+  for (const [k, v] of entries) {
+    if (Object.keys(titleCache).length >= MAX_FOLDER_TITLE_CACHE) break;
+    const cid = String(k || '').trim().slice(0, 128);
+    if (!cid || typeof v !== 'string') continue;
+    const cleanTitle = v.trim().slice(0, 160);
+    if (!cleanTitle) continue;
+    if (referencedCids.size === 0 || referencedCids.has(cid)) {
+      titleCache[cid] = cleanTitle;
+    }
+  }
+  for (const [k, v] of entries) {
+    if (Object.keys(titleCache).length >= MAX_FOLDER_TITLE_CACHE) break;
+    const cid = String(k || '').trim().slice(0, 128);
+    if (!cid || cid in titleCache || typeof v !== 'string') continue;
+    const cleanTitle = v.trim().slice(0, 160);
+    if (cleanTitle) titleCache[cid] = cleanTitle;
+  }
+
+  const updatedAtNum = Number(src.updatedAt);
+  return {
+    version: 1,
+    updatedAt: Number.isFinite(updatedAtNum) && updatedAtNum > 0 ? updatedAtNum : 0,
+    sectionCollapsed: Boolean(src.sectionCollapsed),
+    sortMode: src.sortMode === 'recent' ? 'recent' : 'manual',
+    folders,
+    titleCache
+  };
+}
+
+function readConversationFolders() {
+  const loaded = safeReadJsonSync(getConversationFoldersPath(), null);
+  if (!loaded || !loaded.ok || !loaded.data) {
+    const bakLoaded = safeReadJsonSync(getConversationFoldersBackupPath(), null);
+    if (bakLoaded && bakLoaded.ok && bakLoaded.data) {
+      return normalizeConversationFoldersData(bakLoaded.data);
+    }
+    return normalizeConversationFoldersData(null);
+  }
+  return normalizeConversationFoldersData(loaded.data);
+}
+
+function saveConversationFolders(raw, options = {}) {
+  const existing = readConversationFolders();
+  const normalized = normalizeConversationFoldersData({
+    ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}),
+    updatedAt: Date.now()
+  });
+  if (existing.folders.length > 0 && normalized.folders.length === 0 && !options.allowEmpty) {
+    return { data: existing, preserved: true };
+  }
+  if (existing.folders.length > 0) {
+    try {
+      safeWriteJsonSync(getConversationFoldersBackupPath(), existing, {
+        indent: 2,
+        validate: (d) => Boolean(d && typeof d === 'object' && Array.isArray(d.folders) && d.folders.length > 0)
+      });
+    } catch {}
+  }
+  safeWriteJsonSync(getConversationFoldersPath(), normalized, {
+    indent: 2,
+    validate: (d) => Boolean(d && typeof d === 'object' && Array.isArray(d.folders))
+  });
+  return { data: normalized, preserved: false };
 }
 
 const translationCachePath = path.join(getStateDir(), 'zh-translation-cache.json');
@@ -777,6 +902,27 @@ async function startEmbeddedLiveBridge(options = {}) {
           }
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/get-conversation-folders') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: true, data: readConversationFolders() }));
+          return;
+        }
+        if (req.url === '/save-conversation-folders') {
+          const candidate = (request && typeof request === 'object' && !Array.isArray(request) && request.data && typeof request.data === 'object' && !Array.isArray(request.data))
+            ? request.data
+            : request;
+          if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || !Array.isArray(candidate.folders)) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: false, error: '文件夹数据格式无效' }));
+            return;
+          }
+          const allowEmpty = Boolean(request?.allowEmpty || candidate?.allowEmpty);
+          const savedResult = saveConversationFolders(candidate, { allowEmpty });
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: true, preserved: Boolean(savedResult.preserved), data: savedResult.data }));
           return;
         }
         if (req.url === '/launch-cli') {
@@ -1273,6 +1419,21 @@ async function startEmbeddedLiveBridge(options = {}) {
             return;
           }
           const result = await dockBadge.openAccessibilitySettings();
+          res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/dock-badge-reveal-app') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          if (!dockBadge) {
+            res.end(JSON.stringify({ ok: false, disabled: true, errorCode: 'NOT_READY', error: '当前后台服务尚未开启 Dock 图标提醒模块，请完全退出并重新打开 Antigravity 后重试' }));
+            return;
+          }
+          const result = await dockBadge.revealOverlayApp();
           res.end(JSON.stringify(result));
           return;
         }
