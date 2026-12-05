@@ -4754,29 +4754,65 @@
     const insertTextWithFallback = async (val, lex) => {
       const str = String(val ?? '');
       const trimmedExpected = str.replace(/[\u200B-\u200D\uFEFF\s]+/g, '');
-      const execOk = str ? document.execCommand('insertText', false, str) : true;
-      await new Promise((r) => setTimeout(r, 25));
-      const actualClean = String(ed.textContent || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '');
-      const insertedByExec = Boolean(execOk && (!trimmedExpected || actualClean.includes(trimmedExpected.slice(0, 12))));
-      if (str && !insertedByExec) {
-        const PNode = lex?._nodes?.get?.('paragraph')?.klass;
-        const TNode = lex?._nodes?.get?.('text')?.klass;
-        const LBNode = lex?._nodes?.get?.('linebreak')?.klass;
-        if (lex && typeof lex.update === 'function' && PNode && TNode) {
+      const PNode = lex?._nodes?.get?.('paragraph')?.klass;
+      const TNode = lex?._nodes?.get?.('text')?.klass;
+      const LBNode = lex?._nodes?.get?.('linebreak')?.klass;
+      if (str && /\r?\n/.test(str) && lex && typeof lex.update === 'function' && PNode && TNode && LBNode) {
+        let appliedMultilineLex = false;
+        try {
           lex.update(() => {
-            const root = lex.getEditorState()?._nodeMap?.get('root');
+            const edState = lex._pendingEditorState || lex.getEditorState?.();
+            const root = edState?._nodeMap?.get('root');
             const wRoot = root?.getWritable ? root.getWritable() : root;
             if (!wRoot || typeof wRoot.append !== 'function') return;
             if (typeof wRoot.clear === 'function') wRoot.clear();
             const p = new PNode();
             str.split(/\r?\n/).forEach((ln, idx) => {
-              if (idx > 0 && LBNode) p.append(new LBNode());
+              if (idx > 0) p.append(new LBNode());
               if (ln) p.append(new TNode(ln));
             });
             wRoot.append(p);
             if (typeof p.selectEnd === 'function') p.selectEnd();
-          });
-        } else {
+            appliedMultilineLex = true;
+          }, { discrete: true });
+        } catch {
+          appliedMultilineLex = false;
+        }
+        if (appliedMultilineLex) {
+          await new Promise((r) => setTimeout(r, 25));
+          const lexClean = String(ed.textContent || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '');
+          const lexVerified = !ed.isConnected || !trimmedExpected || lexClean.includes(trimmedExpected.slice(0, 12));
+          if (lexVerified) return;
+        }
+      }
+      const execOk = str ? document.execCommand('insertText', false, str) : true;
+      await new Promise((r) => setTimeout(r, 25));
+      const actualClean = String(ed.textContent || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '');
+      const insertedByExec = Boolean(execOk && (!trimmedExpected || actualClean.includes(trimmedExpected.slice(0, 12))));
+      if (str && !insertedByExec) {
+        let appliedFallbackLex = false;
+        if (lex && typeof lex.update === 'function' && PNode && TNode) {
+          try {
+            lex.update(() => {
+              const edState = lex._pendingEditorState || lex.getEditorState?.();
+              const root = edState?._nodeMap?.get('root');
+              const wRoot = root?.getWritable ? root.getWritable() : root;
+              if (!wRoot || typeof wRoot.append !== 'function') return;
+              if (typeof wRoot.clear === 'function') wRoot.clear();
+              const p = new PNode();
+              str.split(/\r?\n/).forEach((ln, idx) => {
+                if (idx > 0 && LBNode) p.append(new LBNode());
+                if (ln) p.append(new TNode(ln));
+              });
+              wRoot.append(p);
+              if (typeof p.selectEnd === 'function') p.selectEnd();
+              appliedFallbackLex = true;
+            }, { discrete: true });
+          } catch {
+            appliedFallbackLex = false;
+          }
+        }
+        if (!appliedFallbackLex) {
           try {
             const ev = new InputEvent('beforeinput', {
               bubbles: true,
@@ -12597,15 +12633,19 @@
         };
         const userBounded = collectBoundedNodeText([contentNode], MAX_DOM_MSG_CHARS + 512, 8000, 24, isFoldChromeNode);
         let rawUserText = cleanUserMessageText(userBounded.text);
-        if (domAtts.length && rawUserText) {
-          const attNames = new Set(domAtts.map((a) => String(a.name || '').trim().toLowerCase()).filter(Boolean));
+        if ((domAtts.length || imgEls.length) && rawUserText) {
+          const attNames = new Set(
+            domAtts.map((a) => String(a.name || '').trim().toLowerCase())
+              .concat(imgEls.map((el) => String(el.getAttribute?.('alt') || el.alt || '').trim().toLowerCase()))
+              .filter(Boolean)
+          );
           rawUserText = rawUserText
             .split('\n')
             .filter((line) => {
               const t = line.trim().toLowerCase();
               if (!t) return true;
               if (attNames.has(t)) return false;
-              if (/^(?:image|screenshot|clipboard|paste)(?:[-_\s]?\d+)?\.(?:png|jpe?g|webp|gif)$/i.test(t)) return false;
+              if (/^(?:image|img|photo|screenshot|clipboard|paste|mobile|wechatimg|pxl|dsc)(?:\d+|[-_.\s][\w.-]+)*\.(?:png|jpe?g|webp|gif|heic)$/i.test(t)) return false;
               return true;
             })
             .join('\n')
