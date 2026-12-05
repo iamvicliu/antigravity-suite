@@ -172,6 +172,7 @@ else
 fi
 
 echo "  - 安全说明：本脚本 100% 零修改 Antigravity.app / app.asar；若无需后台自启可加 --no-auto，若仅需桌面增强（关闭 18765 手机远程端口）可加 --no-remote 或设置 AG_DISABLE_MOBILE_REMOTE=1"
+echo "  - macOS Dock 图标提醒：首次使用请点右上角「⚙️」→「🌐 语言与外观」→「前往开启权限」勾选 AntigravityDockOverlay；列表未出现时点「在访达中定位」直接拖入（也可随时在设置中关闭）"
 
 case ":$PATH:" in
   *":$LOCAL_BIN_DIR:"*)

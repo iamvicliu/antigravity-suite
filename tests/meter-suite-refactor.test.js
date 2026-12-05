@@ -2442,7 +2442,8 @@ test('需求 10: 功能显示开关实时隐藏/显示顶栏入口与对话区�
     ['set-feat-quota', 'showTopbarQuota'],
     ['set-feat-remote', 'showTopbarRemote'],
     ['set-feat-quickbar', 'showQuickBar'],
-    ['set-feat-chatnav', 'showChatNav']
+    ['set-feat-chatnav', 'showChatNav'],
+    ['set-feat-folders', 'showSidebarFolders']
   ];
   for (const [id] of toggleIds) {
     const chk = shadow.getElementById(id);
@@ -2468,8 +2469,8 @@ test('需求 10: 功能显示开关实时隐藏/显示顶栏入口与对话区�
   chkCli.dispatchEvent({ type: 'change', target: chkCli });
   assert.equal(host.getAttribute('data-hide-cli'), 'true', '关闭 CLI 开关后应标记 data-hide-cli="true"');
 
-  // 3. 关闭配额胶囊、手机远程、快捷操作栏与悬浮导航
-  for (const id of ['set-feat-quota', 'set-feat-remote', 'set-feat-quickbar', 'set-feat-chatnav']) {
+  // 3. 关闭配额胶囊、手机远程、快捷操作栏、悬浮导航与自定义文件夹
+  for (const id of ['set-feat-quota', 'set-feat-remote', 'set-feat-quickbar', 'set-feat-chatnav', 'set-feat-folders']) {
     const chk = shadow.getElementById(id);
     chk.checked = false;
     chk.dispatchEvent({ type: 'change', target: chk });
@@ -2487,8 +2488,11 @@ test('需求 10: 功能显示开关实时隐藏/显示顶栏入口与对话区�
   assert.equal(savedJson.showTopbarTokens, false);
   assert.equal(savedJson.showTopbarCli, false);
   assert.equal(savedJson.showQuickBar, false);
+  assert.equal(savedJson.showSidebarFolders, false);
   assert.equal(lastPrefDetail?.featureFlags?.showChatNav, false);
+  assert.equal(lastPrefDetail?.featureFlags?.showSidebarFolders, false);
   assert.equal(enhancer.getFeatureFlags().showQuickBar, false);
+  assert.equal(enhancer.getFeatureFlags().showSidebarFolders, false);
 
   // 验证 saveSettings 请求写入 uiPreferences.featureFlags
   assert.ok(
@@ -18478,6 +18482,10 @@ test('需求 38: macOS Dock 未读与状态胶囊（优化版方案3默认+纯�
   const winAx = await winMgr.openAccessibilitySettings();
   assert.equal(winAx.ok, false);
   assert.equal(winAx.supported, false);
+  const winReveal = await winMgr.revealOverlayApp();
+  assert.equal(winReveal.ok, false);
+  assert.equal(winReveal.supported, false);
+  assert.equal(winReveal.errorCode, 'UNSUPPORTED');
   await winMgr.stop();
 
   // 3. live-host 4 条 /dock-* 路由与 /save-settings 隔离实测
@@ -18584,6 +18592,15 @@ test('需求 38: macOS Dock 未读与状态胶囊（优化版方案3默认+纯�
     const axRes = await postLoopback(info.port, '/dock-badge-open-ax', {}, validHeaders);
     assert.equal(axRes.statusCode, 200);
     assert.equal(axRes.json?.ok, true);
+    assert.equal(axRes.json?.appName, 'AntigravityDockOverlay.app');
+
+    const unauthReveal = await postLoopback(info.port, '/dock-badge-reveal-app', {}, { Origin: info.origin });
+    assert.equal(unauthReveal.statusCode, 403, '缺少 X-AG-Context-Token 时 /dock-badge-reveal-app 必须拒绝 403');
+    const revealRes = await postLoopback(info.port, '/dock-badge-reveal-app', {}, validHeaders);
+    assert.equal(revealRes.statusCode, 200);
+    assert.equal(revealRes.json?.ok, true);
+    assert.equal(revealRes.json?.appName, 'AntigravityDockOverlay.app');
+    assert.ok(String(revealRes.json?.appBundlePath || '').endsWith('AntigravityDockOverlay.app'));
 
     // 3b. /dock-state 两窗口上报相同 3 个 unreadIds 时并集去重仍为 3
     await postLoopback(info.port, '/dock-state', { windowId: 'w1', offline: true }, validHeaders);
@@ -48842,6 +48859,1168 @@ test('CHECKPOINT 摘要器 metadata.modelUsage 隔离、未完成过滤、超长
         ]);
       } catch {}
     }
+    try {
+      if (prevStateDir === undefined) delete process.env.AG_METER_STATE_DIR;
+      else process.env.AG_METER_STATE_DIR = prevStateDir;
+    } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+// =========================================================================
+// 桌面端左侧自定义会话文件夹：本地持久化、设置开关联动、XSS转义与清理
+// =========================================================================
+test('桌面端左侧自定义会话文件夹：本地持久化、UI 防重复/转义、批量管理与设置开关全链路', async () => {
+  const os = require('node:os');
+  const http = require('node:http');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-sidebar-folders-'));
+  const prevStateDir = process.env.AG_METER_STATE_DIR;
+  process.env.AG_METER_STATE_DIR = tmpDir;
+
+  let bridge = null;
+  let env = null;
+  const activeTimers = new Set();
+  try {
+    const { startEmbeddedLiveBridge } = require('../live-host');
+    bridge = await startEmbeddedLiveBridge({
+      origin: 'https://127.0.0.1:41234',
+      writeStamp: false,
+      skipMobileRemote: true,
+      dockBadgeOptions: { disableSpawn: true, platform: 'darwin', stateDir: tmpDir, autoStart: false }
+    });
+    const bInfo = bridge.getInfo();
+    const postBridge = (reqPath, rawBody) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bInfo.port,
+        path: reqPath,
+        method: 'POST',
+        headers: {
+          Origin: bInfo.origin,
+          'X-AG-Context-Token': bInfo.token,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(rawBody)
+        }
+      }, (res) => {
+        let out = '';
+        res.on('data', (c) => { out += c; });
+        res.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(out); } catch {}
+          resolve({ statusCode: res.statusCode, json, raw: out });
+        });
+      });
+      req.on('error', reject);
+      req.write(rawBody);
+      req.end();
+    });
+
+    // 1. live-host /get-conversation-folders 初始空态 & /save-conversation-folders 入参清洗与非法拦截
+    const initRes = await postBridge('/get-conversation-folders', '{}');
+    assert.equal(initRes.statusCode, 200);
+    assert.equal(initRes.json?.ok, true);
+    assert.deepEqual(initRes.json?.data?.folders, []);
+
+    const badSave = await postBridge('/save-conversation-folders', JSON.stringify({ invalid: true }));
+    assert.equal(badSave.statusCode, 400, '缺少 folders 数组应返回 400');
+
+    const saveRes = await postBridge('/save-conversation-folders', JSON.stringify({
+      folders: [
+        { id: 'fld_ops', name: '  运维与巡检  ', collapsed: false, conversationIds: ['conv-demo-1', 'conv-demo-1', 'conv-demo-2'] },
+        { id: 'fld_empty', name: '   ', collapsed: true, conversationIds: [] }
+      ],
+      titleCache: { 'conv-demo-1': '节点巡检示例对话', 'conv-demo-2': '自动化部署示例' }
+    }));
+    assert.equal(saveRes.statusCode, 200);
+    assert.equal(saveRes.json?.data?.folders?.length, 1, '空文件夹名称应被过滤');
+    assert.deepEqual(saveRes.json?.data?.folders?.[0]?.conversationIds, ['conv-demo-1', 'conv-demo-2']);
+
+    const reloadRes = await postBridge('/get-conversation-folders', '{}');
+    assert.equal(reloadRes.statusCode, 200);
+    assert.equal(reloadRes.json?.data?.folders?.[0]?.name, '运维与巡检');
+    assert.equal(reloadRes.json?.data?.titleCache?.['conv-demo-1'], '节点巡检示例对话');
+    assert.equal(reloadRes.json?.data?.sectionCollapsed, false, '默认 sectionCollapsed 应为 false');
+    assert.equal(reloadRes.json?.data?.sortMode, 'manual', '默认 sortMode 应为 manual');
+
+    const badSortSave = await postBridge('/save-conversation-folders', JSON.stringify({
+      sectionCollapsed: true,
+      sortMode: 'invalid_mode',
+      folders: [{ id: 'fld_ops', name: '运维与巡检', collapsed: false, conversationIds: ['conv-demo-1', 'conv-demo-2'] }],
+      titleCache: { 'conv-demo-1': '节点巡检示例对话', 'conv-demo-2': '自动化部署示例' }
+    }));
+    assert.equal(badSortSave.json?.data?.sectionCollapsed, true, 'sectionCollapsed=true 应持久化保存');
+    assert.equal(badSortSave.json?.data?.sortMode, 'manual', '非法 sortMode 应清洗回退为 manual');
+    await postBridge('/save-conversation-folders', JSON.stringify({
+      sectionCollapsed: false,
+      sortMode: 'manual',
+      folders: [{ id: 'fld_ops', name: '运维与巡检', collapsed: false, conversationIds: ['conv-demo-1', 'conv-demo-2'] }],
+      titleCache: { 'conv-demo-1': '节点巡检示例对话', 'conv-demo-2': '自动化部署示例' }
+    }));
+
+    // 2. 渲染桌面端左侧栏宿主与原生会话行
+    env = createDomEnv({ initialStorage: { ag_suite_hans_lang: 'zh-CN' } });
+    env.sandbox.setTimeout = (fn, ms) => {
+      const t = setTimeout(() => { activeTimers.delete(t); fn(); }, Math.min(Number(ms) || 0, 20));
+      activeTimers.add(t);
+      return t;
+    };
+    env.sandbox.clearTimeout = (t) => { activeTimers.delete(t); clearTimeout(t); };
+    env.win.setTimeout = env.sandbox.setTimeout;
+    env.win.clearTimeout = env.sandbox.clearTimeout;
+    env.win.__AGContextMeterLive = { port: bInfo.port, token: bInfo.token };
+    env.sandbox.__AGContextMeterLive = env.win.__AGContextMeterLive;
+    env.win.__APP_CONFIG__ = { csrfToken: 'test-csrf-folders' };
+    env.sandbox.__APP_CONFIG__ = env.win.__APP_CONFIG__;
+    env.win.history = {
+      pushState(_s, _t, u) {
+        env.sandbox.location.pathname = String(u || '');
+      }
+    };
+    env.sandbox.history = env.win.history;
+
+    let mockSummaryTrajectories = {
+      'conv-demo-2': {
+        summary: '自动化部署示例',
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        lastModifiedTime: new Date(Date.now() - 10 * 60 * 1000).toISOString()
+      }
+    };
+    const mockLsRpcCalls = [];
+    const origFetch = env.sandbox.fetch;
+    const bridgedFetch = async (url, opts = {}) => {
+      const uStr = String(url || '');
+      const prefix = `http://127.0.0.1:${bInfo.port}`;
+      if (uStr.startsWith(`${prefix}/get-conversation-folders`) || uStr.startsWith(`${prefix}/save-conversation-folders`)) {
+        const reqPath = uStr.slice(prefix.length);
+        const r = await postBridge(reqPath, String(opts?.body || '{}'));
+        return {
+          ok: r.statusCode >= 200 && r.statusCode < 300,
+          status: r.statusCode,
+          json: async () => r.json
+        };
+      }
+      if (uStr.includes('/GetAllCascadeTrajectories')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ trajectorySummaries: mockSummaryTrajectories })
+        };
+      }
+      if (
+        uStr.includes('/UpdateConversationAnnotations') ||
+        uStr.includes('/UpdateConversation') ||
+        uStr.includes('/CancelCascadeInvocation') ||
+        uStr.includes('/DeleteCascadeTrajectory') ||
+        uStr.includes('/DeleteConversation')
+      ) {
+        let parsed = {};
+        try { parsed = JSON.parse(String(opts?.body || '{}')); } catch {}
+        mockLsRpcCalls.push({ url: uStr, body: parsed });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({})
+        };
+      }
+      return origFetch(url, opts);
+    };
+    env.sandbox.fetch = bridgedFetch;
+    env.win.fetch = bridgedFetch;
+
+    const sidebarWrap = env.doc.createElement('div');
+    sidebarWrap.className = 'h-full w-full flex flex-col pb-2 bg-sidebar';
+    const scrollHost = env.doc.createElement('div');
+    scrollHost.className = 'flex-1 min-h-0 overflow-y-auto outline-none flex flex-col py-3';
+    scrollHost.setAttribute('data-testid', 'sidebar-folders-host');
+
+    const nativeWrap = env.doc.createElement('div');
+    nativeWrap.className = 'w-full relative flex-1 min-h-0 h-full';
+    const projToggleBtn = env.doc.createElement('button');
+    projToggleBtn.setAttribute('aria-expanded', 'false');
+    projToggleBtn.textContent = '项目';
+    const convToggleBtn = env.doc.createElement('button');
+    convToggleBtn.setAttribute('aria-expanded', 'true');
+    convToggleBtn.textContent = '对话';
+    nativeWrap.appendChild(projToggleBtn);
+    nativeWrap.appendChild(convToggleBtn);
+
+    const mkNativeRow = (cid, title, statusMode = 'time', timeStr = '3m') => {
+      const row = env.doc.createElement('div');
+      row.setAttribute('data-testid', 'conversation-row-sidebar');
+      row.setAttribute('data-cascade-id', cid);
+      const link = env.doc.createElement('a');
+      link.setAttribute('href', `/c/${cid}`);
+      link.addEventListener('click', () => {
+        env.sandbox.location.pathname = `/c/${cid}`;
+      });
+      const span = env.doc.createElement('span');
+      span.textContent = title;
+      link.appendChild(span);
+      const statusBox = env.doc.createElement('div');
+      statusBox.className = 'agy-row-status';
+      if (statusMode === 'running') {
+        const sp = env.doc.createElement('span');
+        sp.setAttribute('data-testid', 'status-loading-spinner');
+        statusBox.appendChild(sp);
+      } else if (statusMode === 'unread') {
+        const ud = env.doc.createElement('div');
+        ud.setAttribute('data-testid', 'status-unread-dot');
+        statusBox.appendChild(ud);
+      } else if (timeStr) {
+        statusBox.textContent = timeStr;
+      }
+      const actions = env.doc.createElement('div');
+      actions.className = 'agy-row-actions';
+      const kebab = env.doc.createElement('button');
+      kebab.setAttribute('data-testid', 'conversation-kebab');
+      actions.appendChild(kebab);
+      row.appendChild(link);
+      row.appendChild(statusBox);
+      row.appendChild(actions);
+      return row;
+    };
+
+    const row1 = mkNativeRow('conv-demo-1', '节点巡检示例对话', 'running');
+    const row2 = mkNativeRow('conv-demo-2', '自动化部署示例', 'unread');
+    const row3 = mkNativeRow('conv-demo-3', '普通独立对话示例', 'time', '3m');
+    nativeWrap.appendChild(row1);
+    nativeWrap.appendChild(row2);
+    nativeWrap.appendChild(row3);
+    scrollHost.appendChild(nativeWrap);
+    sidebarWrap.appendChild(scrollHost);
+    env.doc.body.appendChild(sidebarWrap);
+
+    const rendererSrc = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8');
+    const enhancerSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+    vm.runInContext(rendererSrc, env.sandbox);
+    vm.runInContext(enhancerSrc, env.sandbox);
+
+    const enhancer = env.sandbox.__AGEnhancer;
+    const shadow = env.getShadow();
+    const hydrated = await enhancer.hydrateSidebarFoldersFromHost();
+    assert.equal(hydrated?.folders?.length, 1, '应从 live-host 读回已保存的 1 个文件夹');
+    enhancer.syncSidebarFoldersUi({ force: true });
+
+    const sec = env.doc.getElementById('ag-sidebar-folders-section');
+    assert.ok(sec, '应在左侧边栏顶部挂载 #ag-sidebar-folders-section');
+    assert.equal(scrollHost.children[0].id, 'ag-sidebar-folders-section', '自定义文件夹区块应插在滚动容器第一位且不删除原生行');
+    assert.equal(env.doc.querySelectorAll('[data-ag-folder-row-btn]').length, 3, '3 条原生会话行应各挂载 1 个快捷归类按钮');
+    assert.equal(row1.querySelector('[data-ag-folder-row-btn]')?.getAttribute('data-in-folder'), 'true');
+    assert.equal(row3.querySelector('[data-ag-folder-row-btn]')?.getAttribute('data-in-folder'), 'false');
+
+    // 3. 建夹 XSS 转义、重命名、调序、批量设置、落盘校验、切会话（含折叠/远端老会话 history 路径）与移出
+    const xssName = '<img src=x onerror=bad>';
+    const cr = enhancer.createSidebarFolder(xssName, { initialConversationId: 'conv-demo-3', immediate: true });
+    assert.equal(cr.ok, true);
+    assert.equal(env.doc.querySelectorAll('img').length, 0, '文件夹名称不得注入未转义 HTML 标签');
+
+    enhancer.renameSidebarFolder(cr.folder.id, '研究分组');
+    enhancer.moveSidebarFolder(cr.folder.id, -1);
+    assert.equal(enhancer.getSidebarFoldersState().folders[0].id, cr.folder.id, '上移后新文件夹应排第一');
+
+    enhancer.setFolderConversations(cr.folder.id, ['conv-demo-2', 'conv-demo-3', 'conv-old-history']);
+    await new Promise((r) => setTimeout(r, 30));
+    const afterSaveRes = await postBridge('/get-conversation-folders', '{}');
+    assert.equal(afterSaveRes.json?.data?.folders?.[0]?.name, '研究分组', '重命名与调序应同步落盘到 conversation-folders.json');
+    assert.deepEqual(afterSaveRes.json?.data?.folders?.[0]?.conversationIds, ['conv-demo-2', 'conv-demo-3', 'conv-old-history']);
+
+    const convBtn = sec.querySelector('[data-cid="conv-demo-3"]');
+    assert.ok(convBtn, '文件夹内应渲染对应对话行');
+    sec.dispatchEvent({ type: 'click', target: convBtn, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(env.sandbox.location.pathname.includes('conv-demo-3'), '点击文件夹内对话应触发会话切换');
+
+    const oldHistBtn = sec.querySelector('[data-cid="conv-old-history"]');
+    assert.ok(oldHistBtn, '文件夹内应渲染历史对话行');
+    sec.dispatchEvent({ type: 'click', target: oldHistBtn, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(env.sandbox.location.pathname.includes('conv-old-history'), '点击不在当前 DOM 的历史对话应通过 history.pushState 切换');
+
+    // 3b. 字号对齐(14px)、无双框 CSS、Cmd 快捷键支持文件夹优先+去重、原生展开状态透传
+    const folderStyleText = env.doc.getElementById('ag-sidebar-folders-style')?.textContent || '';
+    assert.ok(folderStyleText.includes('font-size:14px') && folderStyleText.includes('min-height:32px'), '文件夹与子对话字号与行高应与原生 14px/32px 对齐');
+    assert.ok(folderStyleText.includes('max-height:calc(100% - 64px)'), '全折叠时应支持自动撑满侧边栏高度');
+    assert.ok(folderStyleText.includes('--tw-ring-shadow:0 0 #0000!important') && folderStyleText.includes('box-shadow:none!important'), '输入框必须清除宿主页 Tailwind focus ring 避免双边框');
+    assert.equal(sec.getAttribute('data-height-mode'), 'split', '原生列表展开时应为 split 分栏高度模式');
+
+    // 原生 row2(unread) 与 row3(time=3m) 处于第一文件夹，row1 处于第二文件夹：验证状态显示与 Cmd 快捷键去重
+    const r2InFolder = sec.querySelector('[data-cid="conv-demo-2"]');
+    const r3InFolder = sec.querySelector('[data-cid="conv-demo-3"]');
+    const allFolderDemo1 = sec.querySelectorAll('[data-cid="conv-demo-1"]');
+    const r1InFolder = allFolderDemo1[0];
+    assert.equal(r1InFolder?.getAttribute('data-status'), 'running', '原生正在运行对话在文件夹内也应显示 running 状态');
+    assert.equal(r2InFolder?.getAttribute('data-status'), 'unread', '文件夹内对话应同步显示未读状态');
+    assert.equal(r3InFolder?.getAttribute('data-status'), 'idle', '文件夹内空闲对话应保留 idle 与时间提示');
+    assert.ok(r3InFolder?.textContent.includes('3m'), '文件夹内空闲对话应渲染原生相对时间 3m');
+    assert.equal(r2InFolder?.getAttribute('data-ag-shortcut'), '⌘1', '展开文件夹第一条对话应优先分得 ⌘1');
+    assert.equal(r3InFolder?.getAttribute('data-ag-shortcut'), '⌘2', '展开文件夹第二条对话应优先分得 ⌘2');
+    assert.equal(r1InFolder?.getAttribute('data-ag-shortcut'), '⌘4', '第二个文件夹内的 conv-demo-1 应顺延分得 ⌘4');
+    assert.equal(row1.getAttribute('data-ag-shortcut'), null, '已在文件夹编号的 conv-demo-1 下方原生行不得重复编号');
+    assert.equal(row2.getAttribute('data-ag-shortcut'), null, '已在文件夹编号的 conv-demo-2 下方原生行不得重复编号');
+
+    // 3c. 原生「项目」+「对话」全部折叠后：自动切为 full 撑满模式 + Cmd+2 切文件夹内对话 + 后台摘要实时驱动运行/待确认状态与折叠夹提示点
+    convToggleBtn.setAttribute('aria-expanded', 'false');
+    row1.remove();
+    row2.remove();
+    row3.remove();
+    enhancer.syncSidebarFoldersUi({ force: true });
+    assert.equal(sec.getAttribute('data-height-mode'), 'full', '原生项目与对话全折叠且无原生行时应切为 full 撑满模式');
+
+    mockSummaryTrajectories = {
+      'conv-demo-2': {
+        summary: '自动化部署示例',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        lastModifiedTime: new Date().toISOString()
+      },
+      'conv-demo-3': {
+        summary: '普通独立对话示例',
+        status: 'CASCADE_RUN_STATUS_WAITING_FOR_USER',
+        lastModifiedTime: new Date(Date.now() - 5 * 60 * 1000).toISOString()
+      },
+      'conv-old-history': {
+        summary: '历史老对话',
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        lastModifiedTime: new Date(Date.now() - 2 * 3600 * 1000).toISOString()
+      }
+    };
+    await enhancer.refreshCascadeTrajectorySummaries();
+    assert.equal(sec.querySelector('[data-cid="conv-demo-2"]')?.getAttribute('data-status'), 'running', '原生折叠后仍应通过语言服务摘要渲染运行中动画');
+    assert.equal(sec.querySelector('[data-cid="conv-demo-3"]')?.getAttribute('data-status'), 'waiting', '原生折叠后仍应渲染待确认状态');
+    assert.ok(sec.querySelector('[data-cid="conv-old-history"]')?.textContent.includes('2h'), '原生折叠后仍应渲染相对时间 2h');
+
+    // 测试 Cmd+2 直接切换到文件夹第 2 条对话 conv-demo-3
+    const sw2 = enhancer.switchConversationByIndex(1);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(sw2.ok, true);
+    assert.equal(sw2.id, 'conv-demo-3');
+    assert.ok(env.sandbox.location.pathname.includes('conv-demo-3'), '原生折叠状态下 Cmd+2 应直接切换至文件夹内第 2 条对话');
+
+    // 测试折叠文件夹后渲染聚合状态小圆点 (.ag-sf-fdot)
+    enhancer.toggleSidebarFolderCollapsed(cr.folder.id);
+    const aggDot = sec.querySelector('.ag-sf-fdot');
+    assert.ok(aggDot, '文件夹折叠且含待确认/运行中对话时应渲染聚合状态点');
+    assert.equal(aggDot.getAttribute('data-state'), 'waiting', '待确认状态应高于运行中优先级呈现在折叠文件夹标题行');
+    enhancer.toggleSidebarFolderCollapsed(cr.folder.id);
+
+    // 测试新建文件夹弹窗输入框内按 Cmd+1 不触发会话切换，且回车或取消关闭弹窗
+    const createBtn = sec.querySelector('[data-sf-act="create-folder"]');
+    sec.dispatchEvent({ type: 'click', target: createBtn, preventDefault() {}, stopPropagation() {} });
+    const modalBackdrop = env.doc.getElementById('ag-folder-modal-backdrop');
+    const nameInput = env.doc.getElementById('ag-sf-name-input');
+    assert.ok(modalBackdrop && nameInput, '应打开新建文件夹弹窗与输入框');
+    const pathBeforeKey = env.sandbox.location.pathname;
+    env.doc.dispatchEvent({ type: 'keydown', key: '1', code: 'Digit1', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, target: nameInput, preventDefault() {}, stopPropagation() {} });
+    assert.equal(env.sandbox.location.pathname, pathBeforeKey, '聚焦在文件夹弹窗输入框内按 Cmd+1 不得触发会话切换');
+    enhancer.closeSidebarFolderPopovers(false);
+
+    // 3d. Cmd/悬停防遮挡规则 + 完整拖拽排序（夹内对话重排、跨夹拖移、折叠夹自动展开、文件夹调序）
+    const docStyleText = env.doc.getElementById('ag-enhancer-doc-style')?.textContent || '';
+    assert.ok(
+      docStyleText.includes('html[data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"][data-ag-shortcut]::after')
+      && docStyleText.includes('.agy-row-shortcut-badge')
+      && docStyleText.includes('[data-testid="sidebar-row-shortcut-badge"]')
+      && docStyleText.includes('.agy-row-status')
+      && docStyleText.includes('.agy-row-actions')
+      && docStyleText.includes('display: none !important;')
+      && !docStyleText.includes('> div:not(.agy-row-actions)'),
+      '按住 Cmd 时原生行徽标必须走 Flex 流尾项排版、屏蔽官方重复叠加角标，且不得用错误选择器误撑状态容器'
+    );
+    assert.ok(
+      docStyleText.includes('.ag-sf-conv-row[data-ag-shortcut]::after')
+      && docStyleText.includes('position: static;')
+      && docStyleText.includes('flex-shrink: 0;'),
+      '按住 Cmd 时文件夹行徽标必须采用 Flex 正常流排版，严禁悬浮压住文字'
+    );
+    assert.ok(
+      folderStyleText.includes('html[data-ag-cmd-down="1"] #ag-sidebar-folders-section .ag-sf-conv-row[data-ag-shortcut] .ag-sf-cstatus')
+      && folderStyleText.includes('.ag-sf-cremove{display:none!important}'),
+      '按住 Cmd 时文件夹对话行必须以高优先级隐藏状态点与移出按钮'
+    );
+    const fRow0 = sec.querySelector('.ag-sf-folder-row');
+    const cRow0 = sec.querySelector('.ag-sf-conv-row');
+    assert.equal(fRow0?.getAttribute('draggable'), 'true', '文件夹行应启用 draggable="true"');
+    assert.equal(cRow0?.getAttribute('draggable'), 'true', '文件夹子对话行应启用 draggable="true"');
+
+    // 同夹对话拖拽重排：把第 3 条 conv-old-history 拖到第 1 条 conv-demo-2 之前
+    const dragSrcConv = sec.querySelector('[data-cid="conv-old-history"]');
+    const dropDstConv = sec.querySelector('[data-cid="conv-demo-2"]');
+    dropDstConv.getBoundingClientRect = () => ({ top: 100, height: 32, bottom: 132, left: 0, right: 240, width: 240 });
+    const dtMock = { effectAllowed: '', dropEffect: '', setData() {} };
+    sec.dispatchEvent({ type: 'dragstart', target: dragSrcConv, dataTransfer: dtMock, preventDefault() {} });
+    sec.dispatchEvent({ type: 'dragover', target: dropDstConv, clientY: 105, dataTransfer: dtMock, preventDefault() {} });
+    assert.equal(dropDstConv.getAttribute('data-drop-pos'), 'before', '上半区 dragover 应显示 before 插入线');
+    sec.dispatchEvent({ type: 'drop', target: dropDstConv, clientY: 105, dataTransfer: dtMock, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 30));
+    const afterIntra = enhancer.getSidebarFoldersState().folders.find((f) => f.id === cr.folder.id);
+    assert.deepEqual([...(afterIntra?.conversationIds || [])], ['conv-old-history', 'conv-demo-2', 'conv-demo-3'], '同夹拖拽重排应更新为新顺序');
+    assert.equal(sec.querySelector('[data-cid="conv-old-history"]')?.getAttribute('data-ag-shortcut'), '⌘1', '重排后首条对话应自动同步为 ⌘1');
+
+    // 跨文件夹拖拽移动（拖到折叠态第二文件夹标题上并验证自动展开 + 落盘）
+    enhancer.toggleSidebarFolderCollapsed('fld_ops');
+    const secondFolderRow = sec.querySelectorAll('.ag-sf-folder-row')[1];
+    assert.equal(secondFolderRow?.getAttribute('data-collapsed'), 'true');
+    const dragCrossConv = sec.querySelector('[data-cid="conv-demo-3"]');
+    sec.dispatchEvent({ type: 'dragstart', target: dragCrossConv, dataTransfer: dtMock, preventDefault() {} });
+    sec.dispatchEvent({ type: 'dragover', target: secondFolderRow, clientY: 200, dataTransfer: dtMock, preventDefault() {} });
+    assert.equal(secondFolderRow.getAttribute('data-drop-pos'), 'inside', '拖到目标文件夹标题上应亮起 inside 高亮');
+    sec.dispatchEvent({ type: 'drop', target: secondFolderRow, clientY: 200, dataTransfer: dtMock, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 30));
+    const stateAfterCross = enhancer.getSidebarFoldersState();
+    const fldMain = stateAfterCross.folders.find((f) => f.id === cr.folder.id);
+    const fldOps = stateAfterCross.folders.find((f) => f.id === 'fld_ops');
+    assert.equal(fldMain?.conversationIds.includes('conv-demo-3'), false, '跨夹移出后源文件夹不应再包含该对话');
+    assert.equal(fldOps?.conversationIds.includes('conv-demo-3'), true, '跨夹移入后目标文件夹应包含该对话');
+    assert.equal(fldOps?.collapsed, false, '拖入折叠文件夹后应自动展开展示');
+
+    // 文件夹之间拖拽调序：把 fld_ops 拖到主文件夹之前
+    const folderRowsNow = sec.querySelectorAll('.ag-sf-folder-row');
+    folderRowsNow[0].getBoundingClientRect = () => ({ top: 40, height: 32, bottom: 72, left: 0, right: 240, width: 240 });
+    sec.dispatchEvent({ type: 'dragstart', target: folderRowsNow[1], dataTransfer: dtMock, preventDefault() {} });
+    sec.dispatchEvent({ type: 'dragover', target: folderRowsNow[0], clientY: 44, dataTransfer: dtMock, preventDefault() {} });
+    sec.dispatchEvent({ type: 'drop', target: folderRowsNow[0], clientY: 44, dataTransfer: dtMock, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 30));
+    const reorderedRes = await postBridge('/get-conversation-folders', '{}');
+    assert.equal(reorderedRes.json?.data?.folders?.[0]?.id, 'fld_ops', '文件夹拖拽调序应同步持久化到 conversation-folders.json');
+
+    // 3e. 顶栏「手动 / 时间」排序一键切换：按真实最近活跃倒序重排（保留手动顺序）、同步快捷键、且时间模式下同夹拖拽自动切回手动
+    mockSummaryTrajectories = {
+      'conv-demo-1': { summary: '节点巡检示例对话', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: new Date(Date.now() - 48 * 3600 * 1000).toISOString() },
+      'conv-demo-2': { summary: '自动化部署示例', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: new Date(Date.now() - 5 * 60 * 1000).toISOString() },
+      'conv-demo-3': { summary: '普通独立对话示例', status: 'CASCADE_RUN_STATUS_WAITING_FOR_USER', lastModifiedTime: new Date(Date.now() - 60 * 1000).toISOString() },
+      'conv-old-history': { summary: '历史老对话', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }
+    };
+    await enhancer.refreshCascadeTrajectorySummaries();
+    const sortBtn0 = sec.querySelector('[data-sf-act="toggle-sort"]');
+    assert.ok(sortBtn0 && sortBtn0.getAttribute('data-sort-mode') === 'manual', '顶栏应默认渲染手动排序切换按钮');
+    sec.dispatchEvent({ type: 'click', target: sortBtn0, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const sortBtn1 = sec.querySelector('[data-sf-act="toggle-sort"]');
+    assert.equal(sortBtn1?.getAttribute('data-sort-mode'), 'recent', '点击切换按钮应切至 recent 时间排序');
+    const opsBoxRecent = sec.querySelector('.ag-sf-folder');
+    const recentOrder = Array.from(opsBoxRecent.querySelectorAll('.ag-sf-conv-row')).map((el) => el.getAttribute('data-cid'));
+    assert.deepEqual(recentOrder, ['conv-demo-3', 'conv-demo-2', 'conv-demo-1'], '时间排序下应按 waiting/最近活跃时间倒序展示');
+    assert.equal(opsBoxRecent.querySelectorAll('.ag-sf-conv-row')[0].getAttribute('data-ag-shortcut'), '⌘1', '时间排序后首行应同步更新为 ⌘1');
+    assert.deepEqual([...enhancer.getSidebarFoldersState().folders[0].conversationIds], ['conv-demo-1', 'conv-demo-2', 'conv-demo-3'], '切至时间排序不得破坏原有手动顺序');
+
+    // 再点一次切回手动排序：瞬间还原原先的手动顺序
+    sec.dispatchEvent({ type: 'click', target: sortBtn1, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 30));
+    const manualOrder = Array.from(sec.querySelector('.ag-sf-folder').querySelectorAll('.ag-sf-conv-row')).map((el) => el.getAttribute('data-cid'));
+    assert.deepEqual(manualOrder, ['conv-demo-1', 'conv-demo-2', 'conv-demo-3'], '切回手动排序应完整还原原手动顺序');
+
+    // 切回 recent 后做同夹拖拽：把最老的 conv-demo-1 拖到 conv-demo-2 之前，应按当前所见顺序物化并自动切回 manual 落盘
+    sec.dispatchEvent({ type: 'click', target: sec.querySelector('[data-sf-act="toggle-sort"]'), preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    const dragInRecentSrc = sec.querySelector('.ag-sf-folder').querySelector('[data-cid="conv-demo-1"]');
+    const dropInRecentDst = sec.querySelector('.ag-sf-folder').querySelector('[data-cid="conv-demo-2"]');
+    dropInRecentDst.getBoundingClientRect = () => ({ top: 100, height: 32, bottom: 132, left: 0, right: 240, width: 240 });
+    sec.dispatchEvent({ type: 'dragstart', target: dragInRecentSrc, dataTransfer: dtMock, preventDefault() {} });
+    sec.dispatchEvent({ type: 'dragover', target: dropInRecentDst, clientY: 105, dataTransfer: dtMock, preventDefault() {} });
+    sec.dispatchEvent({ type: 'drop', target: dropInRecentDst, clientY: 105, dataTransfer: dtMock, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 35));
+    const afterDragInRecent = await postBridge('/get-conversation-folders', '{}');
+    assert.equal(afterDragInRecent.json?.data?.sortMode, 'manual', '时间模式下同夹拖拽调序应自动切回 manual 并落盘');
+    assert.deepEqual(afterDragInRecent.json?.data?.folders?.[0]?.conversationIds, ['conv-demo-3', 'conv-demo-1', 'conv-demo-2'], '应按当前时间排序展示序物化后再插入新位置');
+
+    // 3f. 防回归：后台有其它会话运行中（dockStateTracker.running === true），点击切换到空闲历史会话(标准 UUID)时绝不得误显 loading 或在时间模式下自动置顶
+    const idleUuid = 'aaaa1111-2222-3333-4444-555566667777';
+    enhancer.setFolderConversations('fld_ops', [idleUuid, 'conv-demo-2', 'conv-demo-3'], { [idleUuid]: '老空闲历史对话' });
+    enhancer.setSidebarFoldersSortMode('recent', { silent: true });
+    mockSummaryTrajectories = {
+      [idleUuid]: { summary: '老空闲历史对话', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: new Date(Date.now() - 48 * 3600 * 1000).toISOString() },
+      'conv-demo-2': { summary: '自动化部署示例', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: new Date(Date.now() - 5 * 60 * 1000).toISOString() },
+      'conv-demo-3': { summary: '普通独立对话示例', status: 'CASCADE_RUN_STATUS_RUNNING', lastModifiedTime: new Date(Date.now() - 30 * 1000).toISOString() },
+      'conv-old-history': { summary: '历史老对话', status: 'CASCADE_RUN_STATUS_IDLE', lastModifiedTime: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }
+    };
+    await enhancer.refreshCascadeTrajectorySummaries();
+    enhancer.tickDockStateForTest({
+      now: Date.now(),
+      enabled: true,
+      autoClear: true,
+      activeCid: idleUuid,
+      activeBusy: false,
+      focused: true,
+      sidebarConversations: [{ id: 'conv-demo-3', domBusy: true }],
+      approvals: [],
+      prompts: []
+    });
+    assert.equal(enhancer.getDockStateSnapshot().running, true, '全局 dockStateTracker.running 应为 true（后台有其他对话运行）');
+    const switchToOldBtn = sec.querySelector('.ag-sf-folder').querySelector(`[data-cid="${idleUuid}"]`);
+    sec.dispatchEvent({ type: 'click', target: switchToOldBtn, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 35));
+    enhancer.syncSidebarFoldersUi({ force: true });
+    const opsBoxNoHijack = sec.querySelector('.ag-sf-folder');
+    const c1RowAfterClick = opsBoxNoHijack.querySelector(`[data-cid="${idleUuid}"]`);
+    const c3RowAfterClick = opsBoxNoHijack.querySelector('[data-cid="conv-demo-3"]');
+    assert.equal(c1RowAfterClick?.getAttribute('data-active'), 'true', '标准 UUID 会话点击切换后应正确高亮 data-active="true"');
+    assert.equal(c1RowAfterClick?.getAttribute('data-status'), 'idle', '点击切入空闲历史对话时绝不得继承后台运行态误显 loading');
+    assert.equal(c3RowAfterClick?.getAttribute('data-status'), 'running', '后台真正在运行的对话应正常保持 running 状态');
+    const orderAfterClickIdle = Array.from(opsBoxNoHijack.querySelectorAll('.ag-sf-conv-row')).map((el) => el.getAttribute('data-cid'));
+    assert.deepEqual(orderAfterClickIdle, ['conv-demo-3', 'conv-demo-2', idleUuid], '时间模式下点击空闲历史对话绝不得将其误判置顶');
+
+    // 3g. 文件夹大区块整体折叠：对齐原生「项目/对话」折叠按钮、收起排序与列表、显示聚合点、快捷键顺延原生对话及新建自动展开
+    nativeWrap.appendChild(row1);
+    nativeWrap.appendChild(row2);
+    nativeWrap.appendChild(row3);
+    convToggleBtn.setAttribute('aria-expanded', 'true');
+    enhancer.syncSidebarFoldersUi({ force: true });
+    assert.equal(sec.getAttribute('data-section-collapsed'), 'false', '折叠前大区块默认应处于展开态');
+
+    const secToggleBtn0 = sec.querySelector('[data-sf-act="toggle-section"]');
+    assert.ok(secToggleBtn0 && secToggleBtn0.getAttribute('aria-expanded') === 'true', '顶栏应渲染对齐原生风格的折叠切换按钮');
+    sec.dispatchEvent({ type: 'click', target: secToggleBtn0, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 35));
+
+    assert.equal(sec.getAttribute('data-section-collapsed'), 'true', '点击「文件夹」标题后应整体折叠');
+    assert.equal(sec.querySelector('[data-sf-act="toggle-section"]')?.getAttribute('aria-expanded'), 'false', '折叠后 aria-expanded 应更新为 false');
+    assert.equal(sec.querySelectorAll('.ag-sf-folder').length, 0, '大区块折叠后不应渲染文件夹列表');
+    assert.equal(sec.querySelector('[data-sf-act="toggle-sort"]'), null, '大区块折叠后应隐藏排序切换按钮仅保留 ＋');
+    const secAggDot = sec.querySelector('.ag-sf-hdr-toggle .ag-sf-fdot');
+    assert.ok(secAggDot && secAggDot.getAttribute('data-state') === 'running', '大区块折叠且内含运行中会话时顶栏应呈现聚合状态点');
+    assert.equal(row1.getAttribute('data-ag-shortcut'), '⌘1', '大区块折叠后 Cmd+1 快捷键应自动顺延给下方原生对话行');
+    const afterSecCollapseRes = await postBridge('/get-conversation-folders', '{}');
+    assert.equal(afterSecCollapseRes.json?.data?.sectionCollapsed, true, '大区块折叠状态应持久化保存');
+
+    // 折叠状态下新建文件夹应自动展开区块
+    const tmpCr = enhancer.createSidebarFolder('自动展开临时夹', { immediate: true });
+    assert.equal(tmpCr.ok, true);
+    assert.equal(sec.getAttribute('data-section-collapsed'), 'false', '折叠状态下新建文件夹应自动展开大区块');
+    assert.ok(sec.querySelectorAll('.ag-sf-folder').length >= 2, '自动展开后应立即渲染文件夹列表');
+    enhancer.deleteSidebarFolder(tmpCr.folder.id);
+
+    // 点击顶栏切换折叠再点一次展开，确认循环切换正常
+    sec.dispatchEvent({ type: 'click', target: sec.querySelector('[data-sf-act="toggle-section"]'), preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sec.getAttribute('data-section-collapsed'), 'true');
+    sec.dispatchEvent({ type: 'click', target: sec.querySelector('[data-sf-act="toggle-section"]'), preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sec.getAttribute('data-section-collapsed'), 'false');
+
+    // 3h. 悬停不显示抓手 cursor:grab + 顶栏与原生「项目/对话」像素级对齐 + 文件夹行 / 对话行 / 顶栏右键菜单全链路（含标未读、重命名、二次确认彻底删除）
+    const sfStyleEl = env.doc.getElementById('ag-sidebar-folders-style');
+    assert.ok(sfStyleEl, '应注入文件夹样式表');
+    assert.equal(sfStyleEl.textContent.includes('{cursor:grab}'), false, '日常悬停绝不得将文件夹行/对话行设为 cursor:grab 小手');
+    assert.equal(sfStyleEl.textContent.includes('cursor:grabbing'), true, '仅在真正拖拽中 .ag-sf-dragging 保留 grabbing 光标');
+    assert.equal(sfStyleEl.textContent.includes('padding:0 8px 8px 8px'), true, '文件夹外层应具备左右 8px 内边距以对齐原生项目/对话');
+    assert.equal(sfStyleEl.textContent.includes('height:24px;padding:0 6px 0 8px'), true, '顶栏高度与左右留白应对齐原生项目/对话（文字左 16px、右距 14px）');
+    assert.equal(sfStyleEl.textContent.includes('.ag-sf-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px'), true, '右侧 ＋ 按钮尺寸应对齐原生 20×20 图标按钮');
+
+    // 顶栏空白处右键菜单
+    const secHdr = sec.querySelector('.ag-sf-hdr');
+    sec.dispatchEvent({ type: 'contextmenu', target: secHdr, clientX: 80, clientY: 60, preventDefault() {}, stopPropagation() {} });
+    const secCtxMenu = env.doc.getElementById('ag-folder-action-menu');
+    assert.ok(secCtxMenu && secCtxMenu.getAttribute('data-menu-kind') === 'section', '顶栏右键应弹出区块右键菜单');
+    assert.ok(secCtxMenu.querySelector('[data-fsm-act="create"]'), '区块右键菜单应包含新建文件夹项');
+    assert.ok(secCtxMenu.querySelector('[data-fsm-act="toggle-sort"]'), '区块右键菜单应包含排序切换项');
+    assert.ok(secCtxMenu.querySelector('[data-fsm-act="toggle-section"]'), '区块右键菜单应包含折叠区块项');
+
+    // 文件夹标题行右键菜单
+    const opsFolderRow = Array.from(sec.querySelectorAll('.ag-sf-folder-row')).find((el) => el.getAttribute('data-fid') === cr.folder.id);
+    assert.ok(opsFolderRow, '应能定位到测试文件夹行');
+    sec.dispatchEvent({ type: 'contextmenu', target: opsFolderRow, clientX: 90, clientY: 110, preventDefault() {}, stopPropagation() {} });
+    const fldCtxMenu = env.doc.getElementById('ag-folder-action-menu');
+    assert.ok(fldCtxMenu && fldCtxMenu.getAttribute('data-menu-kind') === 'folder', '文件夹标题行右键应弹出文件夹菜单');
+    assert.ok(fldCtxMenu.querySelector('[data-fm-act="toggle-collapse"]'), '文件夹右键菜单应包含折叠/展开顶项');
+    assert.ok(fldCtxMenu.querySelector('[data-fm-act="rename"]'), '文件夹右键菜单应包含重命名项');
+    assert.ok(fldCtxMenu.querySelector('[data-fm-act="delete"]'), '文件夹右键菜单应包含删除文件夹项');
+
+    // 对话行右键菜单：标为已读/未读 + 重命名 + 二次确认彻底删除
+    const findSfConvRow = (cid) => Array.from(sec.querySelectorAll('.ag-sf-conv-row')).find((el) => el.getAttribute('data-cid') === cid);
+    const convRowForCtx = findSfConvRow('conv-demo-2');
+    assert.ok(convRowForCtx, '应能定位到文件夹内的对话行 conv-demo-2');
+    sec.dispatchEvent({ type: 'contextmenu', target: convRowForCtx, clientX: 110, clientY: 160, preventDefault() {}, stopPropagation() {} });
+    const convCtxMenu = env.doc.getElementById('ag-folder-action-menu');
+    assert.ok(convCtxMenu && convCtxMenu.getAttribute('data-menu-kind') === 'conv', '对话行右键应弹出对话右键菜单');
+    assert.ok(convCtxMenu.querySelector('[data-fcm-act="assign"]'), '对话右键菜单应包含归入文件夹');
+    assert.ok(convCtxMenu.querySelector('[data-fcm-act="rename"]'), '对话右键菜单应包含重命名对话');
+    assert.ok(convCtxMenu.querySelector('[data-fcm-act="toggle-unread"]'), '对话右键菜单应包含标为已读/未读');
+    assert.ok(convCtxMenu.querySelector('[data-fcm-act="remove-from-folder"]'), '对话右键菜单应包含从文件夹移出');
+    assert.ok(convCtxMenu.querySelector('[data-fcm-act="archive"]'), '对话右键菜单应包含归档对话');
+    assert.ok(convCtxMenu.querySelector('[data-fcm-act="delete-conv"]'), '对话右键菜单应包含彻底删除对话');
+
+    // conv-demo-2 初始为未读态：先点击「标为已读」，再右键点击「标为未读」，验证双向状态切换与 RPC 调用
+    mockLsRpcCalls.length = 0;
+    const readBtn = convCtxMenu.querySelector('[data-fcm-act="toggle-unread"]');
+    convCtxMenu.dispatchEvent({ type: 'click', target: readBtn, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(mockLsRpcCalls.some((c) => c.url.includes('/UpdateConversationAnnotations') && c.body?.cascadeId === 'conv-demo-2' && c.body?.annotations?.markedAsUnread === false), '标为已读应调用 UpdateConversationAnnotations RPC');
+    assert.equal(findSfConvRow('conv-demo-2')?.getAttribute('data-unread'), 'false', '标为已读后应立即清除未读态');
+
+    mockLsRpcCalls.length = 0;
+    sec.dispatchEvent({ type: 'contextmenu', target: findSfConvRow('conv-demo-2'), clientX: 110, clientY: 160, preventDefault() {}, stopPropagation() {} });
+    const convCtxMenuUnread = env.doc.getElementById('ag-folder-action-menu');
+    convCtxMenuUnread.dispatchEvent({ type: 'click', target: convCtxMenuUnread.querySelector('[data-fcm-act="toggle-unread"]'), preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(mockLsRpcCalls.some((c) => c.url.includes('/UpdateConversationAnnotations') && c.body?.cascadeId === 'conv-demo-2' && c.body?.annotations?.markedAsUnread === true), '标为未读应调用 UpdateConversationAnnotations RPC');
+    assert.equal(findSfConvRow('conv-demo-2')?.getAttribute('data-unread'), 'true', '标为未读后对话行应即时呈现未读态');
+
+    // 重命名对话（经右键菜单打开弹窗并提交）
+    sec.dispatchEvent({ type: 'contextmenu', target: findSfConvRow('conv-demo-2'), clientX: 110, clientY: 160, preventDefault() {}, stopPropagation() {} });
+    const convMenu2 = env.doc.getElementById('ag-folder-action-menu');
+    convMenu2.dispatchEvent({ type: 'click', target: convMenu2.querySelector('[data-fcm-act="rename"]'), preventDefault() {}, stopPropagation() {} });
+    const renameModal = env.doc.getElementById('ag-folder-modal-backdrop');
+    assert.ok(renameModal, '点击重命名对话应打开命名弹窗');
+    const renameInp = renameModal.querySelector('#ag-sf-name-input');
+    assert.ok(renameInp, '重命名弹窗应复用 #ag-sf-name-input 无双框输入框');
+    renameInp.value = '右键重命名后的新标题';
+    renameModal.dispatchEvent({ type: 'click', target: renameModal.querySelector('[data-fm-confirm]'), preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(mockLsRpcCalls.some((c) => c.url.includes('/UpdateConversationAnnotations') && c.body?.cascadeId === 'conv-demo-2' && c.body?.annotations?.title === '右键重命名后的新标题'), '重命名对话应调用 UpdateConversationAnnotations 写入新标题');
+    assert.equal(findSfConvRow('conv-demo-2')?.querySelector('.ag-sf-ctitle')?.textContent, '右键重命名后的新标题', '重命名后文件夹内标题应立即生效且不被旧 DOM 反冲');
+
+    // 彻底删除对话（必须经二次确认弹窗）
+    const tmpDelCid = 'conv-temp-del-9999';
+    enhancer.assignConversationToFolder(tmpDelCid, cr.folder.id, '待彻底删除临时对话');
+    sec.dispatchEvent({ type: 'contextmenu', target: findSfConvRow(tmpDelCid), clientX: 110, clientY: 180, preventDefault() {}, stopPropagation() {} });
+    const convMenu3 = env.doc.getElementById('ag-folder-action-menu');
+    convMenu3.dispatchEvent({ type: 'click', target: convMenu3.querySelector('[data-fcm-act="delete-conv"]'), preventDefault() {}, stopPropagation() {} });
+    const delModal = env.doc.getElementById('ag-folder-modal-backdrop');
+    const delConfirmBtn = delModal?.querySelector('[data-fm-confirm]');
+    assert.ok(delModal && delConfirmBtn && delConfirmBtn.classList.contains('danger'), '彻底删除对话必须弹出红色危险二次确认弹窗');
+    assert.equal(mockLsRpcCalls.some((c) => c.url.includes('/DeleteCascadeTrajectory')), false, '未点击二次确认前严禁发起删除 RPC');
+    delModal.dispatchEvent({ type: 'click', target: delConfirmBtn, preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(mockLsRpcCalls.some((c) => c.url.includes('/DeleteCascadeTrajectory') && c.body?.cascadeId === tmpDelCid), '点击二次确认后应调用 DeleteCascadeTrajectory RPC');
+    assert.equal(findSfConvRow(tmpDelCid), undefined, '彻底删除后该对话应从所有文件夹中移除');
+
+    // 3i. Cmd 快捷键切换/连续切换/外部 popstate 同步：0ms 立即更新左侧文件夹选中态且折叠态不绕路展开原生分组
+    const cmdUuid1 = '11111111-2222-3333-4444-555566660001';
+    const cmdUuid2 = '11111111-2222-3333-4444-555566660002';
+    const cmdUuid3 = '11111111-2222-3333-4444-555566660003';
+    enhancer.setFolderConversations('fld_ops', [cmdUuid1, cmdUuid2, cmdUuid3], {
+      [cmdUuid1]: 'Cmd 测试对话一',
+      [cmdUuid2]: 'Cmd 测试对话二',
+      [cmdUuid3]: 'Cmd 测试对话三'
+    });
+    enhancer.setFolderConversations(cr.folder.id, [], {});
+    enhancer.setSidebarFoldersSortMode('manual', { silent: true });
+    // 模拟下方原生对话列表已折叠，无可见原生行
+    nativeWrap.replaceChildren(projToggleBtn, convToggleBtn);
+    convToggleBtn.setAttribute('aria-expanded', 'false');
+    env.sandbox.location.pathname = `/c/${cmdUuid2}`;
+    enhancer.syncSidebarFoldersUi({ force: true });
+    assert.equal(findSfConvRow(cmdUuid2)?.getAttribute('data-active'), 'true', '初始激活行应为 cmdUuid2');
+
+    // 模拟真实客户端异步切路由（pushState 晚于按键几十毫秒），但调用 switchConversationByIndex 后 0ms（不 await/不等待 1s 轮询）左侧即刻同步高亮
+    const prevPushState = env.win.history.pushState;
+    env.win.history.pushState = () => {};
+    const sw0 = enhancer.switchConversationByIndex(0);
+    assert.equal(sw0.ok, true);
+    assert.equal(sw0.id, cmdUuid1);
+    assert.equal(findSfConvRow(cmdUuid1)?.getAttribute('data-active'), 'true', 'Cmd+1 切对话后 0ms 内左侧目标行必须立刻高亮');
+    assert.equal(findSfConvRow(cmdUuid2)?.getAttribute('data-active'), 'false', 'Cmd+1 切对话后 0ms 内旧激活行必须立刻取消高亮');
+
+    // 紧接着不等待任何异步/轮询，再连续按 Cmd+Shift+] 步进到下一条
+    const cy1 = enhancer.cycleConversation(1);
+    assert.equal(cy1.ok, true);
+    assert.equal(cy1.id, cmdUuid2, '连续按键必须基于乐观选中态直接步进到下一条，不得原地卡住');
+    assert.equal(findSfConvRow(cmdUuid2)?.getAttribute('data-active'), 'true', '连续步进后 0ms 内目标行立刻高亮');
+    assert.equal(findSfConvRow(cmdUuid1)?.getAttribute('data-active'), 'false');
+
+    // 外部 popstate 路由跳回时无需等待 1000ms 轮询即同步左侧选中态
+    env.win.history.pushState = prevPushState;
+    env.sandbox.location.pathname = `/c/${cmdUuid3}`;
+    env.win.dispatchEvent({ type: 'popstate' });
+    assert.equal(findSfConvRow(cmdUuid3)?.getAttribute('data-active'), 'true', 'popstate 路由切换后应立即同步左侧高亮');
+    assert.equal(findSfConvRow(cmdUuid2)?.getAttribute('data-active'), 'false');
+
+    // 4. 设置面板开关关闭后彻底隐藏 DOM 与行按钮；重新勾选立即恢复
+    nativeWrap.appendChild(row1);
+    nativeWrap.appendChild(row2);
+    nativeWrap.appendChild(row3);
+    convToggleBtn.setAttribute('aria-expanded', 'true');
+    const chkFolders = shadow.getElementById('set-feat-folders');
+    assert.ok(chkFolders && chkFolders.checked === true, '设置面板 #set-feat-folders 默认应开启');
+    chkFolders.checked = false;
+    chkFolders.dispatchEvent({ type: 'change', target: chkFolders });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(env.doc.getElementById('ag-sidebar-folders-section'), null, '关闭开关后必须移除左侧文件夹区块');
+    assert.equal(env.doc.querySelectorAll('[data-ag-folder-row-btn]').length, 0, '关闭开关后必须移除原生行快捷文件夹按钮');
+
+    chkFolders.checked = true;
+    chkFolders.dispatchEvent({ type: 'change', target: chkFolders });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(env.doc.getElementById('ag-sidebar-folders-section'), '重新开启开关后应立刻恢复左侧文件夹区块');
+    assert.equal(env.doc.querySelectorAll('[data-ag-folder-row-btn]').length, 3);
+
+    // 5. 删夹仅解除分类、保留原始 DOM 对话行，dispose 清理干净
+    enhancer.deleteSidebarFolder(cr.folder.id);
+    assert.equal(env.doc.querySelectorAll('[data-testid="conversation-row-sidebar"]').length, 3, '删除文件夹绝不影响原始对话行');
+    enhancer.dispose();
+    assert.equal(env.doc.getElementById('ag-sidebar-folders-section'), null, 'dispose 后应清理文件夹 UI');
+  } finally {
+    try { if (typeof activeTimers !== 'undefined') { for (const t of activeTimers) clearTimeout(t); activeTimers.clear(); } } catch {}
+    try { if (bridge) await bridge.stop({ preserveStamp: true }); } catch {}
+    try { env?.sandbox?.__AGEnhancer?.dispose?.(); } catch {}
+    try { env?.sandbox?.__AGContextMeter?.dispose?.(); } catch {}
+    try { env?.cleanup?.(); } catch {}
+    try {
+      if (prevStateDir === undefined) delete process.env.AG_METER_STATE_DIR;
+      else process.env.AG_METER_STATE_DIR = prevStateDir;
+    } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('macOS Dock 权限引导增强：--prompt-ax 防过早退出、revealOverlayApp 与设置页 3 步引导闭环', async () => {
+  const dockBadgeMod = require('../macos-dock-badge');
+  const swiftSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'macos-dock-overlay.swift'), 'utf8');
+  const setupShSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'setup-macos-cdp.sh'), 'utf8');
+
+  // 1. Swift 原生助手必须支持 socket 命令触发 promptAx 与 RunLoop 停留登记，不能 0ms exit
+  assert.ok(swiftSrc.includes('var promptAx: Bool?'), 'OverlayCommand 应包含 promptAx 字段');
+  assert.ok(swiftSrc.includes('cmd.promptAx == true'), 'applyCommand 应处理 cmd.promptAx == true');
+  assert.ok(
+    swiftSrc.includes('mode.promptAxOnly') && swiftSrc.includes('NSApplication.shared') && swiftSrc.includes('RunLoop.main.run'),
+    '--prompt-ax 分支必须先初始化 NSApplication 并运行短暂 RunLoop 停留等待系统登记'
+  );
+  assert.ok(swiftSrc.includes('"AXTrustedCheckOptionPrompt": true'), '应保持字符串字面量 AXTrustedCheckOptionPrompt 以兼容 Swift 6 严格并发');
+
+  // 2. macos-dock-badge.js revealOverlayApp 与 openAccessibilitySettings mock execFile 验货
+  const tmpStateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-dock-reveal-'));
+  const execCalls = [];
+  const fakeSwiftSrc = path.join(tmpStateDir, 'fake-dock-overlay.swift');
+  fs.writeFileSync(fakeSwiftSrc, '// fake swift source for hash match\n', 'utf8');
+  const expectedHash8 = require('crypto').createHash('sha256').update(fs.readFileSync(fakeSwiftSrc)).digest('hex').slice(0, 8);
+  const arch = process.arch === 'x64' ? 'x86_64' : 'arm64';
+  const appDir = path.join(tmpStateDir, 'bin', 'AntigravityDockOverlay.app');
+  const execFileMockPath = path.join(appDir, 'Contents', 'MacOS', 'AntigravityDockOverlay');
+  fs.mkdirSync(path.dirname(execFileMockPath), { recursive: true });
+  fs.mkdirSync(path.join(appDir, 'Contents', 'Resources'), { recursive: true });
+  fs.writeFileSync(execFileMockPath, '#!/bin/sh\nexit 0\n', 'utf8');
+  fs.writeFileSync(path.join(appDir, 'Contents', 'Info.plist'), '<plist/>', 'utf8');
+  fs.writeFileSync(path.join(appDir, 'Contents', 'Resources', 'source.sha256'), `${expectedHash8}-mac13-${arch}\n`, 'utf8');
+
+  const mgr = dockBadgeMod.createMacosDockBadgeManager({
+    platform: 'darwin',
+    stateDir: tmpStateDir,
+    swiftSourcePath: fakeSwiftSrc,
+    autoStart: false,
+    execFile(file, args, _opts, cb) {
+      execCalls.push({ file, args });
+      cb(null, '', '');
+    }
+  });
+  try {
+    const rev = await mgr.revealOverlayApp();
+    assert.equal(rev.ok, true);
+    assert.equal(rev.appName, 'AntigravityDockOverlay.app');
+    assert.equal(rev.appBundlePath, appDir);
+    assert.deepEqual(execCalls.at(-1), { file: '/usr/bin/open', args: ['-R', appDir] });
+
+    const ax = await mgr.openAccessibilitySettings();
+    assert.equal(ax.ok, true);
+    assert.equal(ax.appName, 'AntigravityDockOverlay.app');
+    assert.equal(ax.appBundlePath, appDir);
+    assert.ok(execCalls.some(c => c.file === 'open' && String(c.args?.[0] || '').includes('Privacy_Accessibility')));
+  } finally {
+    await mgr.stop();
+    fs.rmSync(tmpStateDir, { recursive: true, force: true });
+  }
+
+  // 3. 安装脚本与 5 语言文档同步提及在访达中定位引导
+  assert.ok(setupShSrc.includes('在访达中定位'), 'setup-macos-cdp.sh 安装尾注应提示 Dock 定位拖入引导');
+
+  // 4. 设置页 Shadow DOM 3 步引导卡：axTrusted=false 展开、访达定位、复制路径、英文化与授权后自动收起变绿
+  const freshRendererSrc = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8');
+  const env = createDomEnv();
+  const activeTimers = new Set();
+  const clipboardWrites = [];
+  const bridgeCalls = [];
+  let simulatedAxTrusted = false;
+
+  env.sandbox.setTimeout = (fn, ms) => {
+    const t = setTimeout(() => { activeTimers.delete(t); fn(); }, Math.min(Number(ms) || 0, 20));
+    activeTimers.add(t);
+    return t;
+  };
+  env.sandbox.clearTimeout = (t) => { activeTimers.delete(t); clearTimeout(t); };
+  env.win.__AGContextMeterLive = { port: 61999, token: 'tok-dock-guide' };
+  env.sandbox.__AGContextMeterLive = env.win.__AGContextMeterLive;
+  env.win.navigator.clipboard = {
+    async writeText(txt) { clipboardWrites.push(String(txt)); }
+  };
+  env.sandbox.navigator = env.win.navigator;
+
+  const expectedBundlePath = path.join(os.tmpdir(), 'ag-mock-dock-overlay', 'AntigravityDockOverlay.app');
+  const mockFetch = async (url, opts) => {
+    const u = String(url || '');
+    const route = u.replace(/^https?:\/\/[^/]+/, '');
+    bridgeCalls.push({ route, opts });
+    const makeRes = (data) => ({
+      ok: true,
+      status: 200,
+      async json() { return data; }
+    });
+    if (route === '/dock-badge-status') {
+      return makeRes({
+        ok: true,
+        supported: true,
+        platform: 'darwin',
+        enabled: true,
+        style: 'capsule',
+        colorTier: true,
+        autoClear: true,
+        compiled: true,
+        compiling: false,
+        launchMode: 'app-bundle',
+        helperRunning: true,
+        axTrusted: simulatedAxTrusted,
+        dockFound: simulatedAxTrusted,
+        iconSide: simulatedAxTrusted ? 70 : 0,
+        appBundlePath: expectedBundlePath
+      });
+    }
+    if (route === '/dock-badge-reveal-app') {
+      return makeRes({
+        ok: true,
+        appBundlePath: expectedBundlePath,
+        appName: 'AntigravityDockOverlay.app'
+      });
+    }
+    if (route === '/dock-badge-open-ax') {
+      return makeRes({
+        ok: true,
+        appBundlePath: expectedBundlePath,
+        appName: 'AntigravityDockOverlay.app'
+      });
+    }
+    return makeRes({ ok: true });
+  };
+  env.sandbox.fetch = mockFetch;
+  env.win.fetch = mockFetch;
+
+  vm.runInContext(freshRendererSrc, env.sandbox);
+  const api = env.sandbox.__AGContextMeter;
+  const shadow = env.getShadow();
+
+  try {
+    api.openSettings('appearance');
+    await new Promise(r => setTimeout(r, 40));
+
+    const noteEl = shadow.getElementById('dock-badge-status-note');
+    const guideEl = shadow.getElementById('dock-badge-ax-guide');
+    const openAxBtn = shadow.getElementById('btn-dock-open-ax');
+    const revealBtn = shadow.getElementById('btn-dock-reveal-app');
+    const copyPathBtn = shadow.getElementById('btn-dock-copy-path');
+    const feedbackEl = shadow.getElementById('dock-ax-guide-feedback');
+
+    assert.ok(guideEl && revealBtn && copyPathBtn && feedbackEl, '设置页应包含 3 步引导卡及两个引导按钮');
+    assert.equal(guideEl.hidden, false, 'axTrusted=false 时 3 步引导卡应自动展开');
+    assert.equal(openAxBtn.hidden, false, 'axTrusted=false 时「前往开启权限」按钮应可见');
+    assert.equal(noteEl.getAttribute('data-tone'), 'warn');
+
+    // 点击「在访达中定位」调用 /dock-badge-reveal-app 并展示引导反馈
+    revealBtn.click();
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(bridgeCalls.some(c => c.route === '/dock-badge-reveal-app'), '应向 live-host 发送 /dock-badge-reveal-app 请求');
+    assert.ok(feedbackEl.textContent.includes('AntigravityDockOverlay.app'));
+    assert.equal(feedbackEl.getAttribute('data-tone'), 'ok');
+
+    // 点击「复制程序路径」复制到剪贴板并提示 Cmd+Shift+G
+    copyPathBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(clipboardWrites.at(-1), expectedBundlePath);
+    assert.ok(feedbackEl.textContent.includes('⌘⇧G'));
+
+    // 切英文后引导卡标题、步骤、按钮及反馈同步切换
+    api.setLocale('en');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(revealBtn.textContent.trim(), 'Reveal in Finder');
+    assert.equal(copyPathBtn.textContent.trim(), 'Copy App Path');
+    assert.ok(shadow.getElementById('dock-ax-guide-title').textContent.includes('3 Steps'));
+    assert.ok(shadow.getElementById('dock-ax-step-2').textContent.includes('Reveal in Finder'));
+
+    // 模拟用户在系统设置勾选完成，切回 Antigravity 触发 window focus 后自动刷新变绿并收起引导卡
+    api.setLocale('zh-CN');
+    simulatedAxTrusted = true;
+    env.win.dispatchEvent({ type: 'focus' });
+    await new Promise(r => setTimeout(r, 35));
+
+    assert.equal(guideEl.hidden, true, 'axTrusted=true 后 3 步引导卡应自动隐藏');
+    assert.equal(openAxBtn.hidden, true, 'axTrusted=true 后「前往开启权限」按钮应隐藏');
+    assert.equal(noteEl.getAttribute('data-tone'), 'ok');
+    assert.ok(noteEl.textContent.includes('已就绪'));
+  } finally {
+    for (const t of activeTimers) clearTimeout(t);
+    activeTimers.clear();
+    api?.dispose?.();
+  }
+});
+
+// =========================================================================
+// 回归：get_host_ps_line 与 inspectAntigravityHostProcess 不误匹配 Dock 红点助手
+// =========================================================================
+test('get_host_ps_line 与 inspectAntigravityHostProcess 精确匹配 Antigravity 主程序，绝不误抓 AntigravityDockOverlay', () => {
+  const { execFileSync } = require('node:child_process');
+  const cliBinPath = path.join(__dirname, '..', 'bin', 'ag-context-meter');
+  execFileSync('bash', ['-n', cliBinPath], { stdio: 'pipe' });
+  const cliBinSrc = fs.readFileSync(cliBinPath, 'utf8');
+  const fnStart = cliBinSrc.indexOf('get_host_ps_line() {');
+  const fnEnd = cliBinSrc.indexOf('\nis_live_host_running()', fnStart);
+  assert.ok(fnStart >= 0 && fnEnd > fnStart, '应能从 bin/ag-context-meter 提取 get_host_ps_line 函数');
+  const getHostFnBody = cliBinSrc.slice(fnStart, fnEnd);
+
+  const dockOverlayCmd = path.join(
+    os.tmpdir(),
+    'ag-mock-dock-helper',
+    'AntigravityDockOverlay.app',
+    'Contents',
+    'MacOS',
+    'AntigravityDockOverlay'
+  ) + ' --socket ' + path.join(os.tmpdir(), 'ag-dock-mock.sock');
+  const helperCmd = '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Renderer).app/Contents/MacOS/Antigravity Helper (Renderer) --type=renderer';
+  const lsCmd = '/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone';
+  const bareHostCmd = '/Applications/Antigravity.app/Contents/MacOS/Antigravity';
+  const debugHostCmd = '/Applications/Antigravity.app/Contents/MacOS/Antigravity --remote-debugging-port=0';
+
+  const runShellGetHost = (psLines) => execFileSync(
+    'bash',
+    ['-c', `${getHostFnBody}\nget_host_ps_line`],
+    { env: { ...process.env, AG_MOCK_PS_OUTPUT: psLines.join('\n') }, encoding: 'utf8' }
+  ).trim();
+
+  // 场景 A：长期运行的 Dock 红点助手排在前面，刚启动 2s 的裸主程序排在后面 -> 必须精准命中 29139，跳过 3050
+  const psScenarioA = [
+    ` 3050 05:07:19 ${dockOverlayCmd}`,
+    ` 4001 05:07:10 ${lsCmd}`,
+    `29138 00:02 ${helperCmd}`,
+    `29139 00:02 ${bareHostCmd}`
+  ];
+  const hitA = runShellGetHost(psScenarioA);
+  assert.ok(hitA.startsWith('29139 '), `场景 A 必须命中刚启动的裸主程序 29139，实际=${hitA}`);
+
+  // 场景 B：Dock 助手排在前面，带 --remote-debugging-port=0 的主程序排在后面 -> 必须命中带参主程序
+  const psScenarioB = [
+    ` 3050 05:07:19 ${dockOverlayCmd}`,
+    `31000 00:15 ${debugHostCmd}`
+  ];
+  const hitB = runShellGetHost(psScenarioB);
+  assert.ok(hitB.startsWith('31000 '), `场景 B 必须命中带调试端口主程序 31000，实际=${hitB}`);
+
+  // 场景 C：仅有 Dock 助手、Helper 与 language_server，无 Antigravity 主程序 -> 必须返回空字符串
+  const psScenarioC = [
+    ` 3050 05:07:19 ${dockOverlayCmd}`,
+    ` 4001 05:07:10 ${lsCmd}`,
+    `29138 00:02 ${helperCmd}`
+  ];
+  const hitC = runShellGetHost(psScenarioC);
+  assert.equal(hitC, '', `场景 C 无主程序时不得误抓 Dock 助手，实际=${hitC}`);
+
+  // 同步校验 asar-engine.js 的 inspectAntigravityHostProcess
+  const asarEngine = require('../asar-engine');
+  const parsedA = asarEngine.inspectAntigravityHostProcess({ psOutput: psScenarioA.join('\n') });
+  assert.equal(parsedA.running, true);
+  assert.equal(parsedA.pid, 29139);
+  assert.equal(parsedA.hasDebugSwitch, false);
+  assert.equal(parsedA.elapsedSec, 2);
+
+  const parsedB = asarEngine.inspectAntigravityHostProcess({ psOutput: psScenarioB.join('\n') });
+  assert.equal(parsedB.running, true);
+  assert.equal(parsedB.pid, 31000);
+  assert.equal(parsedB.hasDebugSwitch, true);
+
+  const parsedC = asarEngine.inspectAntigravityHostProcess({ psOutput: psScenarioC.join('\n') });
+  assert.equal(parsedC.running, false);
+  assert.equal(parsedC.pid, null);
+});
+
+// =========================================================================
+test('sidebar folders anti-wipe guard: 重启换端口未拉回禁空覆写、损坏回退备份、失败重试与明确删空', async () => {
+  const os = require('node:os');
+  const http = require('node:http');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-sf-anti-wipe-'));
+  const prevStateDir = process.env.AG_METER_STATE_DIR;
+  process.env.AG_METER_STATE_DIR = tmpDir;
+
+  let bridge = null;
+  let env = null;
+  const activeTimers = new Set();
+  try {
+    const { startEmbeddedLiveBridge } = require('../live-host');
+    bridge = await startEmbeddedLiveBridge({
+      origin: 'https://127.0.0.1:41235',
+      writeStamp: false,
+      skipMobileRemote: true,
+      dockBadgeOptions: { disableSpawn: true, platform: 'darwin', stateDir: tmpDir, autoStart: false }
+    });
+    const bInfo = bridge.getInfo();
+    const postBridge = (reqPath, rawBody) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bInfo.port,
+        path: reqPath,
+        method: 'POST',
+        headers: {
+          Origin: bInfo.origin,
+          'X-AG-Context-Token': bInfo.token,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(rawBody)
+        }
+      }, (res) => {
+        let out = '';
+        res.on('data', (c) => { out += c; });
+        res.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(out); } catch {}
+          resolve({ statusCode: res.statusCode, json, raw: out });
+        });
+      });
+      req.on('error', reject);
+      req.write(rawBody);
+      req.end();
+    });
+
+    const samplePayload = {
+      version: 1,
+      sectionCollapsed: false,
+      sortMode: 'manual',
+      folders: [
+        { id: 'fld_work', name: '工作', collapsed: false, conversationIds: ['conv-a', 'conv-b'] }
+      ],
+      titleCache: { 'conv-a': '工作会话 A', 'conv-b': '工作会话 B' }
+    };
+
+    // 1. 后端写入两份非空快照（二次写入产生 .bak.json），测试未带 allowEmpty 的空列表误写拦截
+    await postBridge('/save-conversation-folders', JSON.stringify(samplePayload));
+    await postBridge('/save-conversation-folders', JSON.stringify({
+      ...samplePayload,
+      folders: [
+        { id: 'fld_work', name: '工作', collapsed: false, conversationIds: ['conv-a', 'conv-b'] },
+        { id: 'fld_analysis', name: '分析', collapsed: false, conversationIds: ['conv-c'] }
+      ],
+      titleCache: { ...samplePayload.titleCache, 'conv-c': '分析会话 C' }
+    }));
+    const bakPath = path.join(tmpDir, 'conversation-folders.bak.json');
+    assert.ok(fs.existsSync(bakPath), '第二次保存前应自动创建 conversation-folders.bak.json');
+
+    const blockedEmptySave = await postBridge('/save-conversation-folders', JSON.stringify({
+      version: 1,
+      sectionCollapsed: false,
+      sortMode: 'manual',
+      folders: [],
+      titleCache: {}
+    }));
+    assert.equal(blockedEmptySave.statusCode, 200);
+    assert.equal(blockedEmptySave.json?.preserved, true, '未带 allowEmpty 的空列表应被后端拦截保留');
+    assert.equal(blockedEmptySave.json?.data?.folders?.length, 2, '拦截后应返回磁盘保留的 2 个文件夹');
+
+    // 2. 主文件损坏为非法 JSON 时，read 应自动回退读取 .bak.json
+    const mainPath = path.join(tmpDir, 'conversation-folders.json');
+    fs.writeFileSync(mainPath, '{broken json', 'utf8');
+    const fallbackRead = await postBridge('/get-conversation-folders', '{}');
+    assert.equal(fallbackRead.statusCode, 200);
+    assert.equal(fallbackRead.json?.data?.folders?.length, 1, '主文件损坏时应自动从 .bak.json 恢复');
+    assert.equal(fallbackRead.json?.data?.folders?.[0]?.name, '工作');
+
+    // 恢复为最新 1 个文件夹用于前端场景验证
+    await postBridge('/save-conversation-folders', JSON.stringify({
+      version: 1,
+      sectionCollapsed: false,
+      sortMode: 'manual',
+      folders: [{ id: 'fld_work', name: '工作', collapsed: false, conversationIds: ['conv-a', 'conv-b'] }],
+      titleCache: { 'conv-a': '工作会话 A', 'conv-b': '工作会话 B' }
+    }));
+
+    // 3. 模拟重启换新端口（localStorage 全空）且首次 /get-conversation-folders 失败
+    env = createDomEnv({ initialStorage: { ag_suite_hans_lang: 'zh-CN' } });
+    env.sandbox.setTimeout = (fn, ms) => {
+      const t = setTimeout(() => { activeTimers.delete(t); fn(); }, Math.min(Number(ms) || 0, 20));
+      activeTimers.add(t);
+      return t;
+    };
+    env.sandbox.clearTimeout = (t) => { activeTimers.delete(t); clearTimeout(t); };
+    env.win.setTimeout = env.sandbox.setTimeout;
+    env.win.clearTimeout = env.sandbox.clearTimeout;
+    env.win.__AGContextMeterLive = { port: bInfo.port, token: bInfo.token };
+    env.sandbox.__AGContextMeterLive = env.win.__AGContextMeterLive;
+    env.win.__APP_CONFIG__ = { csrfToken: 'test-csrf-anti-wipe' };
+    env.sandbox.__APP_CONFIG__ = env.win.__APP_CONFIG__;
+
+    let failGetFolders = true;
+    const saveRequests = [];
+    const origFetch = env.sandbox.fetch;
+    const bridgedFetch = async (url, opts = {}) => {
+      const uStr = String(url || '');
+      const prefix = `http://127.0.0.1:${bInfo.port}`;
+      if (uStr.startsWith(`${prefix}/get-conversation-folders`)) {
+        if (failGetFolders) {
+          return { ok: false, status: 500, json: async () => ({ ok: false }) };
+        }
+        const r = await postBridge('/get-conversation-folders', String(opts?.body || '{}'));
+        return { ok: r.statusCode >= 200 && r.statusCode < 300, status: r.statusCode, json: async () => r.json };
+      }
+      if (uStr.startsWith(`${prefix}/save-conversation-folders`)) {
+        let parsedBody = {};
+        try { parsedBody = JSON.parse(String(opts?.body || '{}')); } catch {}
+        saveRequests.push(parsedBody);
+        const r = await postBridge('/save-conversation-folders', String(opts?.body || '{}'));
+        return { ok: r.statusCode >= 200 && r.statusCode < 300, status: r.statusCode, json: async () => r.json };
+      }
+      return origFetch(url, opts);
+    };
+    env.sandbox.fetch = bridgedFetch;
+    env.win.fetch = bridgedFetch;
+
+    const sidebarWrap = env.doc.createElement('div');
+    sidebarWrap.className = 'h-full w-full flex flex-col pb-2 bg-sidebar';
+    const scrollHost = env.doc.createElement('div');
+    scrollHost.className = 'flex-1 min-h-0 overflow-y-auto outline-none flex flex-col py-3';
+    scrollHost.setAttribute('data-testid', 'sidebar-folders-host');
+    const nativeWrap = env.doc.createElement('div');
+    const projToggleBtn = env.doc.createElement('button');
+    projToggleBtn.setAttribute('aria-expanded', 'false');
+    projToggleBtn.textContent = '项目';
+    nativeWrap.appendChild(projToggleBtn);
+    scrollHost.appendChild(nativeWrap);
+    sidebarWrap.appendChild(scrollHost);
+    env.doc.body.appendChild(sidebarWrap);
+
+    const rendererSrc = fs.readFileSync(path.join(ROOT, 'meter-renderer.js'), 'utf8');
+    const enhancerSrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+    vm.runInContext(rendererSrc, env.sandbox);
+    vm.runInContext(enhancerSrc, env.sandbox);
+
+    const enhancer = env.sandbox.__AGEnhancer;
+    await new Promise((r) => setTimeout(r, 25));
+
+    // 在首次拉取失败期间切换区块折叠和排序模式，不得触发空保存覆写后端
+    enhancer.toggleSidebarFoldersSectionCollapsed(true);
+    enhancer.setSidebarFoldersSortMode('recent', { silent: true });
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.equal(saveRequests.length, 0, '首次未完成拉取且本地无文件夹时，折叠/切排序绝不能向后端发送空列表覆写');
+    const stillIntact = await postBridge('/get-conversation-folders', '{}');
+    assert.equal(stillIntact.json?.data?.folders?.length, 1, '后端原有文件夹必须完好无损');
+
+    // 4. 放通拉取接口，等待自动退避重试恢复
+    failGetFolders = false;
+    await new Promise((r) => setTimeout(r, 80));
+
+    const sec = env.doc.getElementById('ag-sidebar-folders-section');
+    assert.ok(sec, '自动重试拉回后应渲染文件夹区块');
+    assert.equal(sec.getAttribute('data-section-collapsed'), 'true', '恢复远端文件夹的同时应保留用户刚才切换的折叠状态');
+    enhancer.toggleSidebarFoldersSectionCollapsed(false);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(sec.querySelector('.ag-sf-folder'), '展开后应能立刻看到恢复出来的「工作」文件夹');
+
+    const savedAfterMerge = await postBridge('/get-conversation-folders', '{}');
+    assert.equal(savedAfterMerge.json?.data?.sortMode, 'recent', '合并回写后应保留用户的排序模式');
+    assert.equal(savedAfterMerge.json?.data?.folders?.length, 1);
+
+    // 5. 用户主动删除最后一个文件夹时，必须带 allowEmpty=true 成功清空后端
+    const delRes = enhancer.deleteSidebarFolder('fld_work');
+    assert.equal(delRes.ok, true);
+    await new Promise((r) => setTimeout(r, 30));
+    const afterExplicitClear = await postBridge('/get-conversation-folders', '{}');
+    assert.deepEqual(afterExplicitClear.json?.data?.folders, [], '主动删除所有文件夹应带 allowEmpty 正常清空');
+  } finally {
+    try { if (typeof activeTimers !== 'undefined') { for (const t of activeTimers) clearTimeout(t); activeTimers.clear(); } } catch {}
+    try { if (bridge) await bridge.stop({ preserveStamp: true }); } catch {}
+    try { env?.sandbox?.__AGEnhancer?.dispose?.(); } catch {}
+    try { env?.sandbox?.__AGContextMeter?.dispose?.(); } catch {}
+    try { env?.cleanup?.(); } catch {}
     try {
       if (prevStateDir === undefined) delete process.env.AG_METER_STATE_DIR;
       else process.env.AG_METER_STATE_DIR = prevStateDir;

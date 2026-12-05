@@ -46,6 +46,7 @@ struct OverlayCommand: Decodable, Sendable {
     var style: String?
     var colorTier: Bool?
     var locale: String?
+    var promptAx: Bool?
 
     func toOverlayState() -> OverlayState {
         let cleanStyle = (style ?? "capsule").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -488,6 +489,12 @@ final class OverlayController {
         let changed = (next != state)
         state = next
         overlayView.overlayState = next
+        if cmd.promptAx == true && !AXIsProcessTrusted() {
+            let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+            tick(forceInitialReport: true)
+            return
+        }
         if changed {
             tick(forceInitialReport: false)
         }
@@ -862,8 +869,11 @@ private func terminateMainLoopSafely() {
 private func runOverlayMain() {
     let mode = parseCliMode(arguments: CommandLine.arguments)
     if mode.promptAxOnly {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
         let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
         Darwin.exit(0)
     }
 
