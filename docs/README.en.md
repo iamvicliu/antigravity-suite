@@ -38,7 +38,7 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 | High-risk command flagged | 🔴 Red alert | 🚨 `High Risk` | Highest priority until handled |
 
 - **Auto-clear unread, never miss approvals**: Returning to Antigravity clears blue unread badges while keeping red approval badges until resolved (or switch to **Badge Only** in **`⚙️` → `🌐 Language & Appearance`**).
-- **Standalone signed helper (`macOS 13.0+`)**: Uses a dedicated signed helper (`AntigravityDockOverlay.app`) so Accessibility permission persists across updates and restarts. Click **Grant Access** in **`⚙️` → `🌐 Language & Appearance`**, enable **`AntigravityDockOverlay`** (or `Antigravity`) under System Settings → Accessibility, and preview anytime with **Test Alert**.
+- **Standalone signed helper (`macOS 13.0+`)**: Uses a dedicated signed helper (`AntigravityDockOverlay.app`) so Accessibility permission persists across official app updates and restarts. Click **Grant Access** in **`⚙️` → `🌐 Language & Appearance`**, enable **`AntigravityDockOverlay`** under System Settings → Accessibility (if missing from the list, click **Reveal in Finder** below and drag it in, or **Copy App Path** and paste with `⌘⇧G`; if an existing entry stops working after a helper update, select it, click `-` to remove, and drag it back), and preview anytime with **Test Alert**.
 
 ### 3. 📱 Ultra-Fast Mobile & Desktop Remote Control (Much Faster Than Official)
 
@@ -86,6 +86,7 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 | **Floating message navigator** | Right edge of chat | Jump to top, bottom, or previous/next turn in one click |
 | **Inline document editing** | Preview sidebar `Edit` + `⌘S` | Edit Markdown specs or source files directly and refresh cleanly |
 | **File link right-click context menu** | Right-click file/folder links in chat | Preview decoded local paths, copy full path, folder path, or `path:line`, or reveal directly in Finder |
+| **Sidebar custom folders** | Left sidebar / **`⚙️` → `Feature Modules`** | Group chats into custom folders with collapse & sorting; includes anti-wipe guard on port change and local dual-backup |
 | **Unified settings & themes** | Top-right **`⚙️`** | Centralized controls with 5 built-in themes synced to mobile |
 
 - **Zero-restart updates**: When GitHub has a new release, **`⚙️`** lights up a red dot — click **Update Now** (or run `ag-context-meter update`) to apply live (`git clone` installs only).

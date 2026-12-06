@@ -2281,6 +2281,65 @@
       border-color:var(--ag-ring-danger,#ef4444);
       color:var(--ag-text-danger,#f87171);
     }
+    .dock-ax-guide{
+      margin-top:8px;
+      padding:9px 11px;
+      border-radius:8px;
+      background:var(--ag-bg-subcard);
+      border:1px solid var(--ag-border-subcard);
+      display:flex;
+      flex-direction:column;
+      gap:6px;
+    }
+    #dock-badge-ax-guide[hidden]{
+      display:none!important;
+    }
+    .dock-ax-guide-title{
+      font-size:12px;
+      font-weight:600;
+      color:var(--ag-text-primary);
+      line-height:1.4;
+    }
+    .dock-ax-guide-steps{
+      margin:0;
+      padding-left:18px;
+      display:flex;
+      flex-direction:column;
+      gap:4px;
+      font-size:11.5px;
+      line-height:1.5;
+      color:var(--ag-text-secondary);
+    }
+    .dock-ax-guide-steps code{
+      font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+      font-size:11px;
+      padding:1px 5px;
+      border-radius:4px;
+      background:var(--ag-toolbar-bg,rgba(128,128,128,0.14));
+      border:1px solid var(--ag-border-subtle);
+      color:var(--ag-text-primary);
+    }
+    .dock-ax-guide-actions{
+      display:flex;
+      align-items:center;
+      flex-wrap:wrap;
+      gap:6px;
+      margin-top:2px;
+    }
+    .dock-ax-guide-feedback{
+      font-size:11.5px;
+      line-height:1.4;
+      color:var(--ag-text-secondary);
+    }
+    .dock-ax-guide-feedback[data-tone="ok"]{
+      color:var(--ag-text-primary);
+    }
+    .dock-ax-guide-feedback[data-tone="warn"]{
+      color:var(--ag-text-warn,#fbbf24);
+    }
+    .dock-ax-guide-feedback[data-tone="error"]{
+      color:var(--ag-text-danger,#f87171);
+    }
     .settings-advanced-details{
       margin-top:4px;
       border-top:1px solid var(--ag-border-subtle);
@@ -4431,6 +4490,19 @@
             </div>
           </div>
           <div id="dock-badge-status-note" class="settings-status-note">正在检查 macOS Dock 图标提醒状态…</div>
+          <div id="dock-badge-ax-guide" class="dock-ax-guide" hidden>
+            <div id="dock-ax-guide-title" class="dock-ax-guide-title">3 步开启 macOS Dock 提醒（首次只需设一次）</div>
+            <ol id="dock-ax-guide-steps" class="dock-ax-guide-steps">
+              <li id="dock-ax-step-1">点击右上角「前往开启权限」，在系统设置列表勾选 <code>AntigravityDockOverlay</code>（首次或更新组件后需设）。</li>
+              <li id="dock-ax-step-2">若列表没自动出现：点击下方「在访达中定位」，把高亮的 <code>AntigravityDockOverlay.app</code> 直接拖进列表并打开开关。</li>
+              <li id="dock-ax-step-3">若列表已有它但仍提示未就绪：先选中它点左下角 <code>-</code> 移除，再用「在访达中定位」重新拖入（几秒后自动变绿）。</li>
+            </ol>
+            <div class="dock-ax-guide-actions">
+              <button id="btn-dock-reveal-app" class="switch-pill-btn" type="button" title="在访达（Finder）中直接高亮显示 AntigravityDockOverlay.app，方便拖入系统设置">在访达中定位</button>
+              <button id="btn-dock-copy-path" class="switch-pill-btn" type="button" title="复制 AntigravityDockOverlay.app 的完整路径，可在文件选择框按 ⌘⇧G 粘贴">复制程序路径</button>
+              <span id="dock-ax-guide-feedback" class="dock-ax-guide-feedback" aria-live="polite"></span>
+            </div>
+          </div>
           <div class="settings-pref-list">
             <label class="settings-pref-row settings-pref-check">
               <div class="settings-pref-meta">
@@ -4531,6 +4603,10 @@
             <label class="settings-feature-item">
               <span class="settings-feature-name">对话右侧悬浮导航</span>
               <input id="set-feat-chatnav" type="checkbox" class="settings-checkbox" checked />
+            </label>
+            <label class="settings-feature-item">
+              <span class="settings-feature-name">左侧：自定义文件夹</span>
+              <input id="set-feat-folders" type="checkbox" class="settings-checkbox" checked />
             </label>
           </div>
         </div>
@@ -12694,6 +12770,11 @@ function shouldShowApiRefCost() {
     '在 Dock 图标上短暂预览角标与状态胶囊效果': 'Preview badge and status capsule briefly on the Dock icon',
     '前往开启权限': 'Grant Access',
     '打开 macOS 系统设置，开启「辅助功能」权限以显示 Dock 图标提醒': 'Open macOS System Settings and enable Accessibility permission to show Dock icon alerts',
+    '3 步开启 macOS Dock 提醒（首次只需设一次）': '3 Steps to Enable macOS Dock Alerts (One-Time Setup)',
+    '在访达中定位': 'Reveal in Finder',
+    '在访达（Finder）中直接高亮显示 AntigravityDockOverlay.app，方便拖入系统设置': 'Highlight AntigravityDockOverlay.app in Finder so you can drag it into System Settings',
+    '复制程序路径': 'Copy App Path',
+    '复制 AntigravityDockOverlay.app 的完整路径，可在文件选择框按 ⌘⇧G 粘贴': 'Copy the full path to AntigravityDockOverlay.app to paste with ⌘⇧G in file dialogs',
     '正在检查 macOS Dock 图标提醒状态…': 'Checking macOS Dock icon alert status…',
     '启用 macOS Dock 图标提醒': 'Enable macOS Dock Icon Alerts',
     '不修改官方程序；后台有新回复、待审批或高危拦截时即时提醒，关闭后即彻底停用、不占后台资源': 'Does not modify the official app; alerts immediately on background replies, pending approvals, or high-risk blocks, and uses zero resources when disabled',
@@ -12800,6 +12881,7 @@ function shouldShowApiRefCost() {
     '顶部：手机远程入口': 'Topbar: Remote Badge',
     '输入框快捷操作栏': 'Composer Quick Bar',
     '对话右侧悬浮导航': 'Chat Navigation Float',
+    '左侧：自定义文件夹': 'Sidebar: Custom Folders',
     '当前会话上下文': 'Session Context',
     '核心用量速览': 'Core Context Usage',
     '最新生成速度与耗时': 'Output Speed & Latency',
@@ -13187,7 +13269,8 @@ function shouldShowApiRefCost() {
     showTopbarQuota: true,
     showTopbarRemote: true,
     showQuickBar: true,
-    showChatNav: true
+    showChatNav: true,
+    showSidebarFolders: true
   };
   let suiteFeatureFlags = { ...DEFAULT_SUITE_FEATURE_FLAGS };
 
@@ -13790,7 +13873,22 @@ function shouldShowApiRefCost() {
     return entry.hansCode === 'en' ? en : zh;
   }
 
+  let dockBadgeCompilePollTimer = null;
+  let dockBadgeAxOpenRefreshTimer = null;
+
+  function clearDockBadgeTimers() {
+    if (dockBadgeCompilePollTimer) {
+      clearTimeout(dockBadgeCompilePollTimer);
+      dockBadgeCompilePollTimer = null;
+    }
+    if (dockBadgeAxOpenRefreshTimer) {
+      clearTimeout(dockBadgeAxOpenRefreshTimer);
+      dockBadgeAxOpenRefreshTimer = null;
+    }
+  }
+
   function onSuiteSettingsClosed() {
+    clearDockBadgeTimers();
     if (remoteSettingsState.pollTimer) {
       clearTimeout(remoteSettingsState.pollTimer);
       remoteSettingsState.pollTimer = null;
@@ -14473,6 +14571,7 @@ function shouldShowApiRefCost() {
       const ge = globalThis.__AGEnhancer || window?.__AGEnhancer;
       if (suiteFeatureFlags.showTopbarQuota === false) ge?.closeQuotaPopover?.();
       if (suiteFeatureFlags.showTopbarRemote === false) ge?.closeRemotePopover?.();
+      if (suiteFeatureFlags.showSidebarFolders === false) ge?.closeSidebarFolderPopovers?.();
     } catch {}
   }
 
@@ -14483,7 +14582,8 @@ function shouldShowApiRefCost() {
       ['set-feat-quota', 'showTopbarQuota'],
       ['set-feat-remote', 'showTopbarRemote'],
       ['set-feat-quickbar', 'showQuickBar'],
-      ['set-feat-chatnav', 'showChatNav']
+      ['set-feat-chatnav', 'showChatNav'],
+      ['set-feat-folders', 'showSidebarFolders']
     ];
     for (const [id, key] of map) {
       const chk = el(id);
@@ -14513,12 +14613,19 @@ function shouldShowApiRefCost() {
     return { ...suiteFeatureFlags };
   }
 
+  const DEFAULT_DOCK_OVERLAY_APP_PATH = '~/Library/Application Support/AntigravityContextMeter/bin/AntigravityDockOverlay.app';
+
   let dockBadgeStatusState = {
     lastRes: null,
     overrideZh: '',
     overrideEn: '',
     overrideTone: '',
-    overrideAxHidden: true
+    overrideAxHidden: true,
+    axGuideVisible: false,
+    appBundlePath: '',
+    feedbackZh: '',
+    feedbackEn: '',
+    feedbackTone: ''
   };
 
   function normalizeDockBadgeStyle(raw) {
@@ -14532,6 +14639,73 @@ function shouldShowApiRefCost() {
       if (p && (/win/i.test(p) || (/linux/i.test(p) && !/mac|darwin/i.test(p)))) return false;
     } catch {}
     return true;
+  }
+
+  function setDockAxGuideFeedback(zhText = '', enText = '', tone = '') {
+    dockBadgeStatusState.feedbackZh = zhText || '';
+    dockBadgeStatusState.feedbackEn = enText || zhText || '';
+    dockBadgeStatusState.feedbackTone = tone || '';
+    const fbEl = el('dock-ax-guide-feedback');
+    if (!fbEl) return;
+    fbEl.textContent = dockBadgeStatusState.feedbackZh
+      ? suiteTr(dockBadgeStatusState.feedbackZh, dockBadgeStatusState.feedbackEn)
+      : '';
+    if (tone) fbEl.setAttribute('data-tone', tone);
+    else fbEl.removeAttribute('data-tone');
+  }
+
+  function renderDockBadgeAxGuide(visible) {
+    const show = Boolean(visible);
+    dockBadgeStatusState.axGuideVisible = show;
+    const guideEl = el('dock-badge-ax-guide');
+    if (guideEl) {
+      guideEl.hidden = !show;
+      if (show) guideEl.removeAttribute?.('hidden');
+      else guideEl.setAttribute?.('hidden', '');
+    }
+    const titleEl = el('dock-ax-guide-title');
+    if (titleEl) {
+      titleEl.textContent = suiteTr(
+        '3 步开启 macOS Dock 提醒（首次只需设一次）',
+        '3 Steps to Enable macOS Dock Alerts (One-Time Setup)'
+      );
+    }
+    const stepPairs = [
+      [
+        'dock-ax-step-1',
+        '点击右上角「前往开启权限」，在系统设置列表勾选 <code>AntigravityDockOverlay</code>（首次或更新组件后需设）。',
+        'Click <strong>Grant Access</strong> above and enable <code>AntigravityDockOverlay</code> in System Settings (required once or after helper updates).'
+      ],
+      [
+        'dock-ax-step-2',
+        '若列表没自动出现：点击下方「在访达中定位」，把高亮的 <code>AntigravityDockOverlay.app</code> 直接拖进列表并打开开关。',
+        'If it is missing from the list: click <strong>Reveal in Finder</strong> below, then drag the highlighted <code>AntigravityDockOverlay.app</code> into the list and turn it on.'
+      ],
+      [
+        'dock-ax-step-3',
+        '若列表已有它但仍提示未就绪：先选中它点左下角 <code>-</code> 移除，再用「在访达中定位」重新拖入（几秒后自动变绿）。',
+        'If it is already listed and enabled but still not ready: select it, click <code>-</code> at the bottom-left to remove it, then drag it back from Finder (turns green in seconds).'
+      ]
+    ];
+    for (const [stepId, zhHtml, enHtml] of stepPairs) {
+      const li = el(stepId);
+      if (li) {
+        li.innerHTML = suiteTr(zhHtml, enHtml);
+      }
+    }
+    const btnReveal = el('btn-dock-reveal-app');
+    if (btnReveal) {
+      btnReveal.textContent = suiteTr('在访达中定位', 'Reveal in Finder');
+    }
+    const btnCopyPath = el('btn-dock-copy-path');
+    if (btnCopyPath) {
+      btnCopyPath.textContent = suiteTr('复制程序路径', 'Copy App Path');
+    }
+    setDockAxGuideFeedback(
+      dockBadgeStatusState.feedbackZh,
+      dockBadgeStatusState.feedbackEn,
+      dockBadgeStatusState.feedbackTone
+    );
   }
 
   function setDockBadgeStatusNote(zhText, enText, tone = '', openAxHidden = true) {
@@ -14552,6 +14726,13 @@ function shouldShowApiRefCost() {
       if (hideAx) openAxBtn.setAttribute?.('hidden', '');
       else openAxBtn.removeAttribute?.('hidden');
     }
+    const showGuide = !openAxHidden && suiteEnhancerPrefs.dockBadgeEnabled !== false;
+    if (!showGuide && dockBadgeStatusState.feedbackZh) {
+      dockBadgeStatusState.feedbackZh = '';
+      dockBadgeStatusState.feedbackEn = '';
+      dockBadgeStatusState.feedbackTone = '';
+    }
+    renderDockBadgeAxGuide(showGuide);
   }
 
   function renderDockBadgeStatusPayload(res) {
@@ -14560,6 +14741,9 @@ function shouldShowApiRefCost() {
     const st = (res && typeof res === 'object')
       ? ((res.status && typeof res.status === 'object') ? res.status : ((res.data && typeof res.data === 'object') ? res.data : res))
       : null;
+    if (st && typeof st.appBundlePath === 'string' && st.appBundlePath.trim()) {
+      dockBadgeStatusState.appBundlePath = st.appBundlePath.trim();
+    }
 
     if (!st || res?.ok === false) {
       if (!isMacDockPlatformHint()) {
@@ -14686,8 +14870,8 @@ function shouldShowApiRefCost() {
       const targetName = st.launchMode === 'app-bundle' ? 'AntigravityDockOverlay' : 'Antigravity（或 AntigravityDockOverlay）';
       const targetEn = st.launchMode === 'app-bundle' ? 'AntigravityDockOverlay' : 'Antigravity (or AntigravityDockOverlay)';
       setDockBadgeStatusNote(
-        `需要开启「辅助功能」权限才能在 Dock 图标上显示提醒，请点击右上角「前往开启权限」并在列表中勾选 ${targetName}`,
-        `Accessibility permission is required to show alerts on the Dock icon. Click "Grant Access" above and enable ${targetEn}.`,
+        `需要开启「辅助功能」权限才能在 Dock 图标上显示提醒：请点击右上角「前往开启权限」并勾选 ${targetName}（找不到可按下方 3 步定位拖入）`,
+        `Accessibility permission is required to show alerts on the Dock icon. Click "Grant Access" above and enable ${targetEn}, or follow the 3 steps below to drag it in.`,
         'warn',
         false
       );
@@ -14733,6 +14917,7 @@ function shouldShowApiRefCost() {
         noteEl.textContent = suiteTr(dockBadgeStatusState.overrideZh, dockBadgeStatusState.overrideEn);
       }
     }
+    renderDockBadgeAxGuide(dockBadgeStatusState.axGuideVisible);
   }
 
   function syncDockBadgeControls() {
@@ -14762,8 +14947,6 @@ function shouldShowApiRefCost() {
     if (btnTest) btnTest.disabled = !enabled || !supported;
   }
 
-  let dockBadgeCompilePollTimer = null;
-
   async function refreshDockBadgeStatus() {
     if (dockBadgeCompilePollTimer) {
       clearTimeout(dockBadgeCompilePollTimer);
@@ -14784,7 +14967,13 @@ function shouldShowApiRefCost() {
         ? ((res.status && typeof res.status === 'object') ? res.status : ((res.data && typeof res.data === 'object') ? res.data : res))
         : null;
       const panelEl = el('panel-settings');
-      if (st?.compiling === true && panelEl && !panelEl.hidden && !(typeof state !== 'undefined' && state?.disposed)) {
+      const shouldPoll = Boolean(
+        suiteEnhancerPrefs.dockBadgeEnabled !== false
+        && st
+        && st.supported !== false
+        && (st.compiling === true || st.axTrusted === false)
+      );
+      if (shouldPoll && panelEl && !panelEl.hidden && !(typeof state !== 'undefined' && state?.disposed)) {
         dockBadgeCompilePollTimer = setTimeout(() => {
           dockBadgeCompilePollTimer = null;
           const curPanel = el('panel-settings');
@@ -17094,6 +17283,22 @@ function shouldShowApiRefCost() {
     }
   });
 
+  function scheduleDockAxRefresh(delayMs = 1500) {
+    if (dockBadgeAxOpenRefreshTimer) {
+      clearTimeout(dockBadgeAxOpenRefreshTimer);
+      dockBadgeAxOpenRefreshTimer = null;
+    }
+    const panelEl = el('panel-settings');
+    if (!panelEl || panelEl.hidden || (typeof state !== 'undefined' && state?.disposed)) return;
+    dockBadgeAxOpenRefreshTimer = setTimeout(() => {
+      dockBadgeAxOpenRefreshTimer = null;
+      const curPanel = el('panel-settings');
+      if (curPanel && !curPanel.hidden && !(typeof state !== 'undefined' && state?.disposed)) {
+        void refreshDockBadgeStatus();
+      }
+    }, delayMs);
+  }
+
   el('btn-dock-open-ax')?.addEventListener('click', async () => {
     const hasBridge = typeof window !== 'undefined' && (Boolean(window.__AGContextMeterLive?.port) || typeof window.contextMeterAPI?.dockBadgeOpenAx === 'function');
     if (!hasBridge) {
@@ -17107,27 +17312,87 @@ function shouldShowApiRefCost() {
     }
     try {
       const res = await invokeHostBridge('/dock-badge-open-ax', {}, 'dockBadgeOpenAx');
+      if (res && typeof res.appBundlePath === 'string' && res.appBundlePath.trim()) {
+        dockBadgeStatusState.appBundlePath = res.appBundlePath.trim();
+      }
       if (res && res.ok) {
         setDockBadgeStatusNote(
-          '已打开「系统设置 → 隐私与安全性 → 辅助功能」，请在列表中勾选 AntigravityDockOverlay（或 Antigravity），几秒后自动生效',
-          'Opened System Settings → Privacy & Security → Accessibility. Enable AntigravityDockOverlay (or Antigravity); it takes effect in a few seconds.',
+          '已打开「系统设置 → 隐私与安全性 → 辅助功能」，请在列表中勾选 AntigravityDockOverlay（若未出现可按下方第 2 步在访达中定位拖入），几秒后自动生效',
+          'Opened System Settings → Privacy & Security → Accessibility. Enable AntigravityDockOverlay (or use Step 2 below to reveal and drag it in); it takes effect in a few seconds.',
           'warn',
           false
         );
+        scheduleDockAxRefresh(1500);
       } else {
         setDockBadgeStatusNote(
-          '未能自动打开系统设置，请手动前往「系统设置 → 隐私与安全性 → 辅助功能」，开启 Antigravity（或对应终端）的权限',
-          'Could not open System Settings automatically. Manually open System Settings → Privacy & Security → Accessibility and enable permission for Antigravity.',
+          '未能自动打开系统设置，请手动前往「系统设置 → 隐私与安全性 → 辅助功能」，开启 AntigravityDockOverlay（或 Antigravity）的权限',
+          'Could not open System Settings automatically. Manually open System Settings → Privacy & Security → Accessibility and enable permission for AntigravityDockOverlay (or Antigravity).',
           'warn',
           false
         );
       }
     } catch {
       setDockBadgeStatusNote(
-        '无法打开系统设置，请手动前往「系统设置 → 隐私与安全性 → 辅助功能」，开启 Antigravity（或对应终端）的权限',
-        'Unable to open System Settings. Manually open System Settings → Privacy & Security → Accessibility and enable permission for Antigravity.',
+        '无法打开系统设置，请手动前往「系统设置 → 隐私与安全性 → 辅助功能」，开启 AntigravityDockOverlay（或 Antigravity）的权限',
+        'Unable to open System Settings. Manually open System Settings → Privacy & Security → Accessibility and enable permission for AntigravityDockOverlay (or Antigravity).',
         'warn',
         false
+      );
+    }
+  });
+
+  el('btn-dock-reveal-app')?.addEventListener('click', async () => {
+    const hasBridge = typeof window !== 'undefined' && (Boolean(window.__AGContextMeterLive?.port) || typeof window.contextMeterAPI?.dockBadgeRevealApp === 'function');
+    if (!hasBridge) {
+      setDockAxGuideFeedback(
+        '尚未连接到后台助手，请先点击「复制程序路径」，在访达按 ⌘⇧G 粘贴定位',
+        'Not connected to the background helper yet. Click "Copy App Path" and press ⌘⇧G in Finder instead.',
+        'warn'
+      );
+      return;
+    }
+    try {
+      const res = await invokeHostBridge('/dock-badge-reveal-app', {}, 'dockBadgeRevealApp');
+      if (res && typeof res.appBundlePath === 'string' && res.appBundlePath.trim()) {
+        dockBadgeStatusState.appBundlePath = res.appBundlePath.trim();
+      }
+      if (res && res.ok) {
+        setDockAxGuideFeedback(
+          '已在访达中选中 AntigravityDockOverlay.app，直接把它拖进系统设置「辅助功能」列表并开启开关即可',
+          'Highlighted AntigravityDockOverlay.app in Finder — drag it into the Accessibility list and toggle it on.',
+          'ok'
+        );
+        scheduleDockAxRefresh(1500);
+      } else {
+        setDockAxGuideFeedback(
+          res?.error || '未能自动打开访达，请点击「复制程序路径」后在系统设置点 + 并按 ⌘⇧G 粘贴',
+          'Unable to reveal in Finder automatically. Click "Copy App Path", click + in Accessibility, and press ⌘⇧G to paste.',
+          'warn'
+        );
+      }
+    } catch {
+      setDockAxGuideFeedback(
+        '未能打开访达，请点击「复制程序路径」后在系统设置点 + 并按 ⌘⇧G 粘贴',
+        'Unable to open Finder. Click "Copy App Path", click + in Accessibility, and press ⌘⇧G to paste.',
+        'warn'
+      );
+    }
+  });
+
+  el('btn-dock-copy-path')?.addEventListener('click', async () => {
+    const targetPath = dockBadgeStatusState.appBundlePath || DEFAULT_DOCK_OVERLAY_APP_PATH;
+    const copied = await copyRemoteInstallCommand(targetPath);
+    if (copied) {
+      setDockAxGuideFeedback(
+        '已复制路径：在系统设置点 + 后按 ⌘⇧G 粘贴即可直达',
+        'Path copied: click + in Accessibility, press ⌘⇧G, and paste.',
+        'ok'
+      );
+    } else {
+      setDockAxGuideFeedback(
+        `自动复制失败，请手动复制：${targetPath}`,
+        `Copy failed. Please copy manually: ${targetPath}`,
+        'warn'
       );
     }
   });
@@ -17138,7 +17403,8 @@ function shouldShowApiRefCost() {
     ['set-feat-quota', 'showTopbarQuota'],
     ['set-feat-remote', 'showTopbarRemote'],
     ['set-feat-quickbar', 'showQuickBar'],
-    ['set-feat-chatnav', 'showChatNav']
+    ['set-feat-chatnav', 'showChatNav'],
+    ['set-feat-folders', 'showSidebarFolders']
   ].forEach(([id, key]) => {
     el(id)?.addEventListener('change', e => {
       void setSuiteFeatureFlags({ [key]: Boolean(e?.target?.checked) });
@@ -17195,6 +17461,19 @@ function shouldShowApiRefCost() {
     if (typeof state !== 'undefined' && state?.disposed) {
       try { window.removeEventListener?.('focus', onSuiteWindowFocusForUpdate); } catch {}
       return;
+    }
+    const settingsPanel = el('panel-settings');
+    if (
+      settingsPanel
+      && !settingsPanel.hidden
+      && suiteEnhancerPrefs.dockBadgeEnabled !== false
+      && (
+        dockBadgeStatusState.overrideAxHidden === false
+        || dockBadgeStatusState.lastRes?.axTrusted === false
+        || dockBadgeStatusState.lastRes?.compiling === true
+      )
+    ) {
+      void refreshDockBadgeStatus();
     }
     if (!lastSuiteVersionCheckAt || Date.now() - lastSuiteVersionCheckAt >= AUTO_UPDATE_CHECK_TTL_MS) {
       void checkSuiteRepoUpdate({ fetchRemote: true });

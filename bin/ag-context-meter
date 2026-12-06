@@ -492,7 +492,7 @@ get_host_ps_line() {
   else
     ps_raw="$(ps -ax -o pid=,etime=,command= 2>/dev/null || true)"
   fi
-  printf '%s\n' "$ps_raw" | grep '/Contents/MacOS/Antigravity' | grep -v -E 'Antigravity Helper|language_server|--type=|--import=|--headless' | head -n 1 || true
+  printf '%s\n' "$ps_raw" | grep -E '/Contents/MacOS/Antigravity([[:space:]]|$)' | grep -v -E 'Antigravity Helper|AntigravityDockOverlay|language_server|--type=|--import=|--headless' | head -n 1 || true
 }
 
 is_live_host_running() {

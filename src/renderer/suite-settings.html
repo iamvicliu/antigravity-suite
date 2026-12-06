@@ -70,6 +70,19 @@
             </div>
           </div>
           <div id="dock-badge-status-note" class="settings-status-note">正在检查 macOS Dock 图标提醒状态…</div>
+          <div id="dock-badge-ax-guide" class="dock-ax-guide" hidden>
+            <div id="dock-ax-guide-title" class="dock-ax-guide-title">3 步开启 macOS Dock 提醒（首次只需设一次）</div>
+            <ol id="dock-ax-guide-steps" class="dock-ax-guide-steps">
+              <li id="dock-ax-step-1">点击右上角「前往开启权限」，在系统设置列表勾选 <code>AntigravityDockOverlay</code>（首次或更新组件后需设）。</li>
+              <li id="dock-ax-step-2">若列表没自动出现：点击下方「在访达中定位」，把高亮的 <code>AntigravityDockOverlay.app</code> 直接拖进列表并打开开关。</li>
+              <li id="dock-ax-step-3">若列表已有它但仍提示未就绪：先选中它点左下角 <code>-</code> 移除，再用「在访达中定位」重新拖入（几秒后自动变绿）。</li>
+            </ol>
+            <div class="dock-ax-guide-actions">
+              <button id="btn-dock-reveal-app" class="switch-pill-btn" type="button" title="在访达（Finder）中直接高亮显示 AntigravityDockOverlay.app，方便拖入系统设置">在访达中定位</button>
+              <button id="btn-dock-copy-path" class="switch-pill-btn" type="button" title="复制 AntigravityDockOverlay.app 的完整路径，可在文件选择框按 ⌘⇧G 粘贴">复制程序路径</button>
+              <span id="dock-ax-guide-feedback" class="dock-ax-guide-feedback" aria-live="polite"></span>
+            </div>
+          </div>
           <div class="settings-pref-list">
             <label class="settings-pref-row settings-pref-check">
               <div class="settings-pref-meta">
@@ -170,6 +183,10 @@
             <label class="settings-feature-item">
               <span class="settings-feature-name">对话右侧悬浮导航</span>
               <input id="set-feat-chatnav" type="checkbox" class="settings-checkbox" checked />
+            </label>
+            <label class="settings-feature-item">
+              <span class="settings-feature-name">左侧：自定义文件夹</span>
+              <input id="set-feat-folders" type="checkbox" class="settings-checkbox" checked />
             </label>
           </div>
         </div>
