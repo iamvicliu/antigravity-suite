@@ -2956,6 +2956,7 @@
 
     const gFrac = quotaState.gemini?.remainingFraction;
     const cFrac = quotaState.claude?.remainingFraction;
+    const activePool = quotaState.activePoolKey === 'claude' ? quotaState.claude : quotaState.gemini;
     const activeFrac = quotaState.activePoolKey === 'claude' ? cFrac : gFrac;
     const dotColor = getQuotaColor(activeFrac);
 
@@ -2969,8 +2970,16 @@
     const layoutMode = host.getAttribute('data-layout') || 'wide';
     const gStr = formatPctInt(gFrac);
     const cStr = formatPctInt(cFrac);
+    const poolTag = quotaState.activePoolKey === 'claude' ? 'C' : 'G4';
+    const hasDualWindows = Boolean(activePool?.fiveHour || activePool?.weekly);
     let badgeText = '';
-    if (layoutMode === 'wide') {
+    if (hasDualWindows) {
+      const parts = [];
+      if (activePool?.fiveHour) parts.push(`5h ${formatPctInt(activePool.fiveHour.remainingFraction)}`);
+      if (activePool?.weekly) parts.push(`${tr('周', 'Wk')} ${formatPctInt(activePool.weekly.remainingFraction)}`);
+      const dualBody = parts.join(' · ');
+      badgeText = layoutMode === 'wide' ? `${poolTag} ${dualBody}` : dualBody;
+    } else if (layoutMode === 'wide') {
       badgeText = quotaState.activePoolKey === 'claude'
         ? `C ${cStr} · G4 ${gStr}`
         : `G4 ${gStr} · C ${cStr}`;
