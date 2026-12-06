@@ -2970,7 +2970,7 @@
     const layoutMode = host.getAttribute('data-layout') || 'wide';
     const gStr = formatPctInt(gFrac);
     const cStr = formatPctInt(cFrac);
-    const poolTag = quotaState.activePoolKey === 'claude' ? 'C' : 'G4';
+    const poolTag = quotaState.activePoolKey === 'claude' ? 'C' : 'G';
     const hasDualWindows = Boolean(activePool?.fiveHour || activePool?.weekly);
     let badgeText = '';
     if (hasDualWindows) {

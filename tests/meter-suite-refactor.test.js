@@ -55578,7 +55578,7 @@ test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，
     messages: []
   };
 
-  // 2A. 当前模型为 Gemini 4，双窗口同时存在 -> G4 5h 60% · 周 90%
+  // 2A. 当前模型为 Gemini 4，双窗口同时存在 -> G 5h 60% · 周 90%
   const g4Text = await runRemoteQuotaCase({
     ...baseSnap,
     model: 'Gemini 4 Neon',
@@ -55587,7 +55587,7 @@ test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，
       claude: { remainingFraction: 0.5, fiveHour: { remainingFraction: 1.0 }, weekly: { remainingFraction: 0.5 } }
     }
   });
-  assert.equal(g4Text, 'G4 5h 60% · 周 90%');
+  assert.equal(g4Text, 'G 5h 60% · 周 90%');
 
   // 2B. 切换为 Claude 模型 -> 自动切到 C 5h 100% · 周 50%
   const claudeText = await runRemoteQuotaCase({
@@ -55600,7 +55600,7 @@ test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，
   });
   assert.equal(claudeText, 'C 5h 100% · 周 50%');
 
-  // 2C. 无双窗口字段时优雅降级为 G4 xx% · C xx%
+  // 2C. 无双窗口字段时优雅降级为 G xx% · C xx%
   const fallbackText = await runRemoteQuotaCase({
     ...baseSnap,
     model: 'Gemini 4 Neon',
@@ -55609,5 +55609,5 @@ test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，
       claude: { remainingFraction: 0.88 }
     }
   });
-  assert.equal(fallbackText, 'G4 72% · C 88%');
+  assert.equal(fallbackText, 'G 72% · C 88%');
 });
