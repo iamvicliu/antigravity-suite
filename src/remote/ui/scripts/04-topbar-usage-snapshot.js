@@ -1356,7 +1356,18 @@
         const totTok = Number(cachedUsageData?.summary?.grandTotalTokens ?? cachedUsageData?.summary?.totalTokens ?? snap.usageSummary?.grandTotalTokens ?? snap.usageSummary?.totalTokens ?? 0) || 0;
         $('quota-main').textContent = totTok > 0 ? ('用量 ' + fmtNumShort(totTok)) : '用量';
       } else {
-        $('quota-main').textContent = 'G ' + gStr + ' · C ' + cStr;
+        const mLow = String(snap.model || '').toLowerCase();
+        const isClaudeModel = mLow.includes('claude') || mLow.includes('opus') || mLow.includes('sonnet') || mLow.includes('gpt');
+        const activePool = isClaudeModel ? snap.quota?.claude : snap.quota?.gemini;
+        const poolTag = isClaudeModel ? 'C' : 'G';
+        if (activePool && (activePool.fiveHour || activePool.weekly)) {
+          const dualParts = [];
+          if (activePool.fiveHour) dualParts.push('5h ' + fmtPct(activePool.fiveHour.remainingFraction));
+          if (activePool.weekly) dualParts.push('周 ' + fmtPct(activePool.weekly.remainingFraction));
+          $('quota-main').textContent = poolTag + ' ' + dualParts.join(' · ');
+        } else {
+          $('quota-main').textContent = 'G ' + gStr + ' · C ' + cStr;
+        }
       }
       if (snap.isNewConversation) {
         cachedContextResp = null;
