@@ -2954,9 +2954,13 @@
     quotaState.activeModelText = detectCurrentModelText();
     quotaState.activePoolKey = classifyModelPoolKey(quotaState.activeModelText);
 
-    const gFrac = quotaState.gemini?.remainingFraction;
-    const cFrac = quotaState.claude?.remainingFraction;
-    const activePool = quotaState.activePoolKey === 'claude' ? quotaState.claude : quotaState.gemini;
+    const resolveTopbarQuotaFraction = (pool) => (
+      typeof pool?.weekly?.remainingFraction === 'number' && Number.isFinite(pool.weekly.remainingFraction)
+        ? pool.weekly.remainingFraction
+        : pool?.remainingFraction
+    );
+    const gFrac = resolveTopbarQuotaFraction(quotaState.gemini);
+    const cFrac = resolveTopbarQuotaFraction(quotaState.claude);
     const activeFrac = quotaState.activePoolKey === 'claude' ? cFrac : gFrac;
     const dotColor = getQuotaColor(activeFrac);
 
@@ -2970,16 +2974,8 @@
     const layoutMode = host.getAttribute('data-layout') || 'wide';
     const gStr = formatPctInt(gFrac);
     const cStr = formatPctInt(cFrac);
-    const poolTag = quotaState.activePoolKey === 'claude' ? 'C' : 'G';
-    const hasDualWindows = Boolean(activePool?.fiveHour || activePool?.weekly);
     let badgeText = '';
-    if (hasDualWindows) {
-      const parts = [];
-      if (activePool?.fiveHour) parts.push(`5h ${formatPctInt(activePool.fiveHour.remainingFraction)}`);
-      if (activePool?.weekly) parts.push(`${tr('周', 'Wk')} ${formatPctInt(activePool.weekly.remainingFraction)}`);
-      const dualBody = parts.join(' · ');
-      badgeText = layoutMode === 'wide' ? `${poolTag} ${dualBody}` : dualBody;
-    } else if (layoutMode === 'wide') {
+    if (layoutMode === 'wide') {
       badgeText = quotaState.activePoolKey === 'claude'
         ? `C ${cStr} · G ${gStr}`
         : `G ${gStr} · C ${cStr}`;
