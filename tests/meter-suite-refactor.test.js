@@ -55470,3 +55470,134 @@ test('PR24 修复回归：新建/切会话不残留已发草稿、桌面多行�
     olIntervals.clear();
   }
 });
+
+// =========================================================================
+// 顶栏配额双窗口清晰口径：按当前模型展示 5h · 周，无双窗口时向后兼容降级
+// =========================================================================
+test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，无双窗口数据时向后兼容降级（桌面端 + 手机远程端）', async () => {
+  // 1. 桌面端 ag-enhancer-overlay.js 源码分支与格式校验
+  const overlaySrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  assert.ok(
+    overlaySrc.includes('const hasDualWindows = Boolean(activePool?.fiveHour || activePool?.weekly);')
+      && overlaySrc.includes('`5h ${formatPctInt(activePool.fiveHour.remainingFraction)}`')
+      && overlaySrc.includes('`${tr(\'周\', \'Wk\')} ${formatPctInt(activePool.weekly.remainingFraction)}`')
+      && overlaySrc.includes('badgeText = layoutMode === \'wide\' ? `${poolTag} ${dualBody}` : dualBody;'),
+    '桌面端顶栏配额应支持按当前模型池清晰输出 5h · 周（英文 Wk）双窗口，窄屏省略池标签'
+  );
+
+  // 2. 手机远程端 mobile-remote.js 客户端渲染实测
+  delete require.cache[require.resolve('../mobile-remote.js')];
+  const remoteMod = require('../mobile-remote.js');
+  const html = remoteMod.buildMobileAppHtml();
+  const mainMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+  assert.ok(mainMatch && bodyMatch, 'mobile-remote HTML 应包含主体与主客户端脚本');
+
+  const runRemoteQuotaCase = async (snap) => {
+    const qTimers = new Set();
+    const qIntervals = new Set();
+    let qStopped = false;
+    const envQ = createDomEnv();
+    const lsMap = new Map();
+    const lsMock = {
+      get length() { return lsMap.size; },
+      key(i) { return Array.from(lsMap.keys())[i] ?? null; },
+      getItem(k) { return lsMap.has(k) ? lsMap.get(k) : null; },
+      setItem(k, v) { lsMap.set(String(k), String(v)); },
+      removeItem(k) { lsMap.delete(String(k)); }
+    };
+    envQ.doc.body.innerHTML = bodyMatch[1];
+    envQ.win.innerWidth = 390;
+    envQ.win.innerHeight = 844;
+    envQ.win.visualViewport = { height: 844, offsetTop: 0, addEventListener() {} };
+    envQ.win.navigator = { userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5 };
+    envQ.win.AbortController = AbortController;
+    envQ.win.location = { pathname: '/', search: '?token=tok-dual-quota', protocol: 'https:', origin: 'https://demo.local', reload() {} };
+    envQ.win.history = { replaceState() {} };
+    envQ.win.localStorage = lsMock;
+    envQ.win.matchMedia = () => ({ matches: false, media: '', addEventListener() {}, addListener() {} });
+    Object.assign(envQ.sandbox, {
+      navigator: envQ.win.navigator,
+      location: envQ.win.location,
+      history: envQ.win.history,
+      localStorage: lsMock,
+      AbortController,
+      URLSearchParams,
+      setTimeout: (fn, ms) => {
+        if (qStopped) return 0;
+        const t = setTimeout(() => { qTimers.delete(t); if (!qStopped) fn(); }, Math.min(Number(ms) || 0, 20));
+        qTimers.add(t);
+        return t;
+      },
+      clearTimeout: (t) => { qTimers.delete(t); clearTimeout(t); },
+      setInterval: (fn, ms) => {
+        if (qStopped) return 0;
+        const iv = setInterval(() => { if (!qStopped) fn(); }, Math.max(Number(ms) || 50, 5000));
+        qIntervals.add(iv);
+        return iv;
+      },
+      clearInterval: (iv) => { qIntervals.delete(iv); clearInterval(iv); }
+    });
+    const jsonHeaders = { get: (k) => (String(k || '').toLowerCase() === 'content-type' ? 'application/json' : '') };
+    envQ.sandbox.fetch = async (url) => {
+      const u = new URL(String(url), 'https://demo.local');
+      if (u.pathname === '/api/snapshot') return { ok: true, status: 200, headers: jsonHeaders, json: async () => snap };
+      return { ok: true, status: 200, headers: jsonHeaders, json: async () => ({ ok: true }) };
+    };
+    try {
+      vm.runInContext(mainMatch[1], envQ.sandbox);
+      await new Promise((r) => setTimeout(r, 40));
+      return envQ.doc.getElementById('quota-main')?.textContent || '';
+    } finally {
+      qStopped = true;
+      for (const t of qTimers) clearTimeout(t);
+      for (const iv of qIntervals) clearInterval(iv);
+      qTimers.clear();
+      qIntervals.clear();
+    }
+  };
+
+  const baseSnap = {
+    ok: true,
+    sessionId: 'conv-dual-quota',
+    activeConversationId: 'conv-dual-quota',
+    title: '双窗口配额测试',
+    displayConfig: { showQuotaPill: true, showUsagePanel: true, showContextPanel: true },
+    projects: [{ id: 'p1', name: 'demo', folderPaths: ['/Users/demo/proj'] }],
+    conversations: [{ id: 'conv-dual-quota', title: '双窗口配额测试', projectId: 'p1', projectName: 'demo', status: 'idle' }],
+    messages: []
+  };
+
+  // 2A. 当前模型为 Gemini 4，双窗口同时存在 -> G4 5h 60% · 周 90%
+  const g4Text = await runRemoteQuotaCase({
+    ...baseSnap,
+    model: 'Gemini 4 Neon',
+    quota: {
+      gemini: { remainingFraction: 0.6, fiveHour: { remainingFraction: 0.6 }, weekly: { remainingFraction: 0.9 } },
+      claude: { remainingFraction: 0.5, fiveHour: { remainingFraction: 1.0 }, weekly: { remainingFraction: 0.5 } }
+    }
+  });
+  assert.equal(g4Text, 'G4 5h 60% · 周 90%');
+
+  // 2B. 切换为 Claude 模型 -> 自动切到 C 5h 100% · 周 50%
+  const claudeText = await runRemoteQuotaCase({
+    ...baseSnap,
+    model: 'Claude Sonnet 4.5',
+    quota: {
+      gemini: { remainingFraction: 0.6, fiveHour: { remainingFraction: 0.6 }, weekly: { remainingFraction: 0.9 } },
+      claude: { remainingFraction: 0.5, fiveHour: { remainingFraction: 1.0 }, weekly: { remainingFraction: 0.5 } }
+    }
+  });
+  assert.equal(claudeText, 'C 5h 100% · 周 50%');
+
+  // 2C. 无双窗口字段时优雅降级为 G4 xx% · C xx%
+  const fallbackText = await runRemoteQuotaCase({
+    ...baseSnap,
+    model: 'Gemini 4 Neon',
+    quota: {
+      gemini: { remainingFraction: 0.72 },
+      claude: { remainingFraction: 0.88 }
+    }
+  });
+  assert.equal(fallbackText, 'G4 72% · C 88%');
+});
