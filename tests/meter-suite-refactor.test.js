@@ -55491,17 +55491,22 @@ test('PR24 修复回归：新建/切会话不残留已发草稿、桌面多行�
 });
 
 // =========================================================================
-// 顶栏配额双窗口清晰口径：按当前模型展示 5h · 周，无双窗口时向后兼容降级
+// 顶栏配额胶囊口径：始终展示 G / C 双池，优先取每周额度（忽略 5h），无 weekly 时回退 remainingFraction
 // =========================================================================
-test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，无双窗口数据时向后兼容降级（桌面端 + 手机远程端）', async () => {
-  // 1. 桌面端 ag-enhancer-overlay.js 源码分支与格式校验
+test('顶栏配额胶囊统一展示 G · C 双池周额度（忽略 5h），无 weekly 字段时回退 remainingFraction（桌面端 + 手机远程端）', async () => {
+  // 1. 桌面端 ag-enhancer-overlay.js renderQuotaUI 分支与格式校验
   const overlaySrc = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  const renderQuotaStart = overlaySrc.indexOf('function renderQuotaUI()');
+  const renderQuotaEnd = overlaySrc.indexOf('const formatPoolTooltip =', renderQuotaStart);
+  assert.ok(renderQuotaStart > 0 && renderQuotaEnd > renderQuotaStart, '应能定位到 renderQuotaUI 顶栏文本拼装逻辑');
+  const renderQuotaSlice = overlaySrc.slice(renderQuotaStart, renderQuotaEnd);
   assert.ok(
-    overlaySrc.includes('const hasDualWindows = Boolean(activePool?.fiveHour || activePool?.weekly);')
-      && overlaySrc.includes('`5h ${formatPctInt(activePool.fiveHour.remainingFraction)}`')
-      && overlaySrc.includes('`${tr(\'周\', \'Wk\')} ${formatPctInt(activePool.weekly.remainingFraction)}`')
-      && overlaySrc.includes('badgeText = layoutMode === \'wide\' ? `${poolTag} ${dualBody}` : dualBody;'),
-    '桌面端顶栏配额应支持按当前模型池清晰输出 5h · 周（英文 Wk）双窗口，窄屏省略池标签'
+    renderQuotaSlice.includes('pool?.weekly?.remainingFraction')
+      && renderQuotaSlice.includes('`C ${cStr} · G ${gStr}`')
+      && renderQuotaSlice.includes('`G ${gStr} · C ${cStr}`')
+      && !renderQuotaSlice.includes('hasDualWindows')
+      && !renderQuotaSlice.includes('5h '),
+    '桌面端顶栏配额应优先读取 weekly.remainingFraction 并输出 G xx% · C yy%（或 C/G），不在顶栏显示 5h'
   );
 
   // 2. 手机远程端 mobile-remote.js 客户端渲染实测
@@ -55587,7 +55592,7 @@ test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，
     messages: []
   };
 
-  // 2A. 当前模型为 Gemini 4，双窗口同时存在 -> G 5h 60% · 周 90%
+  // 2A. 当前模型为 Gemini 4，双窗口同时存在 -> 取两池 weekly：G 90% · C 50%
   const g4Text = await runRemoteQuotaCase({
     ...baseSnap,
     model: 'Gemini 4 Neon',
@@ -55596,9 +55601,9 @@ test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，
       claude: { remainingFraction: 0.5, fiveHour: { remainingFraction: 1.0 }, weekly: { remainingFraction: 0.5 } }
     }
   });
-  assert.equal(g4Text, 'G 5h 60% · 周 90%');
+  assert.equal(g4Text, 'G 90% · C 50%');
 
-  // 2B. 切换为 Claude 模型 -> 自动切到 C 5h 100% · 周 50%
+  // 2B. 切换为 Claude 模型 -> 仍展示两池 weekly：G 90% · C 50%（不显示 5h）
   const claudeText = await runRemoteQuotaCase({
     ...baseSnap,
     model: 'Claude Sonnet 4.5',
@@ -55607,9 +55612,9 @@ test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，
       claude: { remainingFraction: 0.5, fiveHour: { remainingFraction: 1.0 }, weekly: { remainingFraction: 0.5 } }
     }
   });
-  assert.equal(claudeText, 'C 5h 100% · 周 50%');
+  assert.equal(claudeText, 'G 90% · C 50%');
 
-  // 2C. 无双窗口字段时优雅降级为 G xx% · C xx%
+  // 2C. 无双窗口字段时优雅降级为 remainingFraction：G 72% · C 88%
   const fallbackText = await runRemoteQuotaCase({
     ...baseSnap,
     model: 'Gemini 4 Neon',
@@ -55619,4 +55624,15 @@ test('顶栏配额胶囊按当前所用模型清晰展示 5h · 周 双窗口，
     }
   });
   assert.equal(fallbackText, 'G 72% · C 88%');
+
+  // 2D. 混合口径（Gemini 有 5h+weekly，Claude 仅 remainingFraction）-> G 取 weekly 85%、C 回退 40%
+  const mixedText = await runRemoteQuotaCase({
+    ...baseSnap,
+    model: 'Gemini 4 Neon',
+    quota: {
+      gemini: { remainingFraction: 0.2, fiveHour: { remainingFraction: 0.2 }, weekly: { remainingFraction: 0.85 } },
+      claude: { remainingFraction: 0.4 }
+    }
+  });
+  assert.equal(mixedText, 'G 85% · C 40%');
 });
