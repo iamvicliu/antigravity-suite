@@ -19,6 +19,9 @@ const {
 const {
   sanitizeLockWaitQueueConfig,
   isWaitQueueConfigured,
+  resolveGitCommonRepoRoot,
+  resolveCanonicalProjectId,
+  detectLockConflictInReply,
   createLockWaitQueueController
 } = require('../../../lock-waitq');
 const {
@@ -1592,29 +1595,38 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       : (waitqConfigOverlay !== null ? {} : process.env);
     return sanitizeLockWaitQueueConfig(baseCfg, envObj);
   };
+  const fetchWaitqConversationCatalog = async () => {
+    try {
+      if (typeof options.pollConversations === 'function') {
+        const convList = await options.pollConversations({ force: false });
+        return { convList: Array.isArray(convList) ? convList : null, projects: [] };
+      }
+      if (typeof options.fetchSnapshot === 'function') {
+        const snapObj = await options.fetchSnapshot({ bypassCache: false }).catch(() => null);
+        return {
+          convList: Array.isArray(snapObj?.conversations) ? snapObj.conversations : null,
+          projects: Array.isArray(snapObj?.projects) ? snapObj.projects : []
+        };
+      }
+      const enriched = await enrichSnapshotWithCatalog({ ok: true, conversations: [] }, {
+        bypassCache: false,
+        catalogStore: options.catalogStore
+      }).catch(() => null);
+      return {
+        convList: Array.isArray(enriched?.conversations) ? enriched.conversations : null,
+        projects: Array.isArray(enriched?.projects) ? enriched.projects : []
+      };
+    } catch {
+      return { convList: null, projects: [] };
+    }
+  };
   const resolveWaitqConversationBusy = async (sessionId) => {
     if (typeof options.isConversationBusy === 'function') {
       return await options.isConversationBusy(sessionId);
     }
     const sid = String(sessionId || '').trim();
     if (!sid) return 'unknown';
-    let convList = null;
-    try {
-      if (typeof options.pollConversations === 'function') {
-        convList = await options.pollConversations({ force: false });
-      } else if (typeof options.fetchSnapshot === 'function') {
-        const snapObj = await options.fetchSnapshot({ bypassCache: false }).catch(() => null);
-        if (snapObj && Array.isArray(snapObj.conversations)) convList = snapObj.conversations;
-      } else {
-        const enriched = await enrichSnapshotWithCatalog({ ok: true, conversations: [] }, {
-          bypassCache: false,
-          catalogStore: options.catalogStore
-        }).catch(() => null);
-        if (enriched && Array.isArray(enriched.conversations)) convList = enriched.conversations;
-      }
-    } catch {
-      convList = null;
-    }
+    const { convList } = await fetchWaitqConversationCatalog();
     if (!Array.isArray(convList)) return 'unknown';
     const hit = convList.find((c) => c && c.id === sid);
     if (!hit) return 'unknown';
@@ -1623,9 +1635,176 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     if (hit.status === 'idle') return 'idle';
     return 'unknown';
   };
+  const collectWaitqNormalizedRepoRoots = (rawPaths) => {
+    const roots = new Set();
+    for (const rawP of Array.isArray(rawPaths) ? rawPaths : []) {
+      const clean = normalizeLocalFileUriToPath(rawP);
+      if (!clean) continue;
+      let abs = clean;
+      try { abs = path.resolve(clean); } catch {}
+      roots.add(abs);
+      try {
+        const real = fs.realpathSync(abs);
+        if (real) roots.add(real);
+      } catch {}
+      const common = resolveGitCommonRepoRoot(abs);
+      if (common) {
+        roots.add(common);
+        try {
+          const commonReal = fs.realpathSync(common);
+          if (commonReal) roots.add(commonReal);
+        } catch {}
+      }
+    }
+    return roots;
+  };
+  const resolveWaitqPeerBlocked = async (item) => {
+    if (typeof options.hasActivePeerConversation === 'function') {
+      return await options.hasActivePeerConversation(item);
+    }
+    const sid = String(item?.sessionId || '').trim();
+    if (!sid) return false;
+    const { convList, projects } = await fetchWaitqConversationCatalog();
+    if (!Array.isArray(convList) || !convList.length) return false;
+    const runningPeers = convList.filter(
+      (c) => c && c.id && c.id !== sid && c.parentId !== sid && !c.isSideQuestion && !c.isSubagent && c.status === 'running'
+    );
+    if (!runningPeers.length) return false;
+
+    const projPathsById = new Map();
+    for (const p of Array.isArray(projects) ? projects : []) {
+      if (!p || !p.id) continue;
+      const pid = String(p.id).trim();
+      const arr = [];
+      if (Array.isArray(p.workspacePaths)) arr.push(...p.workspacePaths);
+      if (p.path) arr.push(p.path);
+      if (p.workspacePath) arr.push(p.workspacePath);
+      if (arr.length) projPathsById.set(pid, arr);
+    }
+
+    const targetConv = convList.find((c) => c && c.id === sid) || null;
+    const targetPid = (targetConv && !isSyntheticProjectId(targetConv.projectId))
+      ? String(targetConv.projectId || '').trim()
+      : '';
+    if (targetPid) {
+      for (const peer of runningPeers) {
+        const peerPid = (!isSyntheticProjectId(peer.projectId)) ? String(peer.projectId || '').trim() : '';
+        if (peerPid && targetPid === peerPid) {
+          return { busy: true, peerId: peer.id, peerTitle: peer.title || '' };
+        }
+      }
+    }
+
+    const targetRawPaths = [];
+    if (item?.repo) targetRawPaths.push(item.repo);
+    if (Array.isArray(targetConv?.workspacePaths)) targetRawPaths.push(...targetConv.workspacePaths);
+    if (targetPid && projPathsById.has(targetPid)) targetRawPaths.push(...projPathsById.get(targetPid));
+    if (!targetRawPaths.length) {
+      try {
+        const scoped = await resolveScopedWorkspaceRootsForRequest(sid, targetPid, '');
+        if (Array.isArray(scoped?.scopedRoots)) targetRawPaths.push(...scoped.scopedRoots);
+      } catch {}
+    }
+    const targetRoots = collectWaitqNormalizedRepoRoots(targetRawPaths);
+    if (!targetRoots.size) return false;
+
+    for (const peer of runningPeers) {
+      const peerPid = (!isSyntheticProjectId(peer.projectId)) ? String(peer.projectId || '').trim() : '';
+      const peerRawPaths = [];
+      if (Array.isArray(peer.workspacePaths)) peerRawPaths.push(...peer.workspacePaths);
+      if (peerPid && projPathsById.has(peerPid)) peerRawPaths.push(...projPathsById.get(peerPid));
+      if (!peerRawPaths.length) {
+        try {
+          const pScoped = await resolveScopedWorkspaceRootsForRequest(peer.id, peerPid, '');
+          if (Array.isArray(pScoped?.scopedRoots)) peerRawPaths.push(...pScoped.scopedRoots);
+        } catch {}
+      }
+      const peerRoots = collectWaitqNormalizedRepoRoots(peerRawPaths);
+      for (const r of peerRoots) {
+        if (targetRoots.has(r)) {
+          return { busy: true, peerId: peer.id, peerTitle: peer.title || '' };
+        }
+      }
+    }
+    return false;
+  };
+  const inspectWaitqDispatchedOutcome = async (item, ctx) => {
+    if (typeof options.inspectDispatchedOutcome === 'function') {
+      return await options.inspectDispatchedOutcome(item, ctx);
+    }
+    const sid = String(item?.sessionId || '').trim();
+    if (!sid) return { conflict: false, pending: true, mentionedProject: '', reason: 'missing_session' };
+    const page = await historyManager.getMessagesPage({ sessionId: sid, limit: 20, bypassCache: true }).catch(() => null);
+    if (!page || page.ok === false || !Array.isArray(page.messages)) {
+      return { conflict: false, pending: true, mentionedProject: '', reason: 'messages_unavailable' };
+    }
+    const msgs = page.messages;
+    const dispatchTag = String(item?.dispatchTag || ctx?.dispatchTag || '').trim();
+    const dispatchedMs = Date.parse(item?.dispatchedAt || ctx?.dispatchedAt || '');
+    const extractMsgMs = (m) => {
+      if (!m || typeof m !== 'object') return NaN;
+      const raw = m.timestamp ?? m.createdAt ?? m.ts;
+      if (raw === undefined || raw === null || raw === '') return NaN;
+      if (typeof raw === 'number' && Number.isFinite(raw)) return raw < 1e12 ? raw * 1000 : raw;
+      const parsed = Date.parse(String(raw));
+      return Number.isFinite(parsed) ? parsed : NaN;
+    };
+
+    let resumeIdx = -1;
+    if (dispatchTag) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (m && m.role === 'user' && String(m.text || '').includes(dispatchTag)) {
+          resumeIdx = i;
+          break;
+        }
+      }
+    }
+    if (resumeIdx < 0) {
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (!m || m.role !== 'user') continue;
+        const txt = String(m.text || '');
+        if (!txt.includes('[自动续跑]')) continue;
+        const tagMatch = txt.match(/\[批次:([^\]]+)\]/);
+        if (dispatchTag) {
+          if (tagMatch && tagMatch[1] !== dispatchTag) continue;
+          const mMs = extractMsgMs(m);
+          if (!Number.isFinite(mMs) || !Number.isFinite(dispatchedMs) || mMs < dispatchedMs - 2000) continue;
+        } else {
+          const mMs = extractMsgMs(m);
+          if (Number.isFinite(mMs) && Number.isFinite(dispatchedMs) && mMs < dispatchedMs - 2000) continue;
+        }
+        resumeIdx = i;
+        break;
+      }
+    }
+    if (resumeIdx < 0) {
+      return { conflict: false, pending: true, mentionedProject: '', reason: 'awaiting_dispatch_prompt' };
+    }
+
+    const assistantText = msgs
+      .slice(resumeIdx + 1)
+      .filter((m) => {
+        if (!m || m.role !== 'assistant') return false;
+        const mMs = extractMsgMs(m);
+        if (Number.isFinite(mMs) && Number.isFinite(dispatchedMs) && mMs < dispatchedMs - 2000) return false;
+        return true;
+      })
+      .map((m) => String(m.text || '').trim())
+      .filter(Boolean)
+      .join('\n');
+    if (!assistantText) {
+      return { conflict: false, pending: true, mentionedProject: '', reason: 'awaiting_assistant_reply' };
+    }
+    const res = detectLockConflictInReply(assistantText, ctx?.lockedProjectIds || []);
+    return { ...res, pending: false };
+  };
   const lockWaitQueueController = options.lockWaitQueueController || createLockWaitQueueController({
     getConfig: getEffectiveWaitqConfig,
     isConversationBusy: resolveWaitqConversationBusy,
+    hasActivePeerConversation: resolveWaitqPeerBlocked,
+    inspectDispatchedOutcome: inspectWaitqDispatchedOutcome,
     resumeConversation: async (conversationId, text) => await resumeRemoteConversation(conversationId, text, {
       ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
       ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {}),
@@ -1732,7 +1911,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             configured: Boolean(wSum?.configured),
             enabled: Boolean(wSum?.enabled),
             paused: Boolean(wSum?.paused),
-            waitingCount: Number(wSum?.waitingCount || 0)
+            waitingCount: Number(wSum?.waitingCount || 0),
+            knownProjects: Array.isArray(wSum?.knownProjects) ? wSum.knownProjects : []
           };
         } catch {
           return { configured: false, enabled: false, paused: false, waitingCount: 0 };
@@ -2526,15 +2706,16 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           });
         }
         const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const hasActiveDraftPromotion = (sess) => Boolean(
+          sess &&
+          !sess.draftNewIsolated &&
+          sess.draftPromotedConvId &&
+          sess.conversationId === sess.draftPromotedConvId &&
+          (Date.now() - (Number(sess.draftPromotedAt) || 0)) < 60000
+        );
         const targetId = urlObj.searchParams.get('targetId') || session?.targetId || '';
         let convId = (urlObj.searchParams.get('conversationId') || session?.conversationId || '').trim();
-        if (
-          convId === '__new__' &&
-          session &&
-          !session.draftNewIsolated &&
-          session.conversationId &&
-          session.conversationId !== '__new__'
-        ) {
+        if (convId === '__new__' && hasActiveDraftPromotion(session)) {
           convId = session.conversationId;
         }
         if (convId === '__new__' || (session?.draftNewIsolated && !urlObj.searchParams.get('conversationId'))) {
@@ -2598,24 +2779,36 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           });
         }
         const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const hasActiveDraftPromotion = (sess) => Boolean(
+          sess &&
+          !sess.draftNewIsolated &&
+          sess.draftPromotedConvId &&
+          sess.conversationId === sess.draftPromotedConvId &&
+          (Date.now() - (Number(sess.draftPromotedAt) || 0)) < 60000
+        );
         const hasExplicitTarget = urlObj.searchParams.has('targetId');
         const hasExplicitConv = urlObj.searchParams.has('conversationId');
+        const reqClientNavSeq = Number(urlObj.searchParams.get('clientNavSeq')) || 0;
+        const reqDraftPid = String(urlObj.searchParams.get('draftProjectId') || '').trim();
+        const reqDraftName = String(urlObj.searchParams.get('draftProjectName') || '').trim();
+        const reqDraftBlank = urlObj.searchParams.get('draftBlank') === '1';
         const targetId = hasExplicitTarget
           ? (urlObj.searchParams.get('targetId') || '')
           : (session?.targetId || '');
         let reqConvId = hasExplicitConv
           ? (urlObj.searchParams.get('conversationId') || '').trim()
           : (session?.conversationId || '');
-        if (
-          reqConvId === '__new__' &&
+        const isStaleNavPoll = Boolean(
           session &&
-          !session.draftNewIsolated &&
-          session.conversationId &&
-          session.conversationId !== '__new__'
-        ) {
+          ((reqClientNavSeq > 0 && (Number(session.clientNavSeq) || 0) > reqClientNavSeq) ||
+           (session.draftNewIsolated === true && hasExplicitConv && reqConvId && reqConvId !== '__new__' && reqClientNavSeq === 0 && (Date.now() - (Number(session.draftNewIsolatedAt) || 0)) < 5000))
+        );
+        let redirectedFromPromotedNew = false;
+        if (reqConvId === '__new__' && hasActiveDraftPromotion(session)) {
           reqConvId = session.conversationId;
+          redirectedFromPromotedNew = true;
         }
-        if (session) {
+        if (session && !isStaleNavPoll) {
           if (hasExplicitTarget && targetId !== session.targetId) {
             session.targetId = targetId;
             session.navEpoch = (session.navEpoch || 0) + 1;
@@ -2624,9 +2817,24 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             if (reqConvId !== session.conversationId) {
               session.navEpoch = (session.navEpoch || 0) + 1;
             }
-            session.conversationId = reqConvId;
-            if (reqConvId !== '__new__') {
+            if (reqConvId === '__new__') {
+              session.conversationId = '__new__';
+              session.draftNewIsolated = true;
+              if (!session.draftNewIsolatedAt) session.draftNewIsolatedAt = Date.now();
+              session.draftPromotedConvId = '';
+              session.draftPromotedAt = 0;
+              if (reqDraftPid) {
+                session.draftProjectId = reqDraftPid;
+                session.draftBlankWorkspace = false;
+              } else if (reqDraftBlank) {
+                session.draftProjectId = '';
+                session.draftBlankWorkspace = true;
+              }
+              if (reqDraftName) session.draftProjectName = reqDraftName;
+            } else {
+              session.conversationId = reqConvId;
               session.draftNewIsolated = false;
+              session.draftNewIsolatedAt = 0;
               session.draftBlankWorkspace = false;
               session.draftSendPending = false;
               session.draftSendPendingAt = 0;
@@ -2634,7 +2842,15 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftProjectId = '';
               session.draftProjectName = '';
               session.draftPendingUploads = [];
+              session.draftModelSelection = null;
+              if (!redirectedFromPromotedNew && session.draftPromotedConvId && reqConvId === session.draftPromotedConvId) {
+                session.draftPromotedConvId = '';
+                session.draftPromotedAt = 0;
+              }
             }
+          }
+          if (reqClientNavSeq > (Number(session.clientNavSeq) || 0)) {
+            session.clientNavSeq = reqClientNavSeq;
           }
         }
         const rawLimit = urlObj.searchParams.get('convLimit');
@@ -2645,12 +2861,18 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         const msgLimit = rawMsgLimit === 'all' || rawMsgLimit === '0'
           ? 0
           : (rawMsgLimit !== null && rawMsgLimit !== '' ? Math.max(1, Number.parseInt(rawMsgLimit, 10) || 30) : 30);
-        const isIsolatedNewDraft = Boolean(session?.draftNewIsolated && reqConvId === '__new__');
+        const isIsolatedNewDraft = Boolean(
+          reqConvId === '__new__' &&
+          !redirectedFromPromotedNew &&
+          (session?.draftNewIsolated || hasExplicitConv)
+        );
         let snap = await fetchSnapshot(targetId, { conversationId: reqConvId, clientId, convLimit, msgLimit: isIsolatedNewDraft ? 0 : msgLimit });
         if (isIsolatedNewDraft && snap && snap.ok !== false) {
-          const draftPid = String(session.draftProjectId || '').trim();
+          const draftPid = String(session?.draftProjectId || reqDraftPid || '').trim();
+          const draftNameForSnap = String(session?.draftProjectName || reqDraftName || '').trim();
+          const draftBlankForSnap = Boolean((session ? session.draftBlankWorkspace : reqDraftBlank) && !draftPid);
           let reconciledId = '';
-          if (session.draftSendPending && !session.draftSendInflight) {
+          if (session?.draftSendPending && !session.draftSendInflight) {
             const pendingAt = Number(session.draftSendPendingAt) || 0;
             const convList = Array.isArray(snap.conversations) ? snap.conversations : [];
             const candidates = convList.filter((c) => {
@@ -2671,8 +2893,9 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftSendPendingAt = 0;
             }
           }
-          if (reconciledId) {
+          if (reconciledId && session) {
             session.draftNewIsolated = false;
+            session.draftNewIsolatedAt = 0;
             session.draftBlankWorkspace = false;
             session.draftSendPending = false;
             session.draftSendPendingAt = 0;
@@ -2680,7 +2903,10 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             session.draftProjectId = '';
             session.draftProjectName = '';
             session.draftPendingUploads = [];
+            session.draftModelSelection = null;
             session.conversationId = reconciledId;
+            session.draftPromotedConvId = reconciledId;
+            session.draftPromotedAt = Date.now();
             const boundSnap = await fetchSnapshot(targetId, {
               conversationId: reconciledId,
               clientId,
@@ -2690,16 +2916,19 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               bypassCatalogCache: true
             }).catch(() => null);
             snap = (boundSnap && boundSnap.ok !== false)
-              ? boundSnap
-              : { ...snap, isolated: false, isNewConversation: false, sessionId: reconciledId, activeConversationId: reconciledId };
+              ? { ...boundSnap, draftPromoted: true }
+              : { ...snap, isolated: false, isNewConversation: false, draftPromoted: true, sessionId: reconciledId, activeConversationId: reconciledId };
           } else {
             snap = buildIsolatedDraftSnapshot(
               snap,
               draftPid,
-              session.draftProjectName || '',
-              Boolean(session.draftBlankWorkspace && !draftPid)
+              draftNameForSnap,
+              draftBlankForSnap,
+              session?.draftModelSelection || null
             );
           }
+        } else if (redirectedFromPromotedNew && snap && snap.ok !== false) {
+          snap = { ...snap, draftPromoted: true };
         }
         if (session && snap && snap.ok !== false) {
           if (!session.targetId && snap.currentTargetId) session.targetId = snap.currentTargetId;
@@ -3377,7 +3606,37 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     if (req.method === 'POST' && pathname === '/api/waitq/enqueue') {
       try {
         const payload = await readJsonBody(req);
-        const result = lockWaitQueueController.enqueueItem(payload || {});
+        const enqBody = (payload && typeof payload === 'object') ? { ...payload } : {};
+        const reqConvId = String(enqBody.conversationId || enqBody.sessionId || '').trim();
+        const reqProjId = String(enqBody.projectId || '').trim();
+        const mergedWs = [];
+        const pushWs = (p) => {
+          const clean = String(p || '').trim();
+          if (clean && !mergedWs.includes(clean)) mergedWs.push(clean);
+        };
+        if (enqBody.repo) pushWs(enqBody.repo);
+        if (Array.isArray(enqBody.workspacePaths)) enqBody.workspacePaths.forEach(pushWs);
+        let skipScopedLookup = mergedWs.length > 0;
+        if (!skipScopedLookup && enqBody.project && enqBody.projectSource !== 'auto') {
+          try {
+            const effCfg = getEffectiveWaitqConfig();
+            const probe = resolveCanonicalProjectId({ project: enqBody.project, locksDir: effCfg.locksDir });
+            if (probe.matchedBy === 'explicit' && probe.lockExists) {
+              skipScopedLookup = true;
+            }
+          } catch {}
+        }
+        if (!skipScopedLookup) {
+          try {
+            const scopeRes = await resolveScopedWorkspaceRootsForRequest(reqConvId, reqProjId, '');
+            if (Array.isArray(scopeRes?.scopedRoots)) scopeRes.scopedRoots.forEach(pushWs);
+          } catch {}
+        }
+        if (mergedWs.length) {
+          enqBody.workspacePaths = mergedWs;
+          if (!enqBody.repo) enqBody.repo = mergedWs[0];
+        }
+        const result = lockWaitQueueController.enqueueItem(enqBody);
         sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(result));
       } catch (err) {
         res.writeHead(err?.status || 400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -3761,7 +4020,28 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           };
           snapshot = actionRes?.snapshot || await doFetchSnapshot(payload?.targetId || '', { convLimit: 100, msgLimit: 30, bypassCache: true, clientId }).catch(() => null);
           if (navOk && session) {
-            session.conversationId = String(snapshot?.activeConversationId || snapshot?.sessionId || '__new__');
+            const createdSnapSid = String(snapshot?.activeConversationId || snapshot?.sessionId || '__new__').trim();
+            if (snapshot?.isNewConversation || createdSnapSid === '__new__') {
+              session.conversationId = '__new__';
+              session.draftNewIsolated = true;
+              session.draftNewIsolatedAt = Date.now();
+              session.draftBlankWorkspace = false;
+              session.draftSendPending = false;
+              session.draftSendPendingAt = 0;
+              session.draftSendInflight = false;
+              session.draftProjectId = createdRes.project.id;
+              session.draftProjectName = createdRes.project.name || '';
+              session.draftPendingUploads = [];
+              session.draftModelSelection = null;
+              session.draftPromotedConvId = '';
+              session.draftPromotedAt = 0;
+            } else {
+              session.conversationId = createdSnapSid;
+              session.draftNewIsolated = false;
+              session.draftNewIsolatedAt = 0;
+              session.draftPromotedConvId = '';
+              session.draftPromotedAt = 0;
+            }
             if (snapshot?.currentTargetId) session.targetId = snapshot.currentTargetId;
           }
           if (snapshot && snapshot.ok !== false) {
@@ -4994,12 +5274,156 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           return;
         }
 
+        if (actionName === 'revert-message' || actionName === 'edit-sent-message') {
+          const cascadeId = String(payload?.conversationId || session?.conversationId || '').trim();
+          const SAFE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+          if (!cascadeId || cascadeId === '__new__' || cascadeId === 'new' || !SAFE_ID_RE.test(cascadeId)) {
+            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+              ok: false,
+              error: '当前尚未打开有效会话，请先选择一个对话'
+            }));
+            return;
+          }
+          const rawStepIndex = payload?.stepIndex;
+          const stepIndex = (typeof rawStepIndex === 'number' && Number.isInteger(rawStepIndex) && rawStepIndex >= 0)
+            ? rawStepIndex
+            : ((typeof rawStepIndex === 'string' && /^\d+$/.test(rawStepIndex.trim())) ? Number(rawStepIndex.trim()) : -1);
+          if (!Number.isInteger(stepIndex) || stepIndex < 0) {
+            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+              ok: false,
+              error: '缺少有效的消息步骤索引（stepIndex），无法撤回'
+            }));
+            return;
+          }
+          const nextText = actionName === 'edit-sent-message' ? String(payload?.text || '').trim() : '';
+          if (actionName === 'edit-sent-message') {
+            if (!nextText) {
+              sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+                ok: false,
+                error: '编辑后的消息内容不能为空'
+              }));
+              return;
+            }
+            if (nextText.length > 200000) {
+              sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+                ok: false,
+                error: '编辑后的消息内容过长（最多 200,000 字符）'
+              }));
+              return;
+            }
+          }
+          const conversationOnly = payload?.conversationOnly !== false;
+          if (!conversationOnly && payload?.confirmFileRollback !== true) {
+            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+              ok: false,
+              error: '回滚本地代码改动需要明确二次确认'
+            }));
+            return;
+          }
+          const activeCatStore = options.catalogStore || defaultCatalogStore;
+          const catOpts = options.catalogOptions || {};
+          if (activeCatStore?.isSideQuestionId?.(cascadeId, catOpts)) {
+            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+              ok: false,
+              error: '副问题不支持主会话撤回或编辑重发'
+            }));
+            return;
+          }
+          if (activeCatStore?.isSubagentId?.(cascadeId, catOpts)) {
+            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+              ok: false,
+              error: '子任务会话不支持撤回或编辑重发'
+            }));
+            return;
+          }
+          const catListed = typeof activeCatStore?.listConversations === 'function'
+            ? activeCatStore.listConversations({ ...catOpts, limit: 0, includeArchived: true })
+            : null;
+          const catConv = Array.isArray(catListed?.conversations)
+            ? catListed.conversations.find((c) => c && c.id === cascadeId)
+            : null;
+          const cachedMeta = activeCatStore?.getCachedTrajectoryMeta?.(cascadeId) || null;
+          if (catConv?.archived === true || cachedMeta?.archived === true) {
+            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+              ok: false,
+              error: '已归档对话不支持撤回或编辑重发，请先恢复对话'
+            }));
+            return;
+          }
+          const stopBeforeRevert = payload?.stopBeforeRevert === true;
+          if (!stopBeforeRevert && (catConv?.status === 'running' || cachedMeta?.status === 'running')) {
+            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+              ok: false,
+              error: '智能体正在生成中，请等当前回复结束后再操作'
+            }));
+            return;
+          }
+
+          const actionPayload = {
+            action: actionName,
+            conversationId: cascadeId,
+            stepIndex,
+            conversationOnly,
+            confirmFileRollback: payload?.confirmFileRollback === true,
+            ...(stopBeforeRevert ? { stopBeforeRevert: true } : {}),
+            ...(actionName === 'edit-sent-message' ? { text: nextText } : {}),
+            targetId: effectiveTargetId || undefined,
+            clientId,
+            restoreDesktop: payload?.restoreDesktop !== false
+          };
+          const result = await performAction(actionPayload);
+          const actRes = (result && typeof result.actionResult === 'object' && result.actionResult) ? result.actionResult : null;
+          const reverted = Boolean(actRes?.reverted);
+          const actionOk = Boolean(result && result.ok !== false && (!actRes || actRes.ok !== false));
+
+          const actErrCode = String(actRes?.errorCode || '').trim();
+          const softRecallEligible = Boolean(!actionOk && conversationOnly && actRes?.softRecallEligible === true);
+          let enrichedSnap = null;
+          if (actionOk || reverted || (stopBeforeRevert && actErrCode === 'step_index_out_of_bounds')) {
+            historyManager.invalidateSession?.(cascadeId);
+            activeCatStore?.invalidateWaitingProbe?.(cascadeId);
+            const refreshedRaw = await fetchSnapshot(effectiveTargetId, {
+              conversationId: cascadeId,
+              clientId,
+              convLimit: 100,
+              msgLimit: 30,
+              bypassCache: true,
+              bypassHistoryCache: true,
+              bypassCatalogCache: true
+            }).catch(() => null);
+            if (refreshedRaw && refreshedRaw.ok !== false) {
+              const usageSummary = !refreshedRaw.usageSummary ? await getCachedUsageSummary() : null;
+              enrichedSnap = enrichSnapshotPayload(refreshedRaw, config, activeTunnelUrl, clientId, usageSummary);
+            } else if (result?.snapshot && result.snapshot.ok !== false) {
+              const usageSummary = !result.snapshot.usageSummary ? await getCachedUsageSummary() : null;
+              enrichedSnap = enrichSnapshotPayload(result.snapshot, config, activeTunnelUrl, clientId, usageSummary);
+            }
+          }
+
+          const errMsg = actionOk
+            ? ''
+            : String(actRes?.error || result?.error || (actionName === 'revert-message' ? '撤回消息失败，请稍后重试' : '编辑重发失败，请稍后重试'));
+          sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+            ok: actionOk,
+            reverted,
+            ...(actRes?.resendFailed ? { resendFailed: true } : {}),
+            ...(actRes?.stopFailed ? { stopFailed: true } : {}),
+            ...(actErrCode ? { errorCode: actErrCode } : {}),
+            ...(softRecallEligible ? { softRecallEligible: true } : {}),
+            actionResult: actRes || { ok: actionOk, reverted },
+            ...(errMsg ? { error: errMsg } : {}),
+            ...(enrichedSnap ? { snapshot: enrichedSnap } : {})
+          }));
+          return;
+        }
+
         const bumpNavEpoch = (sess) => {
           if (sess) sess.navEpoch = (sess.navEpoch || 0) + 1;
         };
         const clearDraftNew = (sess) => {
           if (!sess) return;
           sess.draftNewIsolated = false;
+          sess.draftNewIsolatedAt = 0;
           sess.draftBlankWorkspace = false;
           sess.draftSendPending = false;
           sess.draftSendPendingAt = 0;
@@ -5007,7 +5431,21 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           sess.draftProjectId = '';
           sess.draftProjectName = '';
           sess.draftPendingUploads = [];
+          sess.draftModelSelection = null;
+          sess.draftPromotedConvId = '';
+          sess.draftPromotedAt = 0;
         };
+        const hasActiveDraftPromotion = (sess) => Boolean(
+          sess &&
+          !sess.draftNewIsolated &&
+          sess.draftPromotedConvId &&
+          sess.conversationId === sess.draftPromotedConvId &&
+          (Date.now() - (Number(sess.draftPromotedAt) || 0)) < 60000
+        );
+        const actNavSeq = Number(payload?.clientNavSeq) || 0;
+        if (session && actNavSeq > (Number(session.clientNavSeq) || 0)) {
+          session.clientNavSeq = actNavSeq;
+        }
 
         if (actionName === 'switch-conversation' && (clientId || payload?.isolated === true)) {
           const nextId = String(payload?.id || '').trim();
@@ -5065,6 +5503,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             if (session) {
               session.conversationId = '__new__';
               session.draftNewIsolated = true;
+              session.draftNewIsolatedAt = Date.now();
               session.draftBlankWorkspace = draftBlank;
               session.draftSendPending = false;
               session.draftSendPendingAt = 0;
@@ -5072,6 +5511,9 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftProjectId = draftPid;
               session.draftProjectName = draftName;
               session.draftPendingUploads = [];
+              session.draftModelSelection = null;
+              session.draftPromotedConvId = '';
+              session.draftPromotedAt = 0;
               bumpNavEpoch(session);
               if (payload?.targetId) session.targetId = effectiveTargetId;
             }
@@ -5081,7 +5523,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               convLimit: 100,
               msgLimit: 0
             });
-            const draftSnap = buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, draftBlank);
+            const draftSnap = buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, draftBlank, null);
             const usageSummary = (draftSnap && draftSnap.ok !== false && !draftSnap.usageSummary) ? await getCachedUsageSummary() : null;
             const enriched = enrichSnapshotPayload(draftSnap, config, activeTunnelUrl, clientId, usageSummary);
             sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
@@ -5118,6 +5560,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             if (session) {
               session.conversationId = '__new__';
               session.draftNewIsolated = true;
+              session.draftNewIsolatedAt = Date.now();
               session.draftBlankWorkspace = draftBlank;
               session.draftSendPending = false;
               session.draftSendPendingAt = 0;
@@ -5125,6 +5568,9 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftProjectId = draftPid;
               session.draftProjectName = draftName;
               session.draftPendingUploads = [];
+              session.draftModelSelection = null;
+              session.draftPromotedConvId = '';
+              session.draftPromotedAt = 0;
               bumpNavEpoch(session);
               if (payload?.targetId) session.targetId = effectiveTargetId;
             }
@@ -5134,7 +5580,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               convLimit: 100,
               msgLimit: 0
             });
-            const draftSnap = buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, draftBlank);
+            const draftSnap = buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, draftBlank, null);
             const usageSummary = (draftSnap && draftSnap.ok !== false && !draftSnap.usageSummary) ? await getCachedUsageSummary() : null;
             const enriched = enrichSnapshotPayload(draftSnap, config, activeTunnelUrl, clientId, usageSummary);
             sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
@@ -5153,7 +5599,14 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             restoreDesktop: false
           });
           if (session && newResult?.ok !== false) {
-            session.conversationId = String(newResult?.snapshot?.activeConversationId || newResult?.snapshot?.sessionId || '__new__');
+            const newSnapSid = String(newResult?.snapshot?.activeConversationId || newResult?.snapshot?.sessionId || '__new__');
+            session.conversationId = newSnapSid;
+            if (newSnapSid === '__new__' || newResult?.snapshot?.isNewConversation) {
+              session.draftNewIsolated = true;
+              session.draftNewIsolatedAt = Date.now();
+              session.draftProjectId = String(payload?.projectId || '').trim();
+              session.draftBlankWorkspace = !session.draftProjectId;
+            }
             if (newResult?.snapshot?.currentTargetId) session.targetId = newResult.snapshot.currentTargetId;
           }
           if (newResult?.snapshot) {
@@ -5187,6 +5640,100 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         }
 
         const effectiveConvId = String(payload?.conversationId || session?.conversationId || '').trim();
+        const reqActionConvId = String(payload?.conversationId || '').trim();
+        if (
+          session &&
+          !session.draftNewIsolated &&
+          (reqActionConvId === '__new__' || (payload?.draftNewIsolated === true && (!effectiveConvId || effectiveConvId === '__new__' || effectiveConvId === 'new'))) &&
+          !hasActiveDraftPromotion(session)
+        ) {
+          session.conversationId = '__new__';
+          session.draftNewIsolated = true;
+          session.draftNewIsolatedAt = Date.now();
+          session.draftPromotedConvId = '';
+          session.draftPromotedAt = 0;
+          const healPid = String(payload?.draftProjectId || payload?.projectId || '').trim();
+          const healName = String(payload?.draftProjectName || payload?.projectName || '').trim();
+          const healBlank = Boolean(payload?.draftBlankWorkspace === true && !healPid);
+          if (healPid) {
+            session.draftProjectId = healPid;
+            session.draftBlankWorkspace = false;
+          } else if (healBlank) {
+            session.draftProjectId = '';
+            session.draftBlankWorkspace = true;
+          }
+          if (healName) session.draftProjectName = healName;
+        }
+        const isIsolatedDraftModelAction = Boolean(
+          actionName === 'select-model' &&
+          session?.draftNewIsolated &&
+          (!effectiveConvId || effectiveConvId === '__new__' || effectiveConvId === 'new')
+        );
+        if (isIsolatedDraftModelAction) {
+          const reqLabel = String(payload?.label || '').trim();
+          const reqModelId = String(payload?.modelId || '').trim();
+          const isOrchDraft = Boolean(payload?.orchestrator === true || payload?.plannerModelId || payload?.plannerLabel || Number(payload?.plannerValue || 0) > 0);
+          const reqPlannerId = String(payload?.plannerModelId || '').trim();
+          const reqPlannerLabel = String(payload?.plannerLabel || '').trim();
+          const reqPlannerVal = Number(payload?.plannerValue || 0);
+          const reqEffortKey = String(payload?.effortKey || '').trim().toLowerCase();
+          if (!reqLabel && !reqModelId && !reqPlannerLabel && !reqPlannerId && !(Number.isFinite(reqPlannerVal) && reqPlannerVal > 0)) {
+            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+              ok: false,
+              error: '缺少目标模型信息'
+            }));
+            return;
+          }
+          session.draftModelSelection = {
+            ...(reqLabel ? { label: reqLabel } : {}),
+            ...(reqModelId ? { modelId: reqModelId } : {}),
+            orchestrator: isOrchDraft,
+            ...(isOrchDraft && reqPlannerId ? { plannerModelId: reqPlannerId } : {}),
+            ...(isOrchDraft && reqPlannerLabel ? { plannerLabel: reqPlannerLabel } : {}),
+            ...(isOrchDraft && Number.isFinite(reqPlannerVal) && reqPlannerVal > 0 ? { plannerValue: reqPlannerVal } : {}),
+            ...(isOrchDraft && reqEffortKey ? { effortKey: reqEffortKey } : {})
+          };
+          const baseSnap = await fetchSnapshot(effectiveTargetId, {
+            conversationId: '__new__',
+            clientId,
+            convLimit: 100,
+            msgLimit: 0
+          }).catch(() => null);
+          const draftPid = String(session.draftProjectId || '').trim();
+          const draftSnap = (baseSnap && baseSnap.ok !== false)
+            ? buildIsolatedDraftSnapshot(
+                baseSnap,
+                draftPid,
+                session.draftProjectName || '',
+                Boolean(session.draftBlankWorkspace && !draftPid),
+                session.draftModelSelection
+              )
+            : null;
+          const usageSummary = (draftSnap && draftSnap.ok !== false && !draftSnap.usageSummary) ? await getCachedUsageSummary() : null;
+          const enriched = draftSnap ? enrichSnapshotPayload(draftSnap, config, activeTunnelUrl, clientId, usageSummary) : null;
+          const resolvedModelTitle = String(enriched?.model || reqLabel || reqPlannerLabel || reqModelId || '').trim();
+          const resolvedSelectedId = String(
+            (isOrchDraft ? enriched?.orchestratorConfig?.orchestratorModelId : '') ||
+            reqModelId ||
+            ''
+          ).trim();
+          const resolvedPlannerId = isOrchDraft ? String(enriched?.orchestratorConfig?.pickedModelId || reqPlannerId || '').trim() : '';
+          const resolvedPlannerVal = isOrchDraft ? Number(enriched?.orchestratorConfig?.pickedValue || reqPlannerVal || 0) : 0;
+          sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+            ok: true,
+            deferredDraftModel: true,
+            actionResult: {
+              ok: true,
+              deferred: true,
+              model: resolvedModelTitle,
+              selectedModelId: resolvedSelectedId,
+              orchestrator: isOrchDraft,
+              ...(isOrchDraft ? { plannerModelId: resolvedPlannerId, plannerValue: resolvedPlannerVal } : {})
+            },
+            ...(enriched ? { snapshot: enriched } : {})
+          }));
+          return;
+        }
         const isIsolatedDraftMediaAction = Boolean(
           (actionName === 'upload-image' || actionName === 'remove-uploaded-attachment') &&
           session?.draftNewIsolated &&
@@ -5457,6 +6004,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               draftProjectId: draftPidForSend,
               ...(draftPidForSend ? {} : { projectId: '' }),
               restoreDesktop: payload?.restoreDesktop !== false,
+              ...(session?.draftModelSelection ? { draftModelSelection: session.draftModelSelection } : {}),
               ...(draftUploadsForSend.length ? { draftPendingUploads: draftUploadsForSend.map(({ name, mimeType, base64 }) => ({ name, mimeType, base64 })) } : {})
             } : (stagedUploadsForSend.length ? {
               pendingUploads: stagedUploadsForSend.map(({ name, mimeType, base64 }) => ({ name, mimeType, base64 }))
@@ -5539,9 +6087,13 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                   result.staleNavigation = true;
                 } else {
                   clearDraftNew(session);
-                  if (session) session.conversationId = createdCid;
+                  if (session) {
+                    session.conversationId = createdCid;
+                    session.draftPromotedConvId = createdCid;
+                    session.draftPromotedAt = Date.now();
+                  }
                   // 若补拉快照失败则置空 snapshot，严禁把桌面原会话 snapshot 返回给前端
-                  result.snapshot = boundSnap || null;
+                  result.snapshot = boundSnap ? { ...boundSnap, draftPromoted: true } : null;
                 }
               } else {
                 // 路由尚未确认新会话 ID：禁止清除草稿或回退绑定桌面旧会话，标记待确认以防重试重复发送
@@ -5558,7 +6110,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                       result.snapshot || { ok: true, projects: [], conversations: [] },
                       draftPidForSend,
                       session.draftProjectName || '',
-                      Boolean(session.draftBlankWorkspace && !draftPidForSend)
+                      Boolean(session.draftBlankWorkspace && !draftPidForSend),
+                      session.draftModelSelection || null
                     )
                   : null;
               }
@@ -5605,6 +6158,22 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           if (isDeferredDraftSend && session && (session.navEpoch || 0) === sendStartNavEpoch) {
             session.draftSendInflight = false;
           }
+        }
+        if (
+          !isDeferredDraftSend &&
+          session?.draftNewIsolated &&
+          (!effectiveConvId || effectiveConvId === '__new__' || effectiveConvId === 'new') &&
+          result?.snapshot &&
+          result.snapshot.ok !== false &&
+          !result.snapshot.isNewConversation
+        ) {
+          result.snapshot = buildIsolatedDraftSnapshot(
+            result.snapshot,
+            String(session.draftProjectId || ''),
+            String(session.draftProjectName || ''),
+            Boolean(session.draftBlankWorkspace && !session.draftProjectId),
+            session.draftModelSelection || null
+          );
         }
         if (result?.snapshot) {
           const usageSummary = !result.snapshot.usageSummary ? await getCachedUsageSummary() : null;

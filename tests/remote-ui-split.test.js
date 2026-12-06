@@ -615,3 +615,41 @@ test('HTTP 路由端到端验证: 保留鉴权且携带有效 Cookie 时 / 返�
     try { await new Promise((resolve) => srv.close(() => resolve())); } catch {}
   }
 });
+
+test('iPad/iOS standalone PWA 顶帽防回归: 保留 >=12px z-index:15 顶帽且停靠边栏抬升至 z-index:16', () => {
+  const html = mobileRemote.buildMobileAppHtml();
+
+  assert.doesNotMatch(
+    html,
+    /apple-mobile-web-app-status-bar-style/i,
+    '禁止包含 apple-mobile-web-app-status-bar-style，否则会触发 WebKit 26+ 顶边渐进模糊'
+  );
+  assert.match(html, /<meta[^>]+name="viewport"[^>]+viewport-fit=cover/i);
+  assert.match(html, /<meta[^>]+name="apple-mobile-web-app-capable"[^>]+content="yes"/i);
+  assert.match(html, /<meta[^>]+id="meta-theme-color"[^>]+name="theme-color"/i);
+
+  assert.match(
+    html,
+    /\.pwa-top-cap\{[^}]*height:max\(env\(safe-area-inset-top,0px\),12px\)[^}]*z-index:15/,
+    'standalone 模式顶帽应使用 max(env(safe-area-inset-top,0px),12px) 与 z-index:15'
+  );
+  assert.doesNotMatch(
+    html,
+    /\.pwa-top-cap\s*\{[^}]*display\s*:\s*none\s*!important/i,
+    '禁止在停靠侧栏或精细指针媒体查询中用 display:none!important 隐藏 .pwa-top-cap'
+  );
+
+  // 所有停靠态侧边栏都应置于 z-index:16（高于 .pwa-top-cap 15，低于 .topbar 20）
+  assert.match(html, /@media\s*\(min-width:860px\)[\s\S]*?\.drawer-backdrop\{[^}]*z-index:16/);
+  assert.match(html, /@media\s*\(min-width:1180px\)\{[\s\S]*?\.fv-backdrop\{[^}]*z-index:16/);
+  assert.match(html, /@media\s*\(min-width:1180px\)\{\.btw-backdrop,\.agents-backdrop,\.waitq-backdrop\{[^}]*z-index:16/);
+  assert.match(html, /body\.left-sidebar-docked\s+\.drawer-backdrop\{[^}]*z-index:16/);
+  assert.match(html, /body\.right-sidebar-docked\s+\.fv-backdrop\{[^}]*z-index:16/);
+  assert.match(html, /body\.right-sidebar-docked\s+\.btw-backdrop,body\.right-sidebar-docked\s+\.agents-backdrop,body\.right-sidebar-docked\s+\.waitq-backdrop\{[^}]*z-index:16/);
+
+  // 首帧与动态切色防回归：iPadOS desktop UA 检测、ag-boot-bg-style、2-rAF 12px 探针
+  assert.match(html, /apple-standalone/);
+  assert.match(html, /MacIntel[\s\S]{0,60}maxTouchPoints/);
+  assert.match(html, /ag-boot-bg-style/);
+  assert.match(html, /ag-pwa-sampler-probe[\s\S]*height:12px/);
+});

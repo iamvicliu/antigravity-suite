@@ -3,6 +3,7 @@
     const CLIENT_ID_SESSION_KEY = 'ag_remote_client_id_v1';
     const CONV_ID_SESSION_KEY = 'ag_remote_conv_id_v1';
     const CONV_ID_LOCAL_KEY = 'ag_remote_last_conv_v1';
+    const DRAFT_META_SESSION_KEY = 'ag_remote_draft_meta_v1';
     const TARGET_ID_SESSION_KEY = 'ag_remote_target_id_v1';
     const USAGE_SRC_SESSION_KEY = 'ag_remote_usage_src_v1';
     const USAGE_PERIOD_SESSION_KEY = 'ag_remote_usage_period_v1';
@@ -886,6 +887,36 @@
     function isPersistableConversationId(id) {
       const s = String(id || '').trim();
       return Boolean(s && s !== '__new__' && s !== 'new' && s !== 'follow-desktop');
+    }
+    function saveNewDraftMeta(meta) {
+      try {
+        if (!meta || typeof meta !== 'object') {
+          sessionStorage.removeItem(DRAFT_META_SESSION_KEY);
+          return;
+        }
+        const pid = String(meta.projectId || '').trim();
+        const pname = String(meta.projectName || '').trim();
+        const blank = Boolean(meta.blankWorkspace && !pid);
+        sessionStorage.setItem(DRAFT_META_SESSION_KEY, JSON.stringify({ projectId: pid, projectName: pname, blankWorkspace: blank }));
+      } catch {}
+    }
+    function loadNewDraftMeta() {
+      try {
+        const raw = sessionStorage.getItem(DRAFT_META_SESSION_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return null;
+        return {
+          projectId: String(parsed.projectId || '').trim(),
+          projectName: String(parsed.projectName || '').trim(),
+          blankWorkspace: Boolean(parsed.blankWorkspace)
+        };
+      } catch {
+        return null;
+      }
+    }
+    function clearNewDraftMeta() {
+      try { sessionStorage.removeItem(DRAFT_META_SESSION_KEY); } catch {}
     }
     let selectedConversationId = (() => {
       try {
@@ -1968,12 +1999,26 @@
     }
 
     const appEl = document.querySelector('.app');
+    function isAppleTouchWebKit() {
+      try {
+        const nav = window.navigator || {};
+        const ua = String(nav.userAgent || '');
+        if (/iPhone|iPad|iPod/i.test(ua)) return true;
+        if (nav.platform === 'MacIntel' && Number(nav.maxTouchPoints || 0) > 1) return true;
+        if (nav.standalone === true) return true;
+      } catch {}
+      return false;
+    }
     let isStandalonePwa = false;
+    let isAppleStandalonePwa = false;
     try {
       isStandalonePwa = Boolean(
         window.navigator?.standalone === true ||
         (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches)
       );
+      isAppleStandalonePwa = Boolean(isStandalonePwa && isAppleTouchWebKit());
+      document.documentElement?.classList?.toggle?.('is-standalone', isStandalonePwa);
+      document.documentElement?.classList?.toggle?.('apple-standalone', isAppleStandalonePwa);
       document.body?.classList?.toggle?.('is-standalone', isStandalonePwa);
     } catch {}
 

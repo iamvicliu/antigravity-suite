@@ -9,7 +9,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <script id="ag-theme-boot">(function(){try{var p=localStorage.getItem('ag_remote_theme_v1');if(p!=='light'&&p!=='dark'&&p!=='system')p='system';var l=p==='light'||(p==='system'&&typeof window.matchMedia==='function'&&window.matchMedia('(prefers-color-scheme: light)').matches);var t=l?'light':'dark';var d=document.documentElement;d.setAttribute('data-theme',t);d.setAttribute('data-theme-pref',p);d.style.colorScheme=t;var m=document.getElementById('meta-theme-color');if(m)m.setAttribute('content',l?'#f8fafc':'#09090b');}catch{}})();</script>
+  <script id="ag-theme-boot">(function(){try{var p=localStorage.getItem('ag_remote_theme_v1');if(p!=='light'&&p!=='dark'&&p!=='system')p='system';var l=p==='light'||(p==='system'&&typeof window.matchMedia==='function'&&window.matchMedia('(prefers-color-scheme: light)').matches);var t=l?'light':'dark';var bg=l?'#f8fafc':'#09090b';var d=document.documentElement;d.setAttribute('data-theme',t);d.setAttribute('data-theme-pref',p);d.style.colorScheme=t;var m=document.getElementById('meta-theme-color');if(m)m.setAttribute('content',bg);var s=document.getElementById('ag-boot-bg-style');if(!s){s=document.createElement('style');s.id='ag-boot-bg-style';(document.head||d).appendChild(s);}s.textContent='html,body,.pwa-top-cap{background-color:'+bg+';}';var nav=window.navigator||{};var ua=String(nav.userAgent||'');var standalone=Boolean(nav.standalone===true||(typeof window.matchMedia==='function'&&window.matchMedia('(display-mode: standalone)').matches));var apple=Boolean(/iPhone|iPad|iPod/i.test(ua)||(nav.platform==='MacIntel'&&Number(nav.maxTouchPoints||0)>1)||nav.standalone===true);if(standalone)d.classList.add('is-standalone');if(standalone&&apple)d.classList.add('apple-standalone');}catch{}})();</script>
   <style>
 /* @INJECT_STYLES */
   </style>
@@ -97,9 +97,9 @@
         </button>
         <button id="btn-jump-prompt" class="msg-fab-pill" type="button" hidden aria-label="查看底部待选问题">↓ 有待选问题</button>
       </div>
+      <nav id="msg-rail" class="msg-rail" aria-label="对话消息导览" hidden></nav>
+      <div id="msg-rail-tip" class="msg-rail-tip" role="status" aria-live="polite" hidden></div>
     </div>
-    <nav id="msg-rail" class="msg-rail" aria-label="对话消息导览" hidden></nav>
-    <div id="msg-rail-tip" class="msg-rail-tip" role="status" aria-live="polite" hidden></div>
     <button id="quote-pop-btn" class="quote-pop-btn" type="button" hidden aria-label="引用选中文本追问"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg><span>引用追问</span></button>
 
     <section id="approval-dock" class="approval-dock" hidden></section>
@@ -378,9 +378,11 @@
       <div id="waitq-body" class="waitq-body"></div>
       <div id="waitq-footer" class="waitq-footer" hidden>
         <div class="waitq-enq-row">
-          <input id="waitq-project-input" class="waitq-input" type="text" placeholder="项目 ID（如 proj-a）">
+          <input id="waitq-project-input" class="waitq-input" type="text" list="waitq-known-projects" placeholder="项目 ID（如 proj-a）">
+          <datalist id="waitq-known-projects"></datalist>
           <button id="waitq-enqueue-btn" class="waitq-enq-btn" type="button">当前对话入队</button>
         </div>
+        <div id="waitq-input-hint" class="waitq-input-hint" hidden></div>
       </div>
     </aside>
   </div>

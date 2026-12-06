@@ -26,6 +26,13 @@
       if (!isLeftSidebarDocked()) closeDrawer();
       stickBottom = true;
       const myNavSeqSnapshot = lastNavActionSeq;
+      const prevConvId = selectedConversationId;
+      const prevDraftMeta = typeof loadNewDraftMeta === 'function' ? loadNewDraftMeta() : null;
+      if (typeof saveNewDraftMeta === 'function') {
+        saveNewDraftMeta({ projectId: pid || '', projectName: projectName || '', blankWorkspace: !pid });
+      }
+      clearConvAttachmentsUi('__new__');
+      applySelectedConversation('__new__', { resetNewDraft: true });
       try {
         const payload = { action: 'new-conversation', isolated: true };
         if (pid) {
@@ -40,19 +47,25 @@
           if (isCurrentNav) {
             clearConvAttachmentsUi('__new__');
             const nextNewId = String(r?.snapshot?.activeConversationId || r?.snapshot?.sessionId || '__new__');
-            applySelectedConversation(nextNewId, { resetNewDraft: nextNewId === '__new__' });
+            if (nextNewId !== '__new__') {
+              applySelectedConversation(nextNewId, { resetNewDraft: false });
+            }
             showToast(projectName ? ('已在「' + projectName + '」中新建对话') : '已新建空白对话');
           }
           return { ok: true, id: String(r?.snapshot?.activeConversationId || r?.snapshot?.sessionId || '__new__') };
         }
         const errMsg = r?.error || r?.actionResult?.error || '新建对话失败，请确认电脑端窗口已打开后重试';
         if (isCurrentNav) {
+          if (typeof saveNewDraftMeta === 'function') saveNewDraftMeta(prevDraftMeta);
+          applySelectedConversation(prevConvId);
           showToast(errMsg);
         }
         return { ok: false, error: errMsg };
       } catch (err) {
         const errMsg = humanizeRemoteError(err?.message, '新建对话失败，请确认电脑端窗口已打开后重试');
         if (mySelEpoch === selectedProjectEpoch && lastNavActionSeq === myNavSeqSnapshot + 1) {
+          if (typeof saveNewDraftMeta === 'function') saveNewDraftMeta(prevDraftMeta);
+          applySelectedConversation(prevConvId);
           showToast(errMsg);
         }
         return { ok: false, error: errMsg };
@@ -766,6 +779,9 @@
         if (!navFailed && myNavSeq === lastNavActionSeq) {
           clearConvAttachmentsUi('__new__');
           const createdTargetConvId = String(data?.snapshot?.activeConversationId || data?.snapshot?.sessionId || '__new__');
+          if (createdTargetConvId === '__new__' && typeof saveNewDraftMeta === 'function') {
+            saveNewDraftMeta({ projectId: createdId, projectName: createdName, blankWorkspace: !createdId });
+          }
           applySelectedConversation(createdTargetConvId, { resetNewDraft: createdTargetConvId === '__new__' });
         }
         let appliedCreateSnap = false;

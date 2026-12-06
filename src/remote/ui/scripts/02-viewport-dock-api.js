@@ -512,6 +512,9 @@
       activeModalSheetShiftY = nextShift;
     }
 
+    let prevSyncedViewportH = null;
+    let prevKbOpenForComposer = null;
+
     function syncViewportHeight() {
       const vv = window.visualViewport;
       const curH = vv ? vv.height : (window.innerHeight || document.documentElement?.clientHeight || 0);
@@ -578,9 +581,23 @@
         appEl?.classList.remove('kb-open');
         document.body?.classList?.remove?.('kb-open');
       }
+      const roundedCurH = Math.round(curH || 0);
+      const viewportLayoutChanged = prevSyncedViewportH === null
+        || Math.abs(roundedCurH - prevSyncedViewportH) > 1
+        || kbOpenForComposer !== prevKbOpenForComposer;
+      prevSyncedViewportH = roundedCurH;
+      prevKbOpenForComposer = kbOpenForComposer;
+
       syncModalKeyboardOffset();
       if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight();
-      if (!openModal && !isRightDrawerInputFocused && stickBottom) msgEl.scrollTop = msgEl.scrollHeight;
+      const railNode = typeof $ === 'function' ? $('msg-rail') : null;
+      if (viewportLayoutChanged && railNode && typeof railNode._refreshOnResize === 'function') {
+        railNode._refreshOnResize();
+      }
+      if (viewportLayoutChanged && !openModal && !isRightDrawerInputFocused && stickBottom) {
+        if (typeof setMsgScrollTop === 'function') setMsgScrollTop(msgEl.scrollHeight);
+        else msgEl.scrollTop = msgEl.scrollHeight;
+      }
       if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
     }
 
@@ -820,10 +837,21 @@
       const autoActionId = (act === 'send' && !payload?.clientActionId)
         ? ('act-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10))
         : '';
+      const isDraftStickyAction = Boolean(!isNavAction && selectedConversationId === '__new__');
+      const draftMetaForAction = (isDraftStickyAction && typeof loadNewDraftMeta === 'function')
+        ? loadNewDraftMeta()
+        : null;
       const bodyPayload = {
         targetId: currentTargetId || undefined,
         conversationId: (isNavAction ? undefined : selectedConversationId) || undefined,
         clientId: clientId || undefined,
+        ...(isNavAction ? { clientNavSeq: myNavSeq } : {}),
+        ...(isDraftStickyAction ? {
+          draftNewIsolated: true,
+          ...(draftMetaForAction?.projectId ? { draftProjectId: draftMetaForAction.projectId } : {}),
+          ...(draftMetaForAction?.projectName ? { draftProjectName: draftMetaForAction.projectName } : {}),
+          ...(draftMetaForAction?.blankWorkspace && !draftMetaForAction?.projectId ? { draftBlankWorkspace: true } : {})
+        } : {}),
         ...(autoActionId ? { clientActionId: autoActionId } : {}),
         ...payload
       };
@@ -831,7 +859,7 @@
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(bodyPayload)
-      }, act === 'send' ? 15000 : (act === 'respond-prompt' ? 12000 : 8000), navCtrl);
+      }, (act === 'send' || act === 'revert-message' || act === 'edit-sent-message') ? 16000 : (act === 'respond-prompt' ? 12000 : 8000), navCtrl);
       try {
         let res;
         try {
@@ -884,12 +912,18 @@
           }
         }
         const isStateMutAct = isNavAction || act === 'select-model' || act === 'select-permission';
+        const isRevertAct = act === 'revert-message' || act === 'edit-sent-message';
         if (data?.snapshot && !opts?.skipAutoRender && (!isNavAction || myNavSeq === lastNavActionSeq)) {
+          const reqConvForRender = isNavAction
+            ? ((act === 'new-conversation' || payload?.id === 'new') ? '__new__' : String(payload?.id || ''))
+            : selectedConversationId;
           const snapApplied = renderSnapshot(data.snapshot, {
             reqStartEpoch: actionStartEpoch,
-            advanceFloorOnApply: isStateMutAct
+            advanceFloorOnApply: isStateMutAct || isRevertAct,
+            requestedConvId: reqConvForRender
           });
           if (snapApplied && isStateMutAct) invalidateInflightSnapshotPolls({ skipReschedule: isNavAction });
+          if (snapApplied && isRevertAct) invalidateInflightSnapshotPolls({ skipReschedule: false });
         }
         return data;
       } catch (err) {

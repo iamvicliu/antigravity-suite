@@ -273,7 +273,7 @@ if "\$BIN" status --json 2>/dev/null | grep -q '"running": true'; then
   exit 0
 fi
 
-if pgrep -f "/Antigravity\\.app/Contents/MacOS/Antigravity" >/dev/null 2>&1; then
+if pgrep -f "/Antigravity\\.app/Contents/MacOS/Antigravity([[:space:]]|\\$)" >/dev/null 2>&1; then
   choice=\$(osascript -e 'button returned of (display dialog "Antigravity 当前正在运行，但未开启增强所需的调试端口（2.33.0+ 默认关闭）。\n\n是否现在重启 Antigravity 并自动开启全部增强功能？" with title "Antigravity 增强启动器" buttons {"取消", "重启并开启增强"} default button "重启并开启增强")' 2>/dev/null || echo "取消")
   if [ "\$choice" != "重启并开启增强" ]; then
     exit 0
@@ -492,7 +492,7 @@ get_host_ps_line() {
   else
     ps_raw="$(ps -ax -o pid=,etime=,command= 2>/dev/null || true)"
   fi
-  printf '%s\n' "$ps_raw" | grep '/Contents/MacOS/Antigravity' | grep -v -E 'Antigravity Helper|language_server|--type=|--import=|--headless' | head -n 1 || true
+  printf '%s\n' "$ps_raw" | grep -E '^[[:space:]]*[0-9]+[[:space:]]+[0-9:-]+[[:space:]]+/.*/Contents/MacOS/Antigravity([[:space:]]|$)' | grep -v -E 'Antigravity Helper|AntigravityDockOverlay|language_server|chrome_crashpad_handler|--type=|--import=|--headless' | head -n 1 || true
 }
 
 is_live_host_running() {

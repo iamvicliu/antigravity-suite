@@ -86,7 +86,7 @@
       const popBtn = $('quote-pop-btn');
       if (popBtn) popBtn.hidden = true;
     }
-    const FORBIDDEN_QUOTE_SEL = '.msg-actions, .msg-copy-btn, .code-copy-bar, .code-copy-btn, .msg-think-head, .thought-box, .fold-bar';
+    const FORBIDDEN_QUOTE_SEL = '.msg-actions, .msg-copy-btn, .msg-edit-btn, .msg-recall-btn, .msg-inline-edit-box, .msg-recalled-notice, .msg-recalled-reedit-btn, .msg-recalled-dismiss-btn, .code-copy-bar, .code-copy-btn, .msg-think-head, .thought-box, .fold-bar';
     function updateQuotePopoverFromSelection(opts) {
       const hideOpts = opts && opts.fromSelectionChange ? { fromSelectionChange: true } : undefined;
       const popBtn = $('quote-pop-btn');
@@ -453,6 +453,48 @@
         void copyTextToClipboard(copyTxt).then((ok) => {
           flashCopyButtonState(msgCopyBtn, ok, '复制');
         });
+        return;
+      }
+      const msgEditBtn = e.target?.closest?.('.msg-edit-btn');
+      if (msgEditBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rawIdx = parseNonNegativeInt(msgEditBtn.dataset?.msgEditIdx ?? msgEditBtn.getAttribute?.('data-msg-edit-idx'));
+        const rawStepIdx = parseNonNegativeInt(msgEditBtn.dataset?.stepIdx ?? msgEditBtn.getAttribute?.('data-step-idx'));
+        if (rawIdx !== null && typeof openInlineMsgEdit === 'function') {
+          openInlineMsgEdit(rawIdx, rawStepIdx);
+        }
+        return;
+      }
+      const msgRecallBtn = e.target?.closest?.('.msg-recall-btn');
+      if (msgRecallBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rawIdx = parseNonNegativeInt(msgRecallBtn.dataset?.msgRecallIdx ?? msgRecallBtn.getAttribute?.('data-msg-recall-idx'));
+        const rawStepIdx = parseNonNegativeInt(msgRecallBtn.dataset?.stepIdx ?? msgRecallBtn.getAttribute?.('data-step-idx'));
+        if (rawIdx !== null && typeof openRecallMsgDialog === 'function') {
+          openRecallMsgDialog(rawIdx, rawStepIdx);
+        }
+        return;
+      }
+      const recalledReeditBtn = e.target?.closest?.('.msg-recalled-reedit-btn');
+      if (recalledReeditBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const targetConv = recalledReeditBtn.dataset?.recalledConv || recalledReeditBtn.getAttribute?.('data-recalled-conv') || '';
+        if (typeof handleRecalledNoticeReedit === 'function') {
+          handleRecalledNoticeReedit(targetConv);
+        }
+        return;
+      }
+      const recalledDismissBtn = e.target?.closest?.('.msg-recalled-dismiss-btn');
+      if (recalledDismissBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const targetConv = recalledDismissBtn.dataset?.recalledConv || recalledDismissBtn.getAttribute?.('data-recalled-conv') || '';
+        if (typeof clearRecalledMessageNotice === 'function') {
+          clearRecalledMessageNotice(targetConv, { rerender: true });
+        }
         return;
       }
       const foldBtn = e.target?.closest?.('.fold-btn[data-fold-key]');

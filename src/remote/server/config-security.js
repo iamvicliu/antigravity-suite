@@ -447,7 +447,12 @@ function getOrCreateClientSession(clientId, activeToken, now = Date.now()) {
     clientId: cleanId,
     conversationId: '',
     targetId: '',
+    draftNewIsolated: false,
+    draftNewIsolatedAt: 0,
     draftBlankWorkspace: false,
+    draftPromotedConvId: '',
+    draftPromotedAt: 0,
+    clientNavSeq: 0,
     createdAt: now,
     lastSeenAt: now
   };
@@ -465,7 +470,112 @@ function clearRemoteClientSessionsForTests() {
   remoteClientSessions.clear();
 }
 
-function buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, isBlankWorkspace = false) {
+function applyModelSelectionOverrideToSnapshot(snapObj, modelSel) {
+  if (!snapObj || typeof snapObj !== 'object' || !modelSel || typeof modelSel !== 'object') return snapObj;
+  const normLbl = (s) => String(s || '').trim().replace(/\(Extra\s+High\)/i, '(XHigh)').toLowerCase();
+  const isOrch = Boolean(modelSel.orchestrator === true || modelSel.plannerModelId || modelSel.plannerLabel || Number(modelSel.plannerValue || 0) > 0);
+  const reqModelId = String(modelSel.selectedModelId || modelSel.modelId || '').trim();
+  const reqLabel = String(modelSel.model || modelSel.label || '').trim();
+  const reqPlannerId = String(modelSel.plannerModelId || '').trim();
+  const reqPlannerLbl = String(modelSel.plannerLabel || '').trim();
+  const reqPlannerVal = Number(modelSel.plannerValue || 0);
+
+  const patched = { ...snapObj };
+  if (isOrch && snapObj.orchestratorConfig && typeof snapObj.orchestratorConfig === 'object') {
+    const rawPlanners = Array.isArray(snapObj.orchestratorConfig.planners) ? snapObj.orchestratorConfig.planners : [];
+    const matchedPlanner = rawPlanners.find((pl) =>
+      pl && typeof pl === 'object' && (
+        (Number.isFinite(reqPlannerVal) && reqPlannerVal > 0 && Number(pl.value) === reqPlannerVal) ||
+        (reqPlannerId && String(pl.modelId || '') === reqPlannerId) ||
+        (reqPlannerLbl && normLbl(pl.label) === normLbl(reqPlannerLbl))
+      )
+    ) || rawPlanners.find((pl) => pl && typeof pl === 'object' && (
+      snapObj.orchestratorConfig.defaultModelId && String(pl.modelId || '') === String(snapObj.orchestratorConfig.defaultModelId)
+    )) || rawPlanners[0] || null;
+    const pickedPlannerId = String(matchedPlanner?.modelId || reqPlannerId || '');
+    const pickedPlannerVal = Number(matchedPlanner?.value || reqPlannerVal || 0);
+    const pickedPlannerLabel = String(matchedPlanner?.label || reqPlannerLbl || '');
+    const orchBaseId = reqModelId || String(snapObj.orchestratorConfig.orchestratorModelId || '');
+    patched.orchestratorConfig = {
+      ...snapObj.orchestratorConfig,
+      active: true,
+      ...(orchBaseId ? { orchestratorModelId: orchBaseId } : {}),
+      ...(pickedPlannerVal > 0 ? { pickedValue: pickedPlannerVal } : {}),
+      ...(pickedPlannerId ? { pickedModelId: pickedPlannerId } : {}),
+      ...(pickedPlannerLabel ? { pickedLabel: pickedPlannerLabel } : {}),
+      planners: rawPlanners.map((pl) => {
+        if (!pl || typeof pl !== 'object') return pl;
+        return {
+          ...pl,
+          selected: Boolean(matchedPlanner && (
+            (pl.modelId && pl.modelId === matchedPlanner.modelId) ||
+            (Number(pl.value || 0) > 0 && Number(pl.value) === Number(matchedPlanner.value || 0)) ||
+            (pl.label && pl.label === matchedPlanner.label)
+          ))
+        };
+      })
+    };
+    if (Array.isArray(snapObj.modelOptions)) {
+      patched.modelOptions = snapObj.modelOptions.map((mo) => {
+        if (!mo || typeof mo !== 'object') return mo;
+        return {
+          ...mo,
+          selected: Boolean(orchBaseId && mo.modelId === orchBaseId)
+        };
+      });
+    }
+    if (reqLabel && /^orchestrator/i.test(reqLabel)) {
+      patched.model = reqLabel;
+    } else if (pickedPlannerLabel) {
+      const shortPlanner = pickedPlannerLabel
+        .replace(/^Gemini\s+4\s+/i, '')
+        .replace(/^Claude\s+/i, '')
+        .replace(/\(XHigh\)/i, '(Extra High)')
+        .trim();
+      patched.model = `Orchestrator · ${shortPlanner}`;
+    } else if (reqLabel) {
+      patched.model = reqLabel;
+    }
+    return patched;
+  }
+
+  let matchedOpt = null;
+  if (Array.isArray(snapObj.modelOptions)) {
+    matchedOpt = snapObj.modelOptions.find((mo) =>
+      mo && typeof mo === 'object' && (
+        (reqModelId && String(mo.modelId || '') === reqModelId) ||
+        (reqLabel && (mo.label === reqLabel || normLbl(mo.label) === normLbl(reqLabel)))
+      )
+    ) || null;
+    patched.modelOptions = snapObj.modelOptions.map((mo) => {
+      if (!mo || typeof mo !== 'object') return mo;
+      return {
+        ...mo,
+        selected: Boolean(matchedOpt && (
+          (matchedOpt.modelId && mo.modelId === matchedOpt.modelId) ||
+          (!matchedOpt.modelId && mo.label === matchedOpt.label)
+        ))
+      };
+    });
+  }
+  if (snapObj.orchestratorConfig && typeof snapObj.orchestratorConfig === 'object') {
+    patched.orchestratorConfig = {
+      ...snapObj.orchestratorConfig,
+      active: false,
+      pickedValue: 0,
+      ...(Array.isArray(snapObj.orchestratorConfig.planners)
+        ? { planners: snapObj.orchestratorConfig.planners.map((pl) => (pl && typeof pl === 'object' ? { ...pl, selected: false } : pl)) }
+        : {})
+    };
+  }
+  const finalLabel = String(matchedOpt?.label || reqLabel || '').trim();
+  if (finalLabel) {
+    patched.model = finalLabel;
+  }
+  return patched;
+}
+
+function buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, isBlankWorkspace = false, draftModelSelection = null) {
   if (!baseSnap || baseSnap.ok === false) return baseSnap;
   const cleanDraftPid = String(draftPid || '').trim();
   const isBlank = Boolean(isBlankWorkspace && !cleanDraftPid);
@@ -481,7 +591,7 @@ function buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, isBlankWorksp
       : ((matchedProj?.path || matchedProj?.workspacePath) ? [matchedProj.path || matchedProj.workspacePath] : (!cleanDraftPid && Array.isArray(baseSnap.currentWorkspacePaths) ? baseSnap.currentWorkspacePaths : [])));
   const draftPrimaryPath = isBlank ? '' : (draftWsPaths[0] || (!cleanDraftPid ? (baseSnap.currentProjectPath || '') : ''));
   const { currentProjectPath: _dropBaseDraftPath, ...baseWithoutDraftPath } = baseSnap;
-  return {
+  const rawDraft = {
     ...baseWithoutDraftPath,
     isolated: true,
     isNewConversation: true,
@@ -506,6 +616,10 @@ function buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, isBlankWorksp
     busySignal: '',
     strongDomBusy: false
   };
+  const effectiveModelSpec = (draftModelSelection && typeof draftModelSelection === 'object')
+    ? draftModelSelection
+    : ((baseSnap.defaultModelSnapshot && typeof baseSnap.defaultModelSnapshot === 'object') ? baseSnap.defaultModelSnapshot : null);
+  return effectiveModelSpec ? applyModelSelectionOverrideToSnapshot(rawDraft, effectiveModelSpec) : rawDraft;
 }
 
 function parseDeviceLabel(rawUa, rawHint) {
@@ -1577,6 +1691,7 @@ function isAllowedPrivateOrigin(rawOrigin, extraOrigin = '', allowedTailscaleDns
     getOrCreateClientSession,
     getRemoteClientSession,
     clearRemoteClientSessionsForTests,
+    applyModelSelectionOverrideToSnapshot,
     buildIsolatedDraftSnapshot,
     parseDeviceLabel,
     recordPairedDeviceAccess,
