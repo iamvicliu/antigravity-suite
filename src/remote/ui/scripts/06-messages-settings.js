@@ -2439,7 +2439,11 @@
         quickPool: (srv.quickPool && typeof srv.quickPool === 'object') ? srv.quickPool : ((latestSnap?.quickPool && typeof latestSnap.quickPool === 'object') ? latestSnap.quickPool : {}),
         quickPrompts: Array.isArray(srv.quickPrompts) && srv.quickPrompts.length
           ? srv.quickPrompts
-          : (Array.isArray(latestSnap?.quickPrompts) && latestSnap.quickPrompts.length ? latestSnap.quickPrompts : DEFAULT_CLIENT_QUICK_PROMPTS)
+          : (Array.isArray(latestSnap?.quickPrompts) && latestSnap.quickPrompts.length ? latestSnap.quickPrompts : DEFAULT_CLIENT_QUICK_PROMPTS),
+        newChatModelPolicy: (srv.newChatModelPolicy === 'inherit' || (!srv.newChatModelPolicy && latestSnap?.newChatModelPolicy === 'inherit')) ? 'inherit' : 'preset',
+        newChatDefaultModel: (srv.newChatDefaultModel !== undefined)
+          ? srv.newChatDefaultModel
+          : (latestSnap?.newChatDefaultModel !== undefined ? latestSnap.newChatDefaultModel : null)
       };
     }
 
@@ -2492,6 +2496,11 @@
               latestSnap.autoCompact = data.uiPreferences.autoCompact;
               latestSnap.autoAccept = data.uiPreferences.autoAccept;
               latestSnap.quickPool = data.uiPreferences.quickPool;
+              latestSnap.newChatModelPolicy = data.uiPreferences.newChatModelPolicy === 'inherit' ? 'inherit' : 'preset';
+              latestSnap.newChatDefaultModel = data.uiPreferences.newChatDefaultModel || null;
+              latestSnap.enableProjectGroups = data.uiPreferences.enableProjectGroups === true;
+              latestSnap.enableConversationFolders = data.uiPreferences.enableConversationFolders === true;
+              if (typeof syncRemoteSidebarOrgFromSnap === 'function') syncRemoteSidebarOrgFromSnap(latestSnap);
             }
           }
           syncRemoteSettingsModalUi();
@@ -2688,6 +2697,11 @@
                   latestSnap.autoCompact = data.uiPreferences.autoCompact;
                   latestSnap.autoAccept = data.uiPreferences.autoAccept;
                   latestSnap.quickPool = data.uiPreferences.quickPool;
+                  latestSnap.newChatModelPolicy = data.uiPreferences.newChatModelPolicy === 'inherit' ? 'inherit' : 'preset';
+                  latestSnap.newChatDefaultModel = data.uiPreferences.newChatDefaultModel || null;
+                  latestSnap.enableProjectGroups = data.uiPreferences.enableProjectGroups === true;
+                  latestSnap.enableConversationFolders = data.uiPreferences.enableConversationFolders === true;
+                  if (typeof syncRemoteSidebarOrgFromSnap === 'function') syncRemoteSidebarOrgFromSnap(latestSnap);
                 }
               }
               if (typeof data.uiPreferences?.longFold === 'boolean' && typeof applyRemoteLongFoldPref === 'function') {
@@ -2698,6 +2712,15 @@
               if (chipsEl) chipsEl.dataset.sig = '';
               renderQuickChipsBar(latestSnap || { quickPrompts: data.quickPrompts });
               syncRemoteSettingsModalUi();
+              if (
+                reqPatch?.uiPreferences &&
+                (Object.prototype.hasOwnProperty.call(reqPatch.uiPreferences, 'newChatModelPolicy') ||
+                  Object.prototype.hasOwnProperty.call(reqPatch.uiPreferences, 'newChatDefaultModel')) &&
+                (latestSnap?.isNewConversation || selectedConversationId === '__new__') &&
+                typeof fetchSnapshot === 'function'
+              ) {
+                void fetchSnapshot({ manualRetry: true });
+              }
               const okText = typeof job.toastOkMsg === 'function' ? job.toastOkMsg(reqPatch, data) : job.toastOkMsg;
               if (okText) showToast(okText);
               result = data;
@@ -2798,6 +2821,115 @@
       }).join('');
     }
 
+    const rsetNewChatModelSpecMap = new Map();
+
+    function buildRemoteNewChatModelKey(spec) {
+      if (!spec || typeof spec !== 'object') return '';
+      if (spec.orchestrator) {
+        return 'orch:' + (spec.plannerModelId || '') + ':' + (Number(spec.plannerValue || 0) || 0) + ':' + (spec.modelId || '');
+      }
+      return 'model:' + (spec.modelId || spec.label || '');
+    }
+
+    function extractRemoteSnapModelSpec(snapObj) {
+      if (!snapObj || typeof snapObj !== 'object' || snapObj.ok === false || snapObj.isNewConversation || snapObj.sessionId === '__new__') {
+        return null;
+      }
+      const orch = snapObj.orchestratorConfig;
+      if (orch && typeof orch === 'object' && orch.active === true) {
+        const pickedPlanner = Array.isArray(orch.planners) ? orch.planners.find((p) => p && p.selected) : null;
+        const selectedOpt = Array.isArray(snapObj.modelOptions) ? snapObj.modelOptions.find((m) => m && m.selected) : null;
+        const modelId = String(orch.orchestratorModelId || selectedOpt?.modelId || '').trim();
+        const plannerModelId = String(pickedPlanner?.modelId || orch.pickedModelId || '').trim();
+        const plannerLabel = String(pickedPlanner?.label || orch.pickedLabel || '').trim();
+        const plannerValue = Number(pickedPlanner?.value || orch.pickedValue || 0) || 0;
+        const label = String(snapObj.model || '').trim();
+        if (!label && !modelId && !plannerModelId && !plannerLabel && plannerValue <= 0) return null;
+        return {
+          ...(label ? { label } : {}),
+          ...(modelId ? { modelId } : {}),
+          orchestrator: true,
+          ...(plannerModelId ? { plannerModelId } : {}),
+          ...(plannerLabel ? { plannerLabel } : {}),
+          ...(plannerValue > 0 ? { plannerValue } : {})
+        };
+      }
+      const selectedOpt = Array.isArray(snapObj.modelOptions) ? snapObj.modelOptions.find((m) => m && m.selected) : null;
+      const label = String(selectedOpt?.label || snapObj.model || '').trim();
+      const modelId = String(selectedOpt?.modelId || snapObj.selectedModelId || '').trim();
+      if (!label && !modelId) return null;
+      return {
+        ...(label ? { label } : {}),
+        ...(modelId ? { modelId } : {}),
+        orchestrator: false
+      };
+    }
+
+    function renderRemoteNewChatModelOptions(savedSpec) {
+      const sel = $('rset-new-chat-default-model');
+      if (!sel) return;
+      const items = [];
+      const seen = new Set();
+      const pushItem = (spec, text) => {
+        if (!spec || typeof spec !== 'object') return;
+        const key = buildRemoteNewChatModelKey(spec);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        items.push({ key, spec, text: text || spec.label || spec.plannerLabel || spec.modelId || key });
+      };
+      const orchCfg = latestSnap?.orchestratorConfig;
+      const planners = Array.isArray(orchCfg?.planners) ? orchCfg.planners : [];
+      const modelOpts = Array.isArray(latestSnap?.modelOptions) ? latestSnap.modelOptions : [];
+      const primaryOrchId = String(orchCfg?.orchestratorModelId || 'gemini-pro-orchestrator-neon');
+
+      for (const p of planners) {
+        if (!p || !p.label || !(Number(p.value) > 0)) continue;
+        const shortName = String(p.label || '')
+          .replace(/^Gemini\s+4\s+/i, '')
+          .replace(/^Claude\s+/i, '')
+          .replace(/\(XHigh\)/i, '(Extra High)')
+          .trim();
+        const disp = 'Orchestrator · ' + shortName;
+        pushItem({
+          label: disp,
+          modelId: primaryOrchId,
+          orchestrator: true,
+          plannerModelId: String(p.modelId || ''),
+          plannerLabel: String(p.label || ''),
+          plannerValue: Number(p.value)
+        }, disp);
+      }
+
+      for (const m of modelOpts) {
+        if (!m || !m.label) continue;
+        if (/orchestrator/i.test((m.modelId || '') + ' ' + (m.label || '')) && planners.length > 0) continue;
+        pushItem({
+          label: String(m.label || ''),
+          modelId: String(m.modelId || ''),
+          orchestrator: false
+        }, String(m.label || m.modelId));
+      }
+
+      if (savedSpec && typeof savedSpec === 'object') {
+        const sk = buildRemoteNewChatModelKey(savedSpec);
+        if (sk && !seen.has(sk)) {
+          pushItem(savedSpec, savedSpec.label || savedSpec.plannerLabel || savedSpec.modelId);
+        }
+      }
+
+      rsetNewChatModelSpecMap.clear();
+      sel.innerHTML = '<option value="">跟随客户端默认 · 不指定</option>';
+      for (const it of items) {
+        rsetNewChatModelSpecMap.set(it.key, it.spec);
+        const opt = document.createElement('option');
+        opt.value = it.key;
+        opt.textContent = it.text;
+        sel.appendChild(opt);
+      }
+      const savedKey = buildRemoteNewChatModelKey(savedSpec);
+      sel.value = savedKey && rsetNewChatModelSpecMap.has(savedKey) ? savedKey : '';
+    }
+
     function syncRemoteSettingsModalUi() {
       const modal = $('remote-settings-modal');
       if (!modal) return;
@@ -2859,10 +2991,26 @@
       if (longFoldCb) longFoldCb.checked = srvUi.longFold !== false;
       const searchCb = $('rset-sync-transcript-search');
       if (searchCb) searchCb.checked = srvUi.transcriptSearch !== false;
+      const projGroupsCb = $('rset-sync-project-groups');
+      if (projGroupsCb) projGroupsCb.checked = (srvUi.enableProjectGroups === true) || (srvUi.enableProjectGroups === undefined && latestSnap?.enableProjectGroups === true);
+      const convFoldersCb = $('rset-sync-conv-folders');
+      if (convFoldersCb) convFoldersCb.checked = (srvUi.enableConversationFolders === true) || (srvUi.enableConversationFolders === undefined && latestSnap?.enableConversationFolders === true);
       const autoCompactCb = $('rset-sync-auto-compact');
       if (autoCompactCb) autoCompactCb.checked = srvUi.autoCompact !== false;
       const autoAcceptCb = $('rset-sync-auto-accept');
       if (autoAcceptCb) autoAcceptCb.checked = srvUi.autoAccept === true;
+
+      const newChatPolicy = srvUi.newChatModelPolicy === 'inherit' ? 'inherit' : 'preset';
+      modal.querySelectorAll('[data-rset-new-chat-policy]').forEach((btn) => {
+        const active = btn.getAttribute('data-rset-new-chat-policy') === newChatPolicy;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      const newChatModelRow = $('rset-new-chat-model-row');
+      if (newChatModelRow) newChatModelRow.hidden = newChatPolicy === 'inherit';
+      const useCurModelBtn = $('rset-new-chat-model-use-current');
+      if (useCurModelBtn) useCurModelBtn.hidden = newChatPolicy === 'inherit';
+      renderRemoteNewChatModelOptions(srvUi.newChatDefaultModel || null);
 
       const wSum = (typeof getLatestWaitqSummary === 'function' ? getLatestWaitqSummary() : null) || latestSnap?.waitQueueSummary || remoteSettingsServerData?.waitQueueSummary || null;
       const wBadge = $('rset-waitq-badge');
@@ -3204,6 +3352,24 @@
       const checked = Boolean(e.target?.checked);
       void postRemoteSettingsPatch({ uiPreferences: { transcriptSearch: checked } }, checked ? '已开启侧边栏全文检索（双端同步）' : '已关闭侧边栏全文检索（双端同步）');
     });
+    $('rset-sync-project-groups')?.addEventListener('change', (e) => {
+      const checked = Boolean(e.target?.checked);
+      if (latestSnap && typeof latestSnap === 'object') latestSnap.enableProjectGroups = checked;
+      if (remoteSettingsServerData?.uiPreferences) remoteSettingsServerData.uiPreferences.enableProjectGroups = checked;
+      if (typeof syncRemoteSidebarOrgFromSnap === 'function') syncRemoteSidebarOrgFromSnap(latestSnap || { enableProjectGroups: checked });
+      if (checked && typeof hydrateRemoteProjectGroups === 'function') void hydrateRemoteProjectGroups();
+      if (latestSnap && typeof renderConversationList === 'function') renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+      void postRemoteSettingsPatch({ uiPreferences: { enableProjectGroups: checked } }, checked ? '已开启项目分组管理（双端同步）' : '已关闭项目分组管理（双端同步）');
+    });
+    $('rset-sync-conv-folders')?.addEventListener('change', (e) => {
+      const checked = Boolean(e.target?.checked);
+      if (latestSnap && typeof latestSnap === 'object') latestSnap.enableConversationFolders = checked;
+      if (remoteSettingsServerData?.uiPreferences) remoteSettingsServerData.uiPreferences.enableConversationFolders = checked;
+      if (typeof syncRemoteSidebarOrgFromSnap === 'function') syncRemoteSidebarOrgFromSnap(latestSnap || { enableConversationFolders: checked });
+      if (checked && typeof hydrateRemoteConvFolders === 'function') void hydrateRemoteConvFolders();
+      if (latestSnap && typeof renderConversationList === 'function') renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+      void postRemoteSettingsPatch({ uiPreferences: { enableConversationFolders: checked } }, checked ? '已开启跨项目对话文件夹（双端同步）' : '已关闭跨项目对话文件夹（双端同步）');
+    });
     $('rset-sync-auto-compact')?.addEventListener('change', (e) => {
       const checked = Boolean(e.target?.checked);
       void postRemoteSettingsPatch({ uiPreferences: { autoCompact: checked } }, checked ? '已开启 240K 自动压缩（双端同步）' : '已关闭 240K 自动压缩（双端同步）');
@@ -3211,6 +3377,48 @@
     $('rset-sync-auto-accept')?.addEventListener('change', (e) => {
       const checked = Boolean(e.target?.checked);
       void postRemoteSettingsPatch({ uiPreferences: { autoAccept: checked } }, checked ? '已开启自动确认安全操作（高危与提问卡仍拦截）' : '已关闭自动确认安全操作');
+    });
+    $('remote-settings-modal')?.addEventListener('click', (e) => {
+      const polBtn = e.target?.closest?.('[data-rset-new-chat-policy]');
+      if (!polBtn) return;
+      const nextPolicy = polBtn.getAttribute('data-rset-new-chat-policy') === 'inherit' ? 'inherit' : 'preset';
+      if (latestSnap && typeof latestSnap === 'object') latestSnap.newChatModelPolicy = nextPolicy;
+      if (remoteSettingsServerData?.uiPreferences) remoteSettingsServerData.uiPreferences.newChatModelPolicy = nextPolicy;
+      syncRemoteSettingsModalUi();
+      void postRemoteSettingsPatch(
+        { uiPreferences: { newChatModelPolicy: nextPolicy } },
+        nextPolicy === 'inherit' ? '新对话已设为：继承上个对话模型（双端同步）' : '新对话已设为：使用设定默认方案（双端同步）'
+      );
+    });
+    $('rset-new-chat-default-model')?.addEventListener('change', (e) => {
+      const key = String(e.target?.value || '').trim();
+      const spec = key ? (rsetNewChatModelSpecMap.get(key) || null) : null;
+      if (latestSnap && typeof latestSnap === 'object') latestSnap.newChatDefaultModel = spec;
+      if (remoteSettingsServerData?.uiPreferences) remoteSettingsServerData.uiPreferences.newChatDefaultModel = spec;
+      void postRemoteSettingsPatch(
+        { uiPreferences: { newChatDefaultModel: spec } },
+        spec ? ('默认模型已设为：' + (spec.label || spec.modelId) + '（双端同步）') : '已设为跟随客户端默认（双端同步）'
+      );
+    });
+    $('rset-new-chat-model-use-current')?.addEventListener('click', () => {
+      const curSpec = extractRemoteSnapModelSpec(latestSnap);
+      if (!curSpec) {
+        showToast('当前未处于已有对话，请先打开一个对话或直接从下拉框选择');
+        return;
+      }
+      if (latestSnap && typeof latestSnap === 'object') {
+        latestSnap.newChatModelPolicy = 'preset';
+        latestSnap.newChatDefaultModel = curSpec;
+      }
+      if (remoteSettingsServerData?.uiPreferences) {
+        remoteSettingsServerData.uiPreferences.newChatModelPolicy = 'preset';
+        remoteSettingsServerData.uiPreferences.newChatDefaultModel = curSpec;
+      }
+      syncRemoteSettingsModalUi();
+      void postRemoteSettingsPatch(
+        { uiPreferences: { newChatModelPolicy: 'preset', newChatDefaultModel: curSpec } },
+        '已将当前模型设为新对话默认（双端同步）'
+      );
     });
     $('rset-waitq-toggle-btn')?.addEventListener('click', async () => {
       const wSum = (typeof getLatestWaitqSummary === 'function' ? getLatestWaitqSummary() : null) || latestSnap?.waitQueueSummary || remoteSettingsServerData?.waitQueueSummary || null;

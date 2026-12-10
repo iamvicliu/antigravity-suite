@@ -47,6 +47,7 @@
       const availTotalH = (vvH > 0 && appRectH > 0) ? Math.min(vvH, appRectH) : (vvH || appRectH || Number(window.innerHeight) || 0);
       if (!(availTotalH > 0)) return kbActive ? 96 : 148;
       const topbarH = readRectH(document.querySelector?.('.topbar'));
+      const archivedH = readRectH($('archived-banner'));
       const connH = readRectH($('conn-banner'));
       const quickBarH = !kbActive ? readRectH($('quick-bar')) : 0;
       const attachH = readRectH($('attach-hint'));
@@ -55,7 +56,7 @@
       const qH = readRectH($('queue-dock'));
       const toolbarH = readRectH(document.querySelector?.('.composer-toolbar')) || 40;
       const chromeReserve = kbActive ? 46 : 52;
-      const budget = Math.floor(availTotalH - topbarH - connH - quickBarH - attachH - quoteH - apH - qH - toolbarH - chromeReserve);
+      const budget = Math.floor(availTotalH - topbarH - archivedH - connH - quickBarH - attachH - quoteH - apH - qH - toolbarH - chromeReserve);
       return Math.max(44, Math.min(148, budget));
     }
 

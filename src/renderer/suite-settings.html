@@ -185,8 +185,12 @@
               <input id="set-feat-chatnav" type="checkbox" class="settings-checkbox" checked />
             </label>
             <label class="settings-feature-item">
-              <span class="settings-feature-name">左侧：自定义文件夹</span>
-              <input id="set-feat-folders" type="checkbox" class="settings-checkbox" checked />
+              <span class="settings-feature-name">左侧：项目分组管理</span>
+              <input id="set-feat-proj-groups" type="checkbox" class="settings-checkbox" />
+            </label>
+            <label class="settings-feature-item">
+              <span class="settings-feature-name">左侧：对话文件夹</span>
+              <input id="set-feat-folders" type="checkbox" class="settings-checkbox" />
             </label>
           </div>
         </div>
@@ -305,6 +309,37 @@
           <div class="qp-footer">
             <span id="quick-prompts-status" class="qp-status" role="status"></span>
             <button id="btn-save-quick-prompts" class="term-action-btn" type="button">保存快捷提示词</button>
+          </div>
+        </div>
+
+        <div id="settings-card-new-chat-model" class="settings-card-box">
+          <div class="settings-card-hdr">
+            <span class="settings-card-title">新对话默认模型</span>
+            <button id="btn-new-chat-model-use-current" class="switch-pill-btn" type="button" title="将当前对话使用的模型设为新对话默认模型方案">设为当前模型</button>
+          </div>
+          <div class="settings-card-desc">控制桌面端与手机远程新建对话时的默认模型；各已有对话始终保留各自的模型选择，配置双端同步。</div>
+          <div class="settings-pref-list">
+            <div class="settings-pref-row">
+              <div class="settings-pref-meta">
+                <span class="settings-pref-name">新对话模型策略</span>
+                <span class="settings-pref-desc">默认按下方设定的模型方案启动新对话；切换为「继承上一个对话」则自动沿用上一个对话的模型</span>
+              </div>
+              <div class="source-switch-bar" role="group" aria-label="新对话模型策略">
+                <button id="set-new-chat-policy-preset" class="switch-pill-btn active" type="button">按设定模型方案（默认）</button>
+                <button id="set-new-chat-policy-inherit" class="switch-pill-btn" type="button">继承上一个对话</button>
+              </div>
+            </div>
+            <div id="set-new-chat-default-model-row" class="settings-pref-row">
+              <div class="settings-pref-meta">
+                <span class="settings-pref-name">默认模型方案</span>
+                <span class="settings-pref-desc">选择新对话默认使用的模型或 Orchestrator 编排档位；选「跟随客户端默认」则不干预</span>
+              </div>
+              <div class="settings-select-wrap">
+                <select id="set-new-chat-default-model" class="settings-select" aria-label="新对话默认模型方案">
+                  <option value="">跟随客户端默认 · 不指定</option>
+                </select>
+              </div>
+            </div>
           </div>
         </div>
 

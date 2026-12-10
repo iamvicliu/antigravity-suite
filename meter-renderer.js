@@ -2108,6 +2108,68 @@
     #auto-update-setting-row {
       display: none !important;
     }
+
+    /* 按项目统计 Token 视图 */
+    .proj-usage-toolbar{
+      display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;
+    }
+    .proj-usage-toolbar-right{display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end;min-width:220px}
+    .proj-search-input{max-width:200px;min-width:130px;padding:4px 8px;font-size:11.5px;height:26px;box-sizing:border-box}
+    .proj-summary-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+    .proj-usage-list{display:flex;flex-direction:column;gap:7px;max-height:360px;overflow-y:auto;padding-right:2px}
+    .proj-usage-empty{
+      padding:24px 12px;text-align:center;font-size:12px;color:var(--ag-text-muted);
+      background:var(--ag-bg-card);border:1px solid var(--ag-border-card);border-radius:8px;
+    }
+    .proj-usage-card{
+      background:var(--ag-bg-card);border:1px solid var(--ag-border-card);border-radius:8px;overflow:hidden;
+      transition:border-color .15s ease;
+    }
+    .proj-usage-card.is-expanded{border-color:var(--ag-accent-border,rgba(167,139,250,0.34))}
+    .proj-usage-row{
+      appearance:none;width:100%;text-align:left;border:0;background:transparent;color:inherit;
+      padding:9px 11px;cursor:pointer;display:block;font-family:inherit;
+    }
+    .proj-usage-row:hover{background:var(--ag-bg-subcard)}
+    .proj-usage-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px}
+    .proj-usage-name{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;font-weight:600;color:var(--ag-text-primary)}
+    .proj-usage-name-txt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .proj-usage-caret{color:var(--ag-text-muted);font-size:11px;flex-shrink:0}
+    .proj-usage-val{font-weight:700;color:var(--ag-text-primary);font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0}
+    .proj-usage-val small{font-weight:500;color:var(--ag-text-muted);font-size:11px}
+    .proj-usage-row-sub{font-size:11px;color:var(--ag-text-secondary);margin-top:4px;font-variant-numeric:tabular-nums}
+    .proj-usage-meter{height:4px;border-radius:999px;background:var(--ag-bg-subcard);overflow:hidden;margin-top:6px}
+    .proj-usage-meter-fill{
+      height:100%;border-radius:999px;
+      background:var(--ag-custom-token-accent,var(--ag-token-accent-default,#a78bfa));
+    }
+    .proj-usage-badge{
+      display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;
+      background:var(--ag-accent-bg,rgba(167,139,250,0.14));
+      border:1px solid var(--ag-accent-border,rgba(167,139,250,0.34));
+      color:var(--ag-custom-token-accent,var(--ag-token-accent-default,#a78bfa));
+      white-space:nowrap;flex-shrink:0;
+    }
+    .proj-usage-convs{
+      border-top:1px solid var(--ag-border-subcard);background:var(--ag-bg-subcard);
+      padding:7px 10px;display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto;
+    }
+    .proj-usage-conv-row{
+      padding:6px 8px;border-radius:6px;background:var(--ag-bg-card);border:1px solid var(--ag-border-card);
+    }
+    .proj-usage-conv-top{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px}
+    .proj-usage-conv-title{font-weight:600;color:var(--ag-text-primary);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .proj-usage-conv-val{font-weight:700;color:var(--ag-text-primary);font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0}
+    .proj-usage-conv-meta{
+      display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;
+      font-size:10.5px;color:var(--ag-text-muted);margin-top:3px;font-variant-numeric:tabular-nums;
+    }
+    .proj-usage-conv-badges{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+    .proj-usage-more-btn{
+      appearance:none;width:100%;border:1px dashed var(--ag-accent-border,rgba(167,139,250,0.34));
+      border-radius:6px;background:transparent;padding:5px 8px;font-size:11px;font-weight:600;cursor:pointer;
+      color:var(--ag-custom-token-accent,var(--ag-token-accent-default,#a78bfa));
+    }
 /* ==================== 统一设置面板 (#panel-settings) ==================== */
     #badge-settings{
       position:relative;
@@ -3672,6 +3734,7 @@
         </div>
         <div class="view-switch-bar">
           <button id="tok-view-tokens" class="switch-pill-btn active" type="button">Token 统计</button>
+          <button id="tok-view-projects" class="switch-pill-btn" type="button">按项目</button>
           <button id="tok-view-cost" class="switch-pill-btn" type="button">API 参考金额</button>
         </div>
       </div>
@@ -4331,6 +4394,42 @@
         </div>
       </div>
       </div><!-- end #tokens-main-view -->
+
+      <!-- 按项目统计 Token 消耗视图（含归档对话登记与展开明细） -->
+      <div id="projects-usage-view" style="display:none">
+        <div class="proj-usage-toolbar">
+          <div class="source-switch-bar" role="tablist" aria-label="项目统计时间范围">
+            <button id="proj-range-all" class="switch-pill-btn active" data-proj-range="all" type="button">全部</button>
+            <button id="proj-range-month" class="switch-pill-btn" data-proj-range="month" type="button">本月</button>
+            <button id="proj-range-week7" class="switch-pill-btn" data-proj-range="week7" type="button">近 7 天</button>
+            <button id="proj-range-today" class="switch-pill-btn" data-proj-range="today" type="button">今日</button>
+          </div>
+          <div class="proj-usage-toolbar-right">
+            <button id="proj-toggle-archived" class="switch-pill-btn active" type="button" aria-pressed="true">含归档对话</button>
+            <input id="proj-search-input" class="settings-input proj-search-input" type="search" placeholder="筛选项目或对话…" aria-label="筛选项目或对话" />
+          </div>
+        </div>
+        <div id="proj-summary-cards" class="proj-summary-cards">
+          <div class="t-card">
+            <div class="t-card-lbl"><span>范围合计 Token</span><span id="proj-sum-range-tag" style="color:var(--ag-text-muted)">全量历史</span></div>
+            <div class="t-card-val" id="proj-sum-tokens">--</div>
+            <div class="t-card-sub" id="proj-sum-cost">含缓存读取</div>
+          </div>
+          <div class="t-card">
+            <div class="t-card-lbl"><span>统计项目数</span><span style="color:var(--ag-text-muted)">项目</span></div>
+            <div class="t-card-val" id="proj-sum-projects">--</div>
+            <div class="t-card-sub" id="proj-sum-projects-sub">含已归档项目</div>
+          </div>
+          <div class="t-card">
+            <div class="t-card-lbl"><span>登记对话数</span><span style="color:var(--ag-text-muted)">会话</span></div>
+            <div class="t-card-val" id="proj-sum-convs">--</div>
+            <div class="t-card-sub" id="proj-sum-convs-sub">含归档对话</div>
+          </div>
+        </div>
+        <div id="proj-usage-list" class="proj-usage-list">
+          <div class="proj-usage-empty">正在统计各项目（含归档对话）Token 用量…</div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -4605,8 +4704,12 @@
               <input id="set-feat-chatnav" type="checkbox" class="settings-checkbox" checked />
             </label>
             <label class="settings-feature-item">
-              <span class="settings-feature-name">左侧：自定义文件夹</span>
-              <input id="set-feat-folders" type="checkbox" class="settings-checkbox" checked />
+              <span class="settings-feature-name">左侧：项目分组管理</span>
+              <input id="set-feat-proj-groups" type="checkbox" class="settings-checkbox" />
+            </label>
+            <label class="settings-feature-item">
+              <span class="settings-feature-name">左侧：对话文件夹</span>
+              <input id="set-feat-folders" type="checkbox" class="settings-checkbox" />
             </label>
           </div>
         </div>
@@ -4725,6 +4828,37 @@
           <div class="qp-footer">
             <span id="quick-prompts-status" class="qp-status" role="status"></span>
             <button id="btn-save-quick-prompts" class="term-action-btn" type="button">保存快捷提示词</button>
+          </div>
+        </div>
+
+        <div id="settings-card-new-chat-model" class="settings-card-box">
+          <div class="settings-card-hdr">
+            <span class="settings-card-title">新对话默认模型</span>
+            <button id="btn-new-chat-model-use-current" class="switch-pill-btn" type="button" title="将当前对话使用的模型设为新对话默认模型方案">设为当前模型</button>
+          </div>
+          <div class="settings-card-desc">控制桌面端与手机远程新建对话时的默认模型；各已有对话始终保留各自的模型选择，配置双端同步。</div>
+          <div class="settings-pref-list">
+            <div class="settings-pref-row">
+              <div class="settings-pref-meta">
+                <span class="settings-pref-name">新对话模型策略</span>
+                <span class="settings-pref-desc">默认按下方设定的模型方案启动新对话；切换为「继承上一个对话」则自动沿用上一个对话的模型</span>
+              </div>
+              <div class="source-switch-bar" role="group" aria-label="新对话模型策略">
+                <button id="set-new-chat-policy-preset" class="switch-pill-btn active" type="button">按设定模型方案（默认）</button>
+                <button id="set-new-chat-policy-inherit" class="switch-pill-btn" type="button">继承上一个对话</button>
+              </div>
+            </div>
+            <div id="set-new-chat-default-model-row" class="settings-pref-row">
+              <div class="settings-pref-meta">
+                <span class="settings-pref-name">默认模型方案</span>
+                <span class="settings-pref-desc">选择新对话默认使用的模型或 Orchestrator 编排档位；选「跟随客户端默认」则不干预</span>
+              </div>
+              <div class="settings-select-wrap">
+                <select id="set-new-chat-default-model" class="settings-select" aria-label="新对话默认模型方案">
+                  <option value="">跟随客户端默认 · 不指定</option>
+                </select>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -9296,14 +9430,212 @@ function closeAllDropdowns(exceptWrap = null) {
       ANTIGRAVITY_TOKEN_DATA.dailyMap = srcMap;
       renderActiveHeatView(true);
       renderActiveCostEstimateView();
+      renderProjectUsageView();
     }
   }
   el('src-tab-all')?.addEventListener('click', () => switchTokenSource('all'));
   el('src-tab-desktop')?.addEventListener('click', () => switchTokenSource('desktop'));
   el('src-tab-cli')?.addEventListener('click', () => switchTokenSource('cli'));
 
-  // 视图切换（Token 统计 / API 等值估算）
+  // 视图切换（Token 统计 / 按项目 / API 等值估算）
   let activeTokenView = 'tokens';
+  let activeProjectRange = 'all';
+  let includeArchivedProjects = true;
+  let projectSearchQuery = '';
+  const expandedProjectUsageIds = new Set();
+  const expandedProjectConvShowAll = new Set();
+
+  function escProjHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function fmtProjNumShort(n) {
+    const v = Number(n) || 0;
+    if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+    if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+    return String(Math.round(v));
+  }
+
+  function fmtProjCostShort(usd) {
+    const n = Number(usd) || 0;
+    if (!(n > 0)) return '';
+    return n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`;
+  }
+
+  function renderProjectUsageView() {
+    const listEl = el('proj-usage-list');
+    if (!listEl) return;
+
+    const pu = ANTIGRAVITY_TOKEN_DATA.projectUsage || ANTIGRAVITY_TOKEN_DATA.rawPayload?.projectUsage || null;
+    const rawProjects = Array.isArray(pu?.projects) ? pu.projects : [];
+    const src = (activeTokenSource === 'desktop' || activeTokenSource === 'cli') ? activeTokenSource : 'all';
+    const rKey = (activeProjectRange === 'month' || activeProjectRange === 'week7' || activeProjectRange === 'today') ? activeProjectRange : 'all';
+    const query = String(projectSearchQuery || '').trim().toLowerCase();
+    const rangeTagMap = { all: '全量历史', month: '本月', week7: '近 7 天', today: '今日' };
+    const showCost = typeof suiteEnhancerPrefs !== 'undefined' ? (suiteEnhancerPrefs?.showApiReferenceCost !== false) : true;
+
+    if (el('proj-sum-range-tag')) el('proj-sum-range-tag').textContent = rangeTagMap[rKey] || '全量历史';
+    for (const rk of ['all', 'month', 'week7', 'today']) {
+      setPillActive(el(`proj-range-${rk}`), rKey === rk);
+    }
+    const archBtn = el('proj-toggle-archived');
+    if (archBtn) {
+      setPillActive(archBtn, includeArchivedProjects);
+      archBtn.setAttribute?.('aria-pressed', includeArchivedProjects ? 'true' : 'false');
+    }
+
+    let grandTotal = 0;
+    let totalConvs = 0;
+    let totalArchConvs = 0;
+    let archProjCount = 0;
+    const projects = [];
+
+    for (const proj of rawProjects) {
+      if (!proj) continue;
+      const projNameLower = String(proj.name || '').toLowerCase();
+      const projMatchesQuery = !query || projNameLower.includes(query);
+      const convList = [];
+      let pTotal = 0, pInput = 0, pCache = 0, pOutput = 0, pSteps = 0, pCost = 0, pArch = 0;
+
+      for (const conv of (Array.isArray(proj.conversations) ? proj.conversations : [])) {
+        if (!conv) continue;
+        if (src !== 'all' && conv.source !== src) continue;
+        const isArch = Boolean(conv.archived || proj.archived);
+        if (!includeArchivedProjects && isArch) continue;
+        if (query && !projMatchesQuery && !String(conv.title || '').toLowerCase().includes(query)) continue;
+        const stats = conv.ranges?.[rKey];
+        const tot = Number(stats?.total || 0);
+        if (tot <= 0) continue;
+
+        const inp = Number(stats?.input || 0);
+        const ca = Number(stats?.cache || 0);
+        const outp = Number(stats?.output || 0);
+        const steps = Number(stats?.steps || 0);
+        const costUSD = Number(stats?.costUSD || 0);
+
+        pTotal += tot;
+        pInput += inp;
+        pCache += ca;
+        pOutput += outp;
+        pSteps += steps;
+        pCost += costUSD;
+        if (isArch) pArch += 1;
+
+        convList.push({
+          id: conv.id,
+          title: conv.title || `对话 ${String(conv.id || '').slice(0, 8)}`,
+          source: conv.source === 'cli' ? 'cli' : 'desktop',
+          archived: isArch,
+          subagentCount: Number(conv.subagentCount || 0),
+          lastActiveDate: conv.lastActiveDate || '',
+          total: tot,
+          input: inp,
+          cache: ca,
+          output: outp,
+          steps,
+          costUSD
+        });
+      }
+
+      if (pTotal <= 0 || !convList.length) continue;
+      convList.sort((a, b) => (b.total - a.total) || String(b.lastActiveDate || '').localeCompare(String(a.lastActiveDate || '')));
+      grandTotal += pTotal;
+      totalConvs += convList.length;
+      totalArchConvs += pArch;
+      if (proj.archived) archProjCount += 1;
+      projects.push({
+        id: proj.id,
+        name: proj.name || proj.id,
+        archived: Boolean(proj.archived),
+        total: pTotal,
+        input: pInput,
+        cache: pCache,
+        output: pOutput,
+        steps: pSteps,
+        costUSD: pCost,
+        archivedCount: pArch,
+        conversations: convList
+      });
+    }
+
+    projects.sort((a, b) => (b.total - a.total) || String(a.name || '').localeCompare(String(b.name || '')));
+    const totalCostUSD = projects.reduce((acc, p) => acc + p.costUSD, 0);
+
+    if (el('proj-sum-tokens')) el('proj-sum-tokens').textContent = fmtProjNumShort(grandTotal);
+    if (el('proj-sum-cost')) {
+      el('proj-sum-cost').textContent = showCost && totalCostUSD > 0
+        ? `API 折算 ≈ ${fmtProjCostShort(totalCostUSD)}`
+        : `${grandTotal.toLocaleString('en-US')} Tokens`;
+    }
+    if (el('proj-sum-projects')) el('proj-sum-projects').textContent = String(projects.length);
+    if (el('proj-sum-projects-sub')) {
+      el('proj-sum-projects-sub').textContent = archProjCount > 0 ? `含 ${archProjCount} 个已归档项目` : '含活跃与历史项目';
+    }
+    if (el('proj-sum-convs')) el('proj-sum-convs').textContent = String(totalConvs);
+    if (el('proj-sum-convs-sub')) {
+      el('proj-sum-convs-sub').textContent = includeArchivedProjects ? `含归档 ${totalArchConvs} 条` : '仅活跃对话';
+    }
+
+    if (!pu) {
+      listEl.innerHTML = '<div class="proj-usage-empty">正在读取各项目（含归档对话）Token 登记记录…</div>';
+      return;
+    }
+    if (!projects.length) {
+      listEl.innerHTML = '<div class="proj-usage-empty">当前筛选条件下暂无匹配的项目 Token 记录</div>';
+      return;
+    }
+
+    const maxProjTok = Math.max(1, projects[0].total);
+    listEl.innerHTML = projects.map((p) => {
+      const isExp = expandedProjectUsageIds.has(p.id) || Boolean(query && !String(p.name || '').toLowerCase().includes(query));
+      const sharePct = grandTotal > 0 ? ((p.total / grandTotal) * 100) : 0;
+      const shareText = sharePct >= 1 ? `${Math.round(sharePct)}%` : (sharePct > 0 ? '<1%' : '0%');
+      const barW = Math.max(3, Math.round((p.total / maxProjTok) * 100));
+      const costSuffix = showCost && p.costUSD > 0 ? `<span data-cost-metric="true"> · 约 ${escProjHtml(fmtProjCostShort(p.costUSD))}</span>` : '';
+      const archBadge = p.archived ? '<span class="proj-usage-badge">已归档</span>' : '';
+      const subLineHtml = `入 ${escProjHtml(fmtProjNumShort(p.input))} · 缓 ${escProjHtml(fmtProjNumShort(p.cache))} · 出 ${escProjHtml(fmtProjNumShort(p.output))} · ${p.conversations.length} 对话${p.archivedCount > 0 ? ` (含归档 ${p.archivedCount})` : ''}${costSuffix}`;
+
+      let convsHtml = '';
+      if (isExp) {
+        const showAll = expandedProjectConvShowAll.has(p.id);
+        const limit = showAll ? p.conversations.length : 25;
+        const slice = p.conversations.slice(0, limit);
+        const maxConvTok = Math.max(1, p.conversations[0]?.total || 1);
+        convsHtml = '<div class="proj-usage-convs">' +
+          slice.map((c) => {
+            const cw = Math.max(3, Math.round((c.total / maxConvTok) * 100));
+            const tags = [];
+            if (c.archived) tags.push('<span class="proj-usage-badge">归档</span>');
+            if (c.source === 'cli') tags.push('<span class="proj-usage-badge">CLI</span>');
+            if (c.subagentCount > 0) tags.push(`<span class="proj-usage-badge">+${c.subagentCount}子代理</span>`);
+            const cCost = showCost && c.costUSD > 0 ? `<span data-cost-metric="true"> · ${escProjHtml(fmtProjCostShort(c.costUSD))}</span>` : '';
+            return '<div class="proj-usage-conv-row">' +
+              `<div class="proj-usage-conv-top"><span class="proj-usage-conv-title" title="${escProjHtml(c.title)}">${escProjHtml(c.title)}</span><span class="proj-usage-conv-val">${escProjHtml(fmtProjNumShort(c.total))}</span></div>` +
+              `<div class="proj-usage-conv-meta"><span class="proj-usage-conv-badges">${tags.join('')}${c.lastActiveDate ? `<span>${escProjHtml(c.lastActiveDate)}</span>` : ''}</span><span>入 ${escProjHtml(fmtProjNumShort(c.input))} · 缓 ${escProjHtml(fmtProjNumShort(c.cache))} · 出 ${escProjHtml(fmtProjNumShort(c.output))}${cCost}</span></div>` +
+              `<div class="proj-usage-meter"><div class="proj-usage-meter-fill" style="width:${cw}%"></div></div>` +
+            '</div>';
+          }).join('') +
+          (p.conversations.length > 25
+            ? `<button class="proj-usage-more-btn" type="button" data-proj-more="${escProjHtml(p.id)}">${showAll ? '收起部分对话' : `展开剩余 ${p.conversations.length - 25} 条对话`}</button>`
+            : '') +
+        '</div>';
+      }
+
+      return `<div class="proj-usage-card${isExp ? ' is-expanded' : ''}">` +
+        `<button class="proj-usage-row" type="button" data-proj-id="${escProjHtml(p.id)}" aria-expanded="${isExp ? 'true' : 'false'}">` +
+          `<div class="proj-usage-row-top"><span class="proj-usage-name"><span class="proj-usage-caret">${isExp ? '▾' : '▸'}</span><span class="proj-usage-name-txt">${escProjHtml(p.name)}</span>${archBadge}</span><span class="proj-usage-val">${escProjHtml(fmtProjNumShort(p.total))} <small>(${escProjHtml(shareText)})</small></span></div>` +
+          `<div class="proj-usage-row-sub">${subLineHtml}</div>` +
+          `<div class="proj-usage-meter"><div class="proj-usage-meter-fill" style="width:${barW}%"></div></div>` +
+        '</button>' +
+        convsHtml +
+      '</div>';
+    }).join('');
+  }
 
   // 费用面板紧凑摘要与展开详情切换
   let costDetailsExpanded = false;
@@ -9359,9 +9691,11 @@ function closeAllDropdowns(exceptWrap = null) {
     }
     el('plan-summary-price-badge')?.setAttribute?.('aria-expanded', 'false');
     setPillActive(el('tok-view-tokens'), v === 'tokens');
+    setPillActive(el('tok-view-projects'), v === 'projects');
     setPillActive(el('tok-view-cost'), v === 'cost');
     const costCard = el('cost-estimate-card');
     const tokensMain = el('tokens-main-view');
+    const projectsView = el('projects-usage-view');
     const statCards = el('token-stat-cards');
     const planBar = el('plan-summary-bar');
     const titleTokens = el('panel-tokens-title');
@@ -9375,9 +9709,18 @@ function closeAllDropdowns(exceptWrap = null) {
       tokensMain.style.display = v === 'tokens' ? 'block' : 'none';
       if (v === 'tokens') tokensMain.style.animation = 'agFadeIn .18s cubic-bezier(0.16,1,0.3,1)';
     }
+    if (projectsView) {
+      projectsView.style.display = v === 'projects' ? 'block' : 'none';
+      if (v === 'projects') {
+        projectsView.style.animation = 'agFadeIn .18s cubic-bezier(0.16,1,0.3,1)';
+        renderProjectUsageView();
+      }
+    }
     if (statCards) statCards.style.display = v === 'tokens' ? 'grid' : 'none';
     if (planBar) planBar.style.display = v === 'tokens' ? 'flex' : 'none';
-    if (titleTokens) titleTokens.textContent = v === 'cost' ? 'API 价格折算' : '本机已记录用量';
+    if (titleTokens) {
+      titleTokens.textContent = v === 'cost' ? 'API 价格折算' : (v === 'projects' ? '按项目统计 Token' : '本机已记录用量');
+    }
 
     if (pTokens) {
       const isCompact = v === 'cost' && !costDetailsExpanded;
@@ -9392,7 +9735,43 @@ function closeAllDropdowns(exceptWrap = null) {
     positionFloatingPanels();
   }
   el('tok-view-tokens')?.addEventListener('click', () => switchTokenView('tokens'));
+  el('tok-view-projects')?.addEventListener('click', () => switchTokenView('projects'));
   el('tok-view-cost')?.addEventListener('click', () => switchTokenView('cost'));
+  for (const rk of ['all', 'month', 'week7', 'today']) {
+    el(`proj-range-${rk}`)?.addEventListener('click', () => {
+      activeProjectRange = rk;
+      renderProjectUsageView();
+    });
+  }
+  el('proj-toggle-archived')?.addEventListener('click', () => {
+    includeArchivedProjects = !includeArchivedProjects;
+    renderProjectUsageView();
+  });
+  el('proj-search-input')?.addEventListener('input', (e) => {
+    projectSearchQuery = String(e?.target?.value || '');
+    renderProjectUsageView();
+  });
+  el('proj-usage-list')?.addEventListener('click', (e) => {
+    const moreBtn = e?.target?.closest?.('[data-proj-more]');
+    if (moreBtn) {
+      const pid = moreBtn.getAttribute('data-proj-more') || '';
+      if (pid) {
+        if (expandedProjectConvShowAll.has(pid)) expandedProjectConvShowAll.delete(pid);
+        else expandedProjectConvShowAll.add(pid);
+        renderProjectUsageView();
+      }
+      return;
+    }
+    const rowBtn = e?.target?.closest?.('[data-proj-id]');
+    if (rowBtn) {
+      const pid = rowBtn.getAttribute('data-proj-id') || '';
+      if (pid) {
+        if (expandedProjectUsageIds.has(pid)) expandedProjectUsageIds.delete(pid);
+        else expandedProjectUsageIds.add(pid);
+        renderProjectUsageView();
+      }
+    }
+  });
 
   // =========================================================================
   // 一键启动 CLI 模式（当前项目目录绑定 + 中文/空格路径兼容 + 错误提示）
@@ -10589,7 +10968,7 @@ function closeAllDropdowns(exceptWrap = null) {
     const incomingKeys = Object.keys(payload.dailyMap || {});
     const incomingTotal = Number(payload.summary?.grandTotalTokens) || incomingKeys.reduce((acc, k) => acc + (Number(payload.dailyMap[k]?.total) || 0), 0);
     const hasIncomingRefCost = Boolean(payload.referenceCost?.currentMonth?.totalCostUSD || payload.referenceCost?.all?.totalCostUSD);
-    const hasIncomingPayloadContent = incomingKeys.length > 0 || incomingTotal > 0 || hasIncomingRefCost;
+    const hasIncomingPayloadContent = incomingKeys.length > 0 || incomingTotal > 0 || hasIncomingRefCost || Boolean(payload.projectUsage?.projects?.length);
     if (hasExistingData && !hasIncomingPayloadContent && !payload.isAccountSwitched && !payload.forceReset) {
       return false;
     }
@@ -10612,9 +10991,11 @@ function closeAllDropdowns(exceptWrap = null) {
       ANTIGRAVITY_TOKEN_DATA.summary = normalized.summary;
       ANTIGRAVITY_TOKEN_DATA.referenceCost = normalized.referenceCost;
       ANTIGRAVITY_TOKEN_DATA.currentPeriod = normalized.currentPeriod;
+      ANTIGRAVITY_TOKEN_DATA.projectUsage = normalized.projectUsage || payload.projectUsage || null;
       if (normalized.firstUseDate) ANTIGRAVITY_TOKEN_DATA.firstUseDate = normalized.firstUseDate;
       if (normalized.updatedAt) ANTIGRAVITY_TOKEN_DATA.updatedAt = normalized.updatedAt;
     } else {
+      ANTIGRAVITY_TOKEN_DATA.projectUsage = payload.projectUsage || null;
       const newMap = {};
       if (payload.dailyMap && typeof payload.dailyMap === 'object') {
         for (const [dKey, rec] of Object.entries(payload.dailyMap)) {
@@ -10807,6 +11188,7 @@ function closeAllDropdowns(exceptWrap = null) {
 
     computeTimelineWindow();
     renderActiveHeatView(true);
+    renderProjectUsageView();
     return true;
   }
 
@@ -10885,7 +11267,10 @@ function closeAllDropdowns(exceptWrap = null) {
           };
         }
         if (typeof applyHostUiPreferences === 'function' && settingsRes.uiPreferences) {
-          applyHostUiPreferences(settingsRes.uiPreferences, { fromPoll: true });
+          applyHostUiPreferences(settingsRes.uiPreferences, {
+            fromPoll: true,
+            sidebarOrgFlags: settingsRes.sidebarOrgFlags || null
+          });
         }
       }
 
@@ -12738,6 +13123,8 @@ function shouldShowApiRefCost() {
   let uiLangDropdown = null;
   let uiCliModelDropdown = null;
   let uiCliMuxHostDropdown = null;
+  let uiNewChatModelDropdown = null;
+  const newChatModelOptionMap = new Map();
 
   const SUITE_EN_UI_DICT = {
     'Antigravity Suite 统一设置': 'Antigravity Suite Settings',
@@ -12764,6 +13151,19 @@ function shouldShowApiRefCost() {
     '在桌面端与手机远程详情面板中显示按公开 API 单价折算的参考金额（非订阅实付），关闭可隐藏全部估算金额': 'Displays public API price-equivalent reference costs (not actual subscription charges) in desktop and mobile remote detail panels; toggle off to hide all estimates',
     '桌面功能显示开关': 'Desktop Feature Toggles',
     '对话自动化与安全策略': 'Chat Automation & Safety',
+    '新对话默认模型': 'New Chat Default Model',
+    '设为当前模型': 'Use Current Model',
+    '已设为当前 ✓': 'Set to Current ✓',
+    '未检测到当前模型': 'No active model',
+    '将当前对话使用的模型设为新对话默认模型方案': 'Use the active conversation model as the default preset for new chats',
+    '控制桌面端与手机远程新建对话时的默认模型；各已有对话始终保留各自的模型选择，配置双端同步。': 'Controls which model new chats start with on both desktop and mobile remote; existing chats always keep their own selections (synced).',
+    '新对话模型策略': 'New Chat Model Policy',
+    '默认按下方设定的模型方案启动新对话；切换为「继承上一个对话」则自动沿用上一个对话的模型': 'Uses the configured model preset below by default; switch to Inherit Previous Chat to carry over the last conversation model.',
+    '按设定模型方案（默认）': 'Use Preset (Default)',
+    '继承上一个对话': 'Inherit Previous Chat',
+    '默认模型方案': 'Default Model Preset',
+    '选择新对话默认使用的模型或 Orchestrator 编排档位；选「跟随客户端默认」则不干预': 'Choose the default model or Orchestrator planner for new chats, or follow the client default.',
+    '跟随客户端默认 · 不指定': 'Follow Client Default · Unspecified',
     '自定义强调色与顶栏分项配色': 'Custom Accent & Topbar Colors',
     'macOS Dock 未读与状态提醒': 'macOS Dock Unread & Status Alerts',
     '测试提醒': 'Test Alert',
@@ -13261,7 +13661,9 @@ function shouldShowApiRefCost() {
     dockBadgeAutoClear: true,
     locale: 'zh-CN',
     capsuleLang: 'zh',
-    englishLabels: false
+    englishLabels: false,
+    newChatModelPolicy: 'preset',
+    newChatDefaultModel: null
   };
   const DEFAULT_SUITE_FEATURE_FLAGS = {
     showTopbarTokens: true,
@@ -13270,9 +13672,13 @@ function shouldShowApiRefCost() {
     showTopbarRemote: true,
     showQuickBar: true,
     showChatNav: true,
-    showSidebarFolders: true
+    showProjectGroups: false,
+    showSidebarFolders: false
   };
   let suiteFeatureFlags = { ...DEFAULT_SUITE_FEATURE_FLAGS };
+  let suiteSidebarFoldersExplicit = (() => {
+    try { return typeof localStorage !== 'undefined' && localStorage.getItem('ag_suite_sidebar_folders_explicit') === '1'; } catch { return false; }
+  })();
 
   const QUICK_POOL_GROUPS = [
     { id: 'daily', title: '🔥 日常高频与上下文', titleEn: '🔥 Daily & Context' },
@@ -13986,6 +14392,19 @@ function shouldShowApiRefCost() {
     if (lsEngLbl === '1' || lsEngLbl === '0') {
       suiteEnhancerPrefs.englishLabels = lsEngLbl === '1';
     }
+    const lsNewChatPolicy = localStorage?.getItem?.('ag_suite_new_chat_model_policy');
+    if (lsNewChatPolicy === 'inherit' || lsNewChatPolicy === 'preset') {
+      suiteEnhancerPrefs.newChatModelPolicy = lsNewChatPolicy;
+    }
+    const lsNewChatDefault = localStorage?.getItem?.('ag_suite_new_chat_default_model');
+    if (lsNewChatDefault) {
+      try {
+        const parsedDef = JSON.parse(lsNewChatDefault);
+        if (parsedDef && typeof parsedDef === 'object') {
+          suiteEnhancerPrefs.newChatDefaultModel = parsedDef;
+        }
+      } catch {}
+    }
     const lsFeatFlags = localStorage?.getItem?.('ag_suite_feature_flags');
     if (lsFeatFlags) {
       const parsedFeat = JSON.parse(lsFeatFlags);
@@ -14014,6 +14433,7 @@ function shouldShowApiRefCost() {
     try { uiCliModelDropdown = enhanceCustomSelect('set-cli-model-select'); } catch {}
     try { uiCliMuxHostDropdown = enhanceCustomSelect('set-cli-mux-host-select'); } catch {}
     try { uiLangDropdown = enhanceCustomSelect('set-ui-language-select'); } catch {}
+    try { uiNewChatModelDropdown = enhanceCustomSelect('set-new-chat-default-model'); } catch {}
   }
 
   function transplantConfigControlsOnce() {
@@ -14163,6 +14583,12 @@ function shouldShowApiRefCost() {
       localStorage?.setItem?.('__agy_ctx_lang__', curEntry.capsuleLang === 'en' ? 'en' : 'zh');
       localStorage?.setItem?.('antigravityHansLang', hansLangVal);
       localStorage?.setItem?.('antigravityHansEnglishLabels', suiteEnhancerPrefs.englishLabels ? '1' : '0');
+      localStorage?.setItem?.('ag_suite_new_chat_model_policy', suiteEnhancerPrefs.newChatModelPolicy === 'inherit' ? 'inherit' : 'preset');
+      if (suiteEnhancerPrefs.newChatDefaultModel && typeof suiteEnhancerPrefs.newChatDefaultModel === 'object') {
+        localStorage?.setItem?.('ag_suite_new_chat_default_model', JSON.stringify(suiteEnhancerPrefs.newChatDefaultModel));
+      } else {
+        localStorage?.removeItem?.('ag_suite_new_chat_default_model');
+      }
       localStorage?.setItem?.('ag_suite_feature_flags', JSON.stringify(suiteFeatureFlags));
       localStorage?.setItem?.('ag_suite_quick_pool', JSON.stringify(suiteQuickPool));
       if (suiteQuickPrompts === null) {
@@ -14199,7 +14625,10 @@ function shouldShowApiRefCost() {
             capsuleLang: curEntry.capsuleLang,
             hansCode: curEntry.hansCode,
             englishLabels: Boolean(suiteEnhancerPrefs.englishLabels),
+            newChatModelPolicy: suiteEnhancerPrefs.newChatModelPolicy === 'inherit' ? 'inherit' : 'preset',
+            newChatDefaultModel: suiteEnhancerPrefs.newChatDefaultModel ? { ...suiteEnhancerPrefs.newChatDefaultModel } : null,
             featureFlags: { ...suiteFeatureFlags },
+            sidebarFoldersExplicit: suiteSidebarFoldersExplicit,
             quickPool: { ...suiteQuickPool },
             quickPrompts: suiteQuickPrompts ? suiteQuickPrompts.map(item => ({ ...item })) : null
           }
@@ -14365,6 +14794,7 @@ function shouldShowApiRefCost() {
       try { uiCliModelDropdown?.refresh?.(); } catch {}
       try { uiCliMuxHostDropdown?.refresh?.(); } catch {}
       try { uiLangDropdown?.refresh?.(); } catch {}
+      try { uiNewChatModelDropdown?.refresh?.(); } catch {}
       if (!isZh) ensureSuiteShadowObserver(true);
     } finally {
       suiteTranslateApplying = false;
@@ -14393,6 +14823,143 @@ function shouldShowApiRefCost() {
     }
     sel.value = suiteEnhancerPrefs.locale || 'zh-CN';
     uiLangDropdown?.refresh?.();
+  }
+
+  function normalizeSuiteNewChatPolicy(raw) {
+    const val = String(raw || '').trim().toLowerCase();
+    return val === 'inherit' || val === 'inherit_last' ? 'inherit' : 'preset';
+  }
+
+  function sanitizeSuiteNewChatModelSpec(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const label = String(raw.label || raw.model || '').trim().slice(0, 120);
+    const modelId = String(raw.modelId || raw.selectedModelId || '').trim().slice(0, 120);
+    const plannerModelId = String(raw.plannerModelId || '').trim().slice(0, 120);
+    const plannerLabel = String(raw.plannerLabel || '').trim().slice(0, 120);
+    const rawVal = Number(raw.plannerValue || 0);
+    const plannerValue = Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal) : 0;
+    const effortKey = String(raw.effortKey || '').trim().toLowerCase().slice(0, 16);
+    const orchestrator = Boolean(raw.orchestrator === true || plannerModelId || plannerLabel || plannerValue > 0);
+    if (!label && !modelId && !plannerModelId && !plannerLabel && plannerValue <= 0) return null;
+    return {
+      ...(label ? { label } : {}),
+      ...(modelId ? { modelId } : {}),
+      orchestrator,
+      ...(orchestrator && plannerModelId ? { plannerModelId } : {}),
+      ...(orchestrator && plannerLabel ? { plannerLabel } : {}),
+      ...(orchestrator && plannerValue > 0 ? { plannerValue } : {}),
+      ...(orchestrator && effortKey ? { effortKey } : {})
+    };
+  }
+
+  function buildSuiteNewChatModelKey(spec) {
+    const clean = sanitizeSuiteNewChatModelSpec(spec);
+    if (!clean) return '';
+    if (clean.orchestrator) {
+      return `orch:${clean.plannerModelId || ''}:${clean.plannerValue || 0}:${clean.modelId || ''}`;
+    }
+    return `model:${clean.modelId || clean.label || ''}`;
+  }
+
+  const SUITE_FALLBACK_NEW_CHAT_MODELS = [
+    { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', orchestrator: false },
+    { label: 'Gemini 4 Neon (Extra High)', modelId: 'gemini-4-neon-xhigh', orchestrator: false },
+    { label: 'Gemini 4 Carbon (High)', modelId: 'gemini-4-carbon-high', orchestrator: false },
+    { label: 'Gemini 4 Argon (High)', modelId: 'gemini-4-argon-high', orchestrator: false },
+    { label: 'Gemini 3.8 Flash (High)', modelId: 'gemini-3.8-flash-high', orchestrator: false },
+    { label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium', orchestrator: false },
+    { label: 'Claude Sonnet 5.5 (High)', modelId: 'claude-sonnet-5-5-high', orchestrator: false }
+  ];
+
+  function syncNewChatModelControls() {
+    const policy = normalizeSuiteNewChatPolicy(suiteEnhancerPrefs.newChatModelPolicy);
+    suiteEnhancerPrefs.newChatModelPolicy = policy;
+    const isInherit = policy === 'inherit';
+    setPillActive(el('set-new-chat-policy-preset'), !isInherit);
+    setPillActive(el('set-new-chat-policy-inherit'), isInherit);
+    const modelRow = el('set-new-chat-default-model-row');
+    if (modelRow) modelRow.style.display = isInherit ? 'none' : '';
+    const useCurBtn = el('btn-new-chat-model-use-current');
+    if (useCurBtn) useCurBtn.style.display = isInherit ? 'none' : '';
+
+    const sel = el('set-new-chat-default-model');
+    if (!sel || !sel.options || typeof document?.createElement !== 'function') return;
+
+    const meta = (typeof window !== 'undefined' && window.__AGEnhancer?.getModelSelectionMeta)
+      ? window.__AGEnhancer.getModelSelectionMeta()
+      : null;
+
+    const items = [];
+    const seenKeys = new Set();
+    const pushItem = (spec, displayText) => {
+      const clean = sanitizeSuiteNewChatModelSpec(spec);
+      if (!clean) return;
+      const key = buildSuiteNewChatModelKey(clean);
+      if (!key || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      items.push({ key, spec: clean, text: displayText || clean.label || clean.modelId || key });
+    };
+
+    const orchCfg = meta?.orchestratorConfig;
+    const rawPlanners = Array.isArray(orchCfg?.planners) ? orchCfg.planners : [];
+    const rawModelOpts = Array.isArray(meta?.modelOptions) ? meta.modelOptions : [];
+    const primaryOrchId = String(orchCfg?.orchestratorModelId || 'gemini-pro-orchestrator-neon');
+
+    for (const p of rawPlanners) {
+      if (!p || !p.label || !(Number(p.value) > 0)) continue;
+      const shortName = String(p.label || '')
+        .replace(/^Gemini\s+4\s+/i, '')
+        .replace(/^Claude\s+/i, '')
+        .replace(/\(XHigh\)/i, '(Extra High)')
+        .trim();
+      const disp = `Orchestrator · ${shortName}`;
+      pushItem({
+        label: disp,
+        modelId: primaryOrchId,
+        orchestrator: true,
+        plannerModelId: String(p.modelId || ''),
+        plannerLabel: String(p.label || ''),
+        plannerValue: Number(p.value)
+      }, disp);
+    }
+
+    for (const m of rawModelOpts) {
+      if (!m || !m.label) continue;
+      if (/orchestrator/i.test(`${m.modelId || ''} ${m.label || ''}`) && rawPlanners.length > 0) continue;
+      pushItem({
+        label: String(m.label || ''),
+        modelId: String(m.modelId || ''),
+        orchestrator: false
+      }, String(m.label || m.modelId));
+    }
+
+    if (items.length === 0) {
+      for (const fm of SUITE_FALLBACK_NEW_CHAT_MODELS) {
+        pushItem(fm, fm.label);
+      }
+    }
+
+    const savedSpec = sanitizeSuiteNewChatModelSpec(suiteEnhancerPrefs.newChatDefaultModel);
+    const savedKey = buildSuiteNewChatModelKey(savedSpec);
+    if (savedSpec && savedKey && !seenKeys.has(savedKey)) {
+      pushItem(savedSpec, savedSpec.label || savedSpec.plannerLabel || savedSpec.modelId);
+    }
+
+    newChatModelOptionMap.clear();
+    sel.innerHTML = '';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = suiteTr('跟随客户端默认 · 不指定', 'Follow Client Default · Unspecified');
+    sel.appendChild(defaultOpt);
+    for (const it of items) {
+      newChatModelOptionMap.set(it.key, it.spec);
+      const opt = document.createElement('option');
+      opt.value = it.key;
+      opt.textContent = it.text;
+      sel.appendChild(opt);
+    }
+    sel.value = savedKey && newChatModelOptionMap.has(savedKey) ? savedKey : '';
+    uiNewChatModelDropdown?.refresh?.();
   }
 
   function syncCliOptionControls() {
@@ -14571,7 +15138,8 @@ function shouldShowApiRefCost() {
       const ge = globalThis.__AGEnhancer || window?.__AGEnhancer;
       if (suiteFeatureFlags.showTopbarQuota === false) ge?.closeQuotaPopover?.();
       if (suiteFeatureFlags.showTopbarRemote === false) ge?.closeRemotePopover?.();
-      if (suiteFeatureFlags.showSidebarFolders === false) ge?.closeSidebarFolderPopovers?.();
+      if (suiteFeatureFlags.showProjectGroups !== true) ge?.closeSidebarProjectGroupPopovers?.();
+      if (suiteFeatureFlags.showSidebarFolders !== true) ge?.closeSidebarFolderPopovers?.();
     } catch {}
   }
 
@@ -14583,11 +15151,12 @@ function shouldShowApiRefCost() {
       ['set-feat-remote', 'showTopbarRemote'],
       ['set-feat-quickbar', 'showQuickBar'],
       ['set-feat-chatnav', 'showChatNav'],
+      ['set-feat-proj-groups', 'showProjectGroups'],
       ['set-feat-folders', 'showSidebarFolders']
     ];
     for (const [id, key] of map) {
       const chk = el(id);
-      if (chk) chk.checked = suiteFeatureFlags[key] !== false;
+      if (chk) chk.checked = Boolean(suiteFeatureFlags[key]);
     }
   }
 
@@ -14597,6 +15166,10 @@ function shouldShowApiRefCost() {
 
   async function setSuiteFeatureFlags(partialFlags = {}, opts = {}) {
     if (partialFlags && typeof partialFlags === 'object') {
+      if (typeof partialFlags.showSidebarFolders === 'boolean') {
+        suiteSidebarFoldersExplicit = true;
+        try { localStorage?.setItem?.('ag_suite_sidebar_folders_explicit', '1'); } catch {}
+      }
       for (const k of Object.keys(DEFAULT_SUITE_FEATURE_FLAGS)) {
         if (typeof partialFlags[k] === 'boolean') {
           suiteFeatureFlags[k] = partialFlags[k];
@@ -14608,7 +15181,11 @@ function shouldShowApiRefCost() {
     applySuiteFeatureFlags();
     dispatchSuitePrefsChanged();
     if (opts.syncHost !== false) {
-      await saveSuiteUiPrefs({ featureFlags: { ...suiteFeatureFlags } });
+      await saveSuiteUiPrefs({
+        featureFlags: { ...suiteFeatureFlags },
+        enableProjectGroups: Boolean(suiteFeatureFlags.showProjectGroups),
+        enableConversationFolders: Boolean(suiteFeatureFlags.showSidebarFolders)
+      });
     }
     return { ...suiteFeatureFlags };
   }
@@ -15019,6 +15596,7 @@ function shouldShowApiRefCost() {
     applySuiteFeatureFlags();
     syncLanguageDropdownOptions();
     syncCliOptionControls();
+    syncNewChatModelControls();
     syncSettingsThemePills();
     syncDockBadgeControls();
   }
@@ -15129,6 +15707,7 @@ function shouldShowApiRefCost() {
           ...partialPrefs
         };
         if (nextUi.quickPrompts === null) delete nextUi.quickPrompts;
+        if (nextUi.newChatDefaultModel === null) delete nextUi.newChatDefaultModel;
         window.__AGContextMeterSettings = {
           ...curSettings,
           ok: curSettings.ok !== undefined ? curSettings.ok : true,
@@ -15397,6 +15976,12 @@ function shouldShowApiRefCost() {
       suiteEnhancerPrefs.englishLabels = uiPrefs.englishLabels;
       try { window.__antigravityZhSetEnglishLabels?.(suiteEnhancerPrefs.englishLabels, true); } catch {}
     }
+    if (typeof uiPrefs.newChatModelPolicy === 'string') {
+      suiteEnhancerPrefs.newChatModelPolicy = normalizeSuiteNewChatPolicy(uiPrefs.newChatModelPolicy);
+    }
+    if (Object.prototype.hasOwnProperty.call(uiPrefs, 'newChatDefaultModel')) {
+      suiteEnhancerPrefs.newChatDefaultModel = sanitizeSuiteNewChatModelSpec(uiPrefs.newChatDefaultModel);
+    }
     if (uiPrefs.featureFlags && typeof uiPrefs.featureFlags === 'object') {
       for (const k of Object.keys(DEFAULT_SUITE_FEATURE_FLAGS)) {
         if (typeof uiPrefs.featureFlags[k] === 'boolean') {
@@ -15411,6 +15996,21 @@ function shouldShowApiRefCost() {
           suiteQuickPool.export = uiPrefs.featureFlags.showQuickExport;
         }
       }
+    }
+    if (typeof uiPrefs.enableProjectGroups === 'boolean') {
+      suiteFeatureFlags.showProjectGroups = uiPrefs.enableProjectGroups;
+    } else if (opts?.sidebarOrgFlags && typeof opts.sidebarOrgFlags.enableProjectGroups === 'boolean' && typeof uiPrefs?.featureFlags?.showProjectGroups !== 'boolean') {
+      suiteFeatureFlags.showProjectGroups = opts.sidebarOrgFlags.enableProjectGroups;
+    }
+    if (typeof uiPrefs.enableConversationFolders === 'boolean') {
+      suiteFeatureFlags.showSidebarFolders = uiPrefs.enableConversationFolders;
+      suiteSidebarFoldersExplicit = true;
+      try { localStorage?.setItem?.('ag_suite_sidebar_folders_explicit', '1'); } catch {}
+    } else if (typeof uiPrefs?.featureFlags?.showSidebarFolders === 'boolean') {
+      suiteSidebarFoldersExplicit = true;
+      try { localStorage?.setItem?.('ag_suite_sidebar_folders_explicit', '1'); } catch {}
+    } else if (opts?.sidebarOrgFlags && typeof opts.sidebarOrgFlags.enableConversationFolders === 'boolean') {
+      suiteFeatureFlags.showSidebarFolders = opts.sidebarOrgFlags.enableConversationFolders;
     }
     if (uiPrefs.quickPool && typeof uiPrefs.quickPool === 'object') {
       suiteQuickPool = sanitizeQuickPoolState(uiPrefs.quickPool);
@@ -16840,6 +17440,7 @@ function shouldShowApiRefCost() {
 
   function openSuiteSettings(tabName = activeSettingsTab) {
     transplantConfigControlsOnce();
+    syncNewChatModelControls();
     showPanel('settings');
     switchSuiteSettingsTab(tabName || activeSettingsTab);
     if (!lastSuiteVersionCheckAt || Date.now() - lastSuiteVersionCheckAt >= AUTO_UPDATE_CHECK_TTL_MS) {
@@ -17130,6 +17731,58 @@ function shouldShowApiRefCost() {
     void saveSuiteUiPrefs({ turnFooterStats: suiteEnhancerPrefs.turnFooterStats });
   });
 
+  el('set-new-chat-policy-preset')?.addEventListener('click', () => {
+    suiteEnhancerPrefs.newChatModelPolicy = 'preset';
+    syncNewChatModelControls();
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ newChatModelPolicy: 'preset' });
+  });
+
+  el('set-new-chat-policy-inherit')?.addEventListener('click', () => {
+    suiteEnhancerPrefs.newChatModelPolicy = 'inherit';
+    syncNewChatModelControls();
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ newChatModelPolicy: 'inherit' });
+  });
+
+  el('set-new-chat-default-model')?.addEventListener('change', e => {
+    const key = String(e?.target?.value || '').trim();
+    const spec = key ? (newChatModelOptionMap.get(key) || null) : null;
+    suiteEnhancerPrefs.newChatDefaultModel = sanitizeSuiteNewChatModelSpec(spec);
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ newChatDefaultModel: suiteEnhancerPrefs.newChatDefaultModel });
+  });
+
+  el('btn-new-chat-model-use-current')?.addEventListener('click', () => {
+    const btn = el('btn-new-chat-model-use-current');
+    const curSpec = sanitizeSuiteNewChatModelSpec(
+      (typeof window !== 'undefined' && window.__AGEnhancer?.getModelSelectionMeta)
+        ? window.__AGEnhancer.getModelSelectionMeta()?.current
+        : null
+    );
+    if (!curSpec) {
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = suiteTr('未检测到当前模型', 'No active model');
+        setTimeout(() => { if (btn) btn.textContent = orig; }, 1600);
+      }
+      return;
+    }
+    suiteEnhancerPrefs.newChatModelPolicy = 'preset';
+    suiteEnhancerPrefs.newChatDefaultModel = curSpec;
+    syncNewChatModelControls();
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({
+      newChatModelPolicy: 'preset',
+      newChatDefaultModel: curSpec
+    });
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = suiteTr('已设为当前 ✓', 'Set to Current ✓');
+      setTimeout(() => { if (btn) btn.textContent = orig; }, 1600);
+    }
+  });
+
   el('set-quick-builtin-autosend')?.addEventListener('change', e => {
     void setSuiteQuickBuiltinAutoSend(Boolean(e?.target?.checked));
   });
@@ -17404,6 +18057,7 @@ function shouldShowApiRefCost() {
     ['set-feat-remote', 'showTopbarRemote'],
     ['set-feat-quickbar', 'showQuickBar'],
     ['set-feat-chatnav', 'showChatNav'],
+    ['set-feat-proj-groups', 'showProjectGroups'],
     ['set-feat-folders', 'showSidebarFolders']
   ].forEach(([id, key]) => {
     el(id)?.addEventListener('change', e => {

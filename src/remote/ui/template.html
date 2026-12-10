@@ -75,6 +75,14 @@
       </div>
     </header>
 
+    <div id="archived-banner" class="archived-banner" role="status" hidden>
+      <div class="archived-banner-info">
+        <span class="conv-archived-pill">已归档</span>
+        <span class="archived-banner-text">当前为归档对话</span>
+      </div>
+      <button id="btn-restore-archived-banner" class="top-restore-btn archived-banner-btn" type="button">恢复对话</button>
+    </div>
+
     <div id="conn-banner" class="conn-banner" role="alert" hidden>
       <span id="conn-banner-msg" class="conn-banner-msg">与电脑端的连接已断开，正在尝试自动重连…</span>
       <div class="conn-banner-actions">
@@ -148,6 +156,7 @@
           <span id="sheet-sub-text" class="sheet-sub-text" hidden></span>
         </div>
         <div class="sheet-title-actions">
+          <button id="sheet-default-model-btn" class="sheet-speed-btn" type="button" hidden>切到默认</button>
           <button id="sheet-action-btn" class="sheet-speed-btn" type="button" hidden>⚡ 测速</button>
           <button id="sheet-close" class="icon-btn panel-close-btn" type="button">关闭</button>
         </div>
@@ -206,25 +215,28 @@
       <div class="new-chat-group">
         <button id="btn-new-chat" class="new-chat-btn" type="button" title="新建空白默认对话" aria-label="新建空白默认对话">
           <span class="new-chat-main">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-            <span id="new-chat-label" class="new-chat-label">新建对话</span>
+            <span id="new-chat-label" class="new-chat-label">＋对话</span>
           </span>
+        </button>
+        <button id="btn-new-project" class="new-chat-sub-btn" type="button" title="新建项目（选择电脑目录）" aria-label="新建项目">
+          <span>＋项目</span>
+        </button>
+        <button id="btn-new-proj-group" class="new-chat-sub-btn" type="button" hidden title="新建或管理项目分组" aria-label="新建项目分组">
+          <span>＋分组</span>
         </button>
         <button id="btn-follow-desktop" class="follow-desk-btn" type="button" data-isolated="0" title="同步桌面当前会话" aria-label="同步桌面当前会话">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-          <span class="follow-desk-label">同步桌面</span>
+          <span class="follow-desk-label">同步</span>
         </button>
       </div>
       <div class="conv-toolbar">
         <div id="conv-view-tabs" class="conv-view-tabs" role="tablist" aria-label="会话视图切换">
-          <button class="conv-tab active" data-conv-view="projects" type="button" role="tab" aria-selected="true">按项目 <span id="tab-proj-count" class="tab-count"></span></button>
+          <button class="conv-tab active" data-conv-view="projects" type="button" role="tab" aria-selected="true">项目 <span id="tab-proj-count" class="tab-count"></span></button>
           <button class="conv-tab" data-conv-view="recent" type="button" role="tab" aria-selected="false">活跃 <span id="tab-conv-count" class="tab-count"></span></button>
+          <button id="tab-conv-folders" class="conv-tab" data-conv-view="folders" type="button" role="tab" aria-selected="false" hidden>文件夹 <span id="tab-folder-count" class="tab-count"></span></button>
         </div>
         <button id="btn-archived-view" class="new-proj-mini-btn" type="button" title="查看已归档对话" aria-label="查看已归档对话">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1.2"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
-        </button>
-        <button id="btn-new-project" class="new-proj-mini-btn" type="button" title="新建项目（选择电脑目录）" aria-label="新建项目">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 19H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v3.5"/><path d="M18 15v6"/><path d="M15 18h6"/></svg>
         </button>
       </div>
       <div id="archive-nav-bar" class="archive-nav-bar" hidden>
@@ -654,9 +666,56 @@
               <label class="rset-switch"><input id="rset-sync-transcript-search" type="checkbox" checked><span class="rset-switch-track"></span></label>
             </div>
           </div>
+
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">侧栏项目分组与文件夹</span>
+              <span class="rset-scope-badge is-sync">双端同步</span>
+            </div>
+            <div class="rset-row no-top">
+              <div class="rset-meta">
+                <span class="rset-name">项目分组管理</span>
+                <span class="rset-sub">按主体或业务把项目归组折叠，远程「项目」与桌面侧栏同步生效（默认关闭）</span>
+              </div>
+              <label class="rset-switch"><input id="rset-sync-project-groups" type="checkbox"><span class="rset-switch-track"></span></label>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">跨项目对话文件夹</span>
+                <span class="rset-sub">开启后远程抽屉新增「文件夹」分页，与桌面左侧文件夹实时双向同步（默认关闭）</span>
+              </div>
+              <label class="rset-switch"><input id="rset-sync-conv-folders" type="checkbox"><span class="rset-switch-track"></span></label>
+            </div>
+          </div>
         </div>
 
         <div id="rset-pane-desktop" class="rset-pane" role="tabpanel" hidden>
+          <div id="rset-card-new-chat-model" class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">新对话默认模型</span>
+              <span class="rset-scope-badge is-sync">双端同步</span>
+            </div>
+            <div class="rset-row rset-row-stack no-top">
+              <div class="rset-meta">
+                <span class="rset-name">新对话模型策略</span>
+                <span class="rset-sub">控制新建对话使用设定模型方案（默认）还是继承上个对话模型；已有对话各自保留模型选择</span>
+              </div>
+              <div class="rset-seg" role="radiogroup" aria-label="新对话模型策略">
+                <button class="rset-seg-btn active" type="button" data-rset-new-chat-policy="preset" aria-pressed="true">使用设定方案（默认）</button>
+                <button class="rset-seg-btn" type="button" data-rset-new-chat-policy="inherit" aria-pressed="false">继承上个对话</button>
+              </div>
+            </div>
+            <div id="rset-new-chat-model-row" class="rset-row rset-row-stack">
+              <div class="rset-card-hdr">
+                <span class="rset-name">默认模型方案</span>
+                <button id="rset-new-chat-model-use-current" class="rset-pill-btn" type="button">设为当前模型</button>
+              </div>
+              <select id="rset-new-chat-default-model" class="rset-select" aria-label="新对话默认模型方案">
+                <option value="">跟随客户端默认 · 不指定</option>
+              </select>
+            </div>
+          </div>
+
           <div class="rset-card">
             <div class="rset-card-hdr">
               <span class="rset-card-title">电脑端对话自动化策略</span>

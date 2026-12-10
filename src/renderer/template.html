@@ -332,6 +332,7 @@
         </div>
         <div class="view-switch-bar">
           <button id="tok-view-tokens" class="switch-pill-btn active" type="button">Token 统计</button>
+          <button id="tok-view-projects" class="switch-pill-btn" type="button">按项目</button>
           <button id="tok-view-cost" class="switch-pill-btn" type="button">API 参考金额</button>
         </div>
       </div>
@@ -991,6 +992,42 @@
         </div>
       </div>
       </div><!-- end #tokens-main-view -->
+
+      <!-- 按项目统计 Token 消耗视图（含归档对话登记与展开明细） -->
+      <div id="projects-usage-view" style="display:none">
+        <div class="proj-usage-toolbar">
+          <div class="source-switch-bar" role="tablist" aria-label="项目统计时间范围">
+            <button id="proj-range-all" class="switch-pill-btn active" data-proj-range="all" type="button">全部</button>
+            <button id="proj-range-month" class="switch-pill-btn" data-proj-range="month" type="button">本月</button>
+            <button id="proj-range-week7" class="switch-pill-btn" data-proj-range="week7" type="button">近 7 天</button>
+            <button id="proj-range-today" class="switch-pill-btn" data-proj-range="today" type="button">今日</button>
+          </div>
+          <div class="proj-usage-toolbar-right">
+            <button id="proj-toggle-archived" class="switch-pill-btn active" type="button" aria-pressed="true">含归档对话</button>
+            <input id="proj-search-input" class="settings-input proj-search-input" type="search" placeholder="筛选项目或对话…" aria-label="筛选项目或对话" />
+          </div>
+        </div>
+        <div id="proj-summary-cards" class="proj-summary-cards">
+          <div class="t-card">
+            <div class="t-card-lbl"><span>范围合计 Token</span><span id="proj-sum-range-tag" style="color:var(--ag-text-muted)">全量历史</span></div>
+            <div class="t-card-val" id="proj-sum-tokens">--</div>
+            <div class="t-card-sub" id="proj-sum-cost">含缓存读取</div>
+          </div>
+          <div class="t-card">
+            <div class="t-card-lbl"><span>统计项目数</span><span style="color:var(--ag-text-muted)">项目</span></div>
+            <div class="t-card-val" id="proj-sum-projects">--</div>
+            <div class="t-card-sub" id="proj-sum-projects-sub">含已归档项目</div>
+          </div>
+          <div class="t-card">
+            <div class="t-card-lbl"><span>登记对话数</span><span style="color:var(--ag-text-muted)">会话</span></div>
+            <div class="t-card-val" id="proj-sum-convs">--</div>
+            <div class="t-card-sub" id="proj-sum-convs-sub">含归档对话</div>
+          </div>
+        </div>
+        <div id="proj-usage-list" class="proj-usage-list">
+          <div class="proj-usage-empty">正在统计各项目（含归档对话）Token 用量…</div>
+        </div>
+      </div>
     </div>
   </section>
 

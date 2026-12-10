@@ -9,6 +9,8 @@
   let uiLangDropdown = null;
   let uiCliModelDropdown = null;
   let uiCliMuxHostDropdown = null;
+  let uiNewChatModelDropdown = null;
+  const newChatModelOptionMap = new Map();
 
   const SUITE_EN_UI_DICT = {
     'Antigravity Suite 统一设置': 'Antigravity Suite Settings',
@@ -35,6 +37,19 @@
     '在桌面端与手机远程详情面板中显示按公开 API 单价折算的参考金额（非订阅实付），关闭可隐藏全部估算金额': 'Displays public API price-equivalent reference costs (not actual subscription charges) in desktop and mobile remote detail panels; toggle off to hide all estimates',
     '桌面功能显示开关': 'Desktop Feature Toggles',
     '对话自动化与安全策略': 'Chat Automation & Safety',
+    '新对话默认模型': 'New Chat Default Model',
+    '设为当前模型': 'Use Current Model',
+    '已设为当前 ✓': 'Set to Current ✓',
+    '未检测到当前模型': 'No active model',
+    '将当前对话使用的模型设为新对话默认模型方案': 'Use the active conversation model as the default preset for new chats',
+    '控制桌面端与手机远程新建对话时的默认模型；各已有对话始终保留各自的模型选择，配置双端同步。': 'Controls which model new chats start with on both desktop and mobile remote; existing chats always keep their own selections (synced).',
+    '新对话模型策略': 'New Chat Model Policy',
+    '默认按下方设定的模型方案启动新对话；切换为「继承上一个对话」则自动沿用上一个对话的模型': 'Uses the configured model preset below by default; switch to Inherit Previous Chat to carry over the last conversation model.',
+    '按设定模型方案（默认）': 'Use Preset (Default)',
+    '继承上一个对话': 'Inherit Previous Chat',
+    '默认模型方案': 'Default Model Preset',
+    '选择新对话默认使用的模型或 Orchestrator 编排档位；选「跟随客户端默认」则不干预': 'Choose the default model or Orchestrator planner for new chats, or follow the client default.',
+    '跟随客户端默认 · 不指定': 'Follow Client Default · Unspecified',
     '自定义强调色与顶栏分项配色': 'Custom Accent & Topbar Colors',
     'macOS Dock 未读与状态提醒': 'macOS Dock Unread & Status Alerts',
     '测试提醒': 'Test Alert',
@@ -532,7 +547,9 @@
     dockBadgeAutoClear: true,
     locale: 'zh-CN',
     capsuleLang: 'zh',
-    englishLabels: false
+    englishLabels: false,
+    newChatModelPolicy: 'preset',
+    newChatDefaultModel: null
   };
   const DEFAULT_SUITE_FEATURE_FLAGS = {
     showTopbarTokens: true,
@@ -541,9 +558,13 @@
     showTopbarRemote: true,
     showQuickBar: true,
     showChatNav: true,
-    showSidebarFolders: true
+    showProjectGroups: false,
+    showSidebarFolders: false
   };
   let suiteFeatureFlags = { ...DEFAULT_SUITE_FEATURE_FLAGS };
+  let suiteSidebarFoldersExplicit = (() => {
+    try { return typeof localStorage !== 'undefined' && localStorage.getItem('ag_suite_sidebar_folders_explicit') === '1'; } catch { return false; }
+  })();
 
   const QUICK_POOL_GROUPS = [
     { id: 'daily', title: '🔥 日常高频与上下文', titleEn: '🔥 Daily & Context' },
@@ -1257,6 +1278,19 @@
     if (lsEngLbl === '1' || lsEngLbl === '0') {
       suiteEnhancerPrefs.englishLabels = lsEngLbl === '1';
     }
+    const lsNewChatPolicy = localStorage?.getItem?.('ag_suite_new_chat_model_policy');
+    if (lsNewChatPolicy === 'inherit' || lsNewChatPolicy === 'preset') {
+      suiteEnhancerPrefs.newChatModelPolicy = lsNewChatPolicy;
+    }
+    const lsNewChatDefault = localStorage?.getItem?.('ag_suite_new_chat_default_model');
+    if (lsNewChatDefault) {
+      try {
+        const parsedDef = JSON.parse(lsNewChatDefault);
+        if (parsedDef && typeof parsedDef === 'object') {
+          suiteEnhancerPrefs.newChatDefaultModel = parsedDef;
+        }
+      } catch {}
+    }
     const lsFeatFlags = localStorage?.getItem?.('ag_suite_feature_flags');
     if (lsFeatFlags) {
       const parsedFeat = JSON.parse(lsFeatFlags);
@@ -1285,6 +1319,7 @@
     try { uiCliModelDropdown = enhanceCustomSelect('set-cli-model-select'); } catch {}
     try { uiCliMuxHostDropdown = enhanceCustomSelect('set-cli-mux-host-select'); } catch {}
     try { uiLangDropdown = enhanceCustomSelect('set-ui-language-select'); } catch {}
+    try { uiNewChatModelDropdown = enhanceCustomSelect('set-new-chat-default-model'); } catch {}
   }
 
   function transplantConfigControlsOnce() {
@@ -1434,6 +1469,12 @@
       localStorage?.setItem?.('__agy_ctx_lang__', curEntry.capsuleLang === 'en' ? 'en' : 'zh');
       localStorage?.setItem?.('antigravityHansLang', hansLangVal);
       localStorage?.setItem?.('antigravityHansEnglishLabels', suiteEnhancerPrefs.englishLabels ? '1' : '0');
+      localStorage?.setItem?.('ag_suite_new_chat_model_policy', suiteEnhancerPrefs.newChatModelPolicy === 'inherit' ? 'inherit' : 'preset');
+      if (suiteEnhancerPrefs.newChatDefaultModel && typeof suiteEnhancerPrefs.newChatDefaultModel === 'object') {
+        localStorage?.setItem?.('ag_suite_new_chat_default_model', JSON.stringify(suiteEnhancerPrefs.newChatDefaultModel));
+      } else {
+        localStorage?.removeItem?.('ag_suite_new_chat_default_model');
+      }
       localStorage?.setItem?.('ag_suite_feature_flags', JSON.stringify(suiteFeatureFlags));
       localStorage?.setItem?.('ag_suite_quick_pool', JSON.stringify(suiteQuickPool));
       if (suiteQuickPrompts === null) {
@@ -1470,7 +1511,10 @@
             capsuleLang: curEntry.capsuleLang,
             hansCode: curEntry.hansCode,
             englishLabels: Boolean(suiteEnhancerPrefs.englishLabels),
+            newChatModelPolicy: suiteEnhancerPrefs.newChatModelPolicy === 'inherit' ? 'inherit' : 'preset',
+            newChatDefaultModel: suiteEnhancerPrefs.newChatDefaultModel ? { ...suiteEnhancerPrefs.newChatDefaultModel } : null,
             featureFlags: { ...suiteFeatureFlags },
+            sidebarFoldersExplicit: suiteSidebarFoldersExplicit,
             quickPool: { ...suiteQuickPool },
             quickPrompts: suiteQuickPrompts ? suiteQuickPrompts.map(item => ({ ...item })) : null
           }
@@ -1636,6 +1680,7 @@
       try { uiCliModelDropdown?.refresh?.(); } catch {}
       try { uiCliMuxHostDropdown?.refresh?.(); } catch {}
       try { uiLangDropdown?.refresh?.(); } catch {}
+      try { uiNewChatModelDropdown?.refresh?.(); } catch {}
       if (!isZh) ensureSuiteShadowObserver(true);
     } finally {
       suiteTranslateApplying = false;
@@ -1664,6 +1709,143 @@
     }
     sel.value = suiteEnhancerPrefs.locale || 'zh-CN';
     uiLangDropdown?.refresh?.();
+  }
+
+  function normalizeSuiteNewChatPolicy(raw) {
+    const val = String(raw || '').trim().toLowerCase();
+    return val === 'inherit' || val === 'inherit_last' ? 'inherit' : 'preset';
+  }
+
+  function sanitizeSuiteNewChatModelSpec(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const label = String(raw.label || raw.model || '').trim().slice(0, 120);
+    const modelId = String(raw.modelId || raw.selectedModelId || '').trim().slice(0, 120);
+    const plannerModelId = String(raw.plannerModelId || '').trim().slice(0, 120);
+    const plannerLabel = String(raw.plannerLabel || '').trim().slice(0, 120);
+    const rawVal = Number(raw.plannerValue || 0);
+    const plannerValue = Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal) : 0;
+    const effortKey = String(raw.effortKey || '').trim().toLowerCase().slice(0, 16);
+    const orchestrator = Boolean(raw.orchestrator === true || plannerModelId || plannerLabel || plannerValue > 0);
+    if (!label && !modelId && !plannerModelId && !plannerLabel && plannerValue <= 0) return null;
+    return {
+      ...(label ? { label } : {}),
+      ...(modelId ? { modelId } : {}),
+      orchestrator,
+      ...(orchestrator && plannerModelId ? { plannerModelId } : {}),
+      ...(orchestrator && plannerLabel ? { plannerLabel } : {}),
+      ...(orchestrator && plannerValue > 0 ? { plannerValue } : {}),
+      ...(orchestrator && effortKey ? { effortKey } : {})
+    };
+  }
+
+  function buildSuiteNewChatModelKey(spec) {
+    const clean = sanitizeSuiteNewChatModelSpec(spec);
+    if (!clean) return '';
+    if (clean.orchestrator) {
+      return `orch:${clean.plannerModelId || ''}:${clean.plannerValue || 0}:${clean.modelId || ''}`;
+    }
+    return `model:${clean.modelId || clean.label || ''}`;
+  }
+
+  const SUITE_FALLBACK_NEW_CHAT_MODELS = [
+    { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', orchestrator: false },
+    { label: 'Gemini 4 Neon (Extra High)', modelId: 'gemini-4-neon-xhigh', orchestrator: false },
+    { label: 'Gemini 4 Carbon (High)', modelId: 'gemini-4-carbon-high', orchestrator: false },
+    { label: 'Gemini 4 Argon (High)', modelId: 'gemini-4-argon-high', orchestrator: false },
+    { label: 'Gemini 3.8 Flash (High)', modelId: 'gemini-3.8-flash-high', orchestrator: false },
+    { label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium', orchestrator: false },
+    { label: 'Claude Sonnet 5.5 (High)', modelId: 'claude-sonnet-5-5-high', orchestrator: false }
+  ];
+
+  function syncNewChatModelControls() {
+    const policy = normalizeSuiteNewChatPolicy(suiteEnhancerPrefs.newChatModelPolicy);
+    suiteEnhancerPrefs.newChatModelPolicy = policy;
+    const isInherit = policy === 'inherit';
+    setPillActive(el('set-new-chat-policy-preset'), !isInherit);
+    setPillActive(el('set-new-chat-policy-inherit'), isInherit);
+    const modelRow = el('set-new-chat-default-model-row');
+    if (modelRow) modelRow.style.display = isInherit ? 'none' : '';
+    const useCurBtn = el('btn-new-chat-model-use-current');
+    if (useCurBtn) useCurBtn.style.display = isInherit ? 'none' : '';
+
+    const sel = el('set-new-chat-default-model');
+    if (!sel || !sel.options || typeof document?.createElement !== 'function') return;
+
+    const meta = (typeof window !== 'undefined' && window.__AGEnhancer?.getModelSelectionMeta)
+      ? window.__AGEnhancer.getModelSelectionMeta()
+      : null;
+
+    const items = [];
+    const seenKeys = new Set();
+    const pushItem = (spec, displayText) => {
+      const clean = sanitizeSuiteNewChatModelSpec(spec);
+      if (!clean) return;
+      const key = buildSuiteNewChatModelKey(clean);
+      if (!key || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      items.push({ key, spec: clean, text: displayText || clean.label || clean.modelId || key });
+    };
+
+    const orchCfg = meta?.orchestratorConfig;
+    const rawPlanners = Array.isArray(orchCfg?.planners) ? orchCfg.planners : [];
+    const rawModelOpts = Array.isArray(meta?.modelOptions) ? meta.modelOptions : [];
+    const primaryOrchId = String(orchCfg?.orchestratorModelId || 'gemini-pro-orchestrator-neon');
+
+    for (const p of rawPlanners) {
+      if (!p || !p.label || !(Number(p.value) > 0)) continue;
+      const shortName = String(p.label || '')
+        .replace(/^Gemini\s+4\s+/i, '')
+        .replace(/^Claude\s+/i, '')
+        .replace(/\(XHigh\)/i, '(Extra High)')
+        .trim();
+      const disp = `Orchestrator · ${shortName}`;
+      pushItem({
+        label: disp,
+        modelId: primaryOrchId,
+        orchestrator: true,
+        plannerModelId: String(p.modelId || ''),
+        plannerLabel: String(p.label || ''),
+        plannerValue: Number(p.value)
+      }, disp);
+    }
+
+    for (const m of rawModelOpts) {
+      if (!m || !m.label) continue;
+      if (/orchestrator/i.test(`${m.modelId || ''} ${m.label || ''}`) && rawPlanners.length > 0) continue;
+      pushItem({
+        label: String(m.label || ''),
+        modelId: String(m.modelId || ''),
+        orchestrator: false
+      }, String(m.label || m.modelId));
+    }
+
+    if (items.length === 0) {
+      for (const fm of SUITE_FALLBACK_NEW_CHAT_MODELS) {
+        pushItem(fm, fm.label);
+      }
+    }
+
+    const savedSpec = sanitizeSuiteNewChatModelSpec(suiteEnhancerPrefs.newChatDefaultModel);
+    const savedKey = buildSuiteNewChatModelKey(savedSpec);
+    if (savedSpec && savedKey && !seenKeys.has(savedKey)) {
+      pushItem(savedSpec, savedSpec.label || savedSpec.plannerLabel || savedSpec.modelId);
+    }
+
+    newChatModelOptionMap.clear();
+    sel.innerHTML = '';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = suiteTr('跟随客户端默认 · 不指定', 'Follow Client Default · Unspecified');
+    sel.appendChild(defaultOpt);
+    for (const it of items) {
+      newChatModelOptionMap.set(it.key, it.spec);
+      const opt = document.createElement('option');
+      opt.value = it.key;
+      opt.textContent = it.text;
+      sel.appendChild(opt);
+    }
+    sel.value = savedKey && newChatModelOptionMap.has(savedKey) ? savedKey : '';
+    uiNewChatModelDropdown?.refresh?.();
   }
 
   function syncCliOptionControls() {
@@ -1842,7 +2024,8 @@
       const ge = globalThis.__AGEnhancer || window?.__AGEnhancer;
       if (suiteFeatureFlags.showTopbarQuota === false) ge?.closeQuotaPopover?.();
       if (suiteFeatureFlags.showTopbarRemote === false) ge?.closeRemotePopover?.();
-      if (suiteFeatureFlags.showSidebarFolders === false) ge?.closeSidebarFolderPopovers?.();
+      if (suiteFeatureFlags.showProjectGroups !== true) ge?.closeSidebarProjectGroupPopovers?.();
+      if (suiteFeatureFlags.showSidebarFolders !== true) ge?.closeSidebarFolderPopovers?.();
     } catch {}
   }
 
@@ -1854,11 +2037,12 @@
       ['set-feat-remote', 'showTopbarRemote'],
       ['set-feat-quickbar', 'showQuickBar'],
       ['set-feat-chatnav', 'showChatNav'],
+      ['set-feat-proj-groups', 'showProjectGroups'],
       ['set-feat-folders', 'showSidebarFolders']
     ];
     for (const [id, key] of map) {
       const chk = el(id);
-      if (chk) chk.checked = suiteFeatureFlags[key] !== false;
+      if (chk) chk.checked = Boolean(suiteFeatureFlags[key]);
     }
   }
 
@@ -1868,6 +2052,10 @@
 
   async function setSuiteFeatureFlags(partialFlags = {}, opts = {}) {
     if (partialFlags && typeof partialFlags === 'object') {
+      if (typeof partialFlags.showSidebarFolders === 'boolean') {
+        suiteSidebarFoldersExplicit = true;
+        try { localStorage?.setItem?.('ag_suite_sidebar_folders_explicit', '1'); } catch {}
+      }
       for (const k of Object.keys(DEFAULT_SUITE_FEATURE_FLAGS)) {
         if (typeof partialFlags[k] === 'boolean') {
           suiteFeatureFlags[k] = partialFlags[k];
@@ -1879,7 +2067,11 @@
     applySuiteFeatureFlags();
     dispatchSuitePrefsChanged();
     if (opts.syncHost !== false) {
-      await saveSuiteUiPrefs({ featureFlags: { ...suiteFeatureFlags } });
+      await saveSuiteUiPrefs({
+        featureFlags: { ...suiteFeatureFlags },
+        enableProjectGroups: Boolean(suiteFeatureFlags.showProjectGroups),
+        enableConversationFolders: Boolean(suiteFeatureFlags.showSidebarFolders)
+      });
     }
     return { ...suiteFeatureFlags };
   }
@@ -2290,6 +2482,7 @@
     applySuiteFeatureFlags();
     syncLanguageDropdownOptions();
     syncCliOptionControls();
+    syncNewChatModelControls();
     syncSettingsThemePills();
     syncDockBadgeControls();
   }
@@ -2400,6 +2593,7 @@
           ...partialPrefs
         };
         if (nextUi.quickPrompts === null) delete nextUi.quickPrompts;
+        if (nextUi.newChatDefaultModel === null) delete nextUi.newChatDefaultModel;
         window.__AGContextMeterSettings = {
           ...curSettings,
           ok: curSettings.ok !== undefined ? curSettings.ok : true,
@@ -2668,6 +2862,12 @@
       suiteEnhancerPrefs.englishLabels = uiPrefs.englishLabels;
       try { window.__antigravityZhSetEnglishLabels?.(suiteEnhancerPrefs.englishLabels, true); } catch {}
     }
+    if (typeof uiPrefs.newChatModelPolicy === 'string') {
+      suiteEnhancerPrefs.newChatModelPolicy = normalizeSuiteNewChatPolicy(uiPrefs.newChatModelPolicy);
+    }
+    if (Object.prototype.hasOwnProperty.call(uiPrefs, 'newChatDefaultModel')) {
+      suiteEnhancerPrefs.newChatDefaultModel = sanitizeSuiteNewChatModelSpec(uiPrefs.newChatDefaultModel);
+    }
     if (uiPrefs.featureFlags && typeof uiPrefs.featureFlags === 'object') {
       for (const k of Object.keys(DEFAULT_SUITE_FEATURE_FLAGS)) {
         if (typeof uiPrefs.featureFlags[k] === 'boolean') {
@@ -2682,6 +2882,21 @@
           suiteQuickPool.export = uiPrefs.featureFlags.showQuickExport;
         }
       }
+    }
+    if (typeof uiPrefs.enableProjectGroups === 'boolean') {
+      suiteFeatureFlags.showProjectGroups = uiPrefs.enableProjectGroups;
+    } else if (opts?.sidebarOrgFlags && typeof opts.sidebarOrgFlags.enableProjectGroups === 'boolean' && typeof uiPrefs?.featureFlags?.showProjectGroups !== 'boolean') {
+      suiteFeatureFlags.showProjectGroups = opts.sidebarOrgFlags.enableProjectGroups;
+    }
+    if (typeof uiPrefs.enableConversationFolders === 'boolean') {
+      suiteFeatureFlags.showSidebarFolders = uiPrefs.enableConversationFolders;
+      suiteSidebarFoldersExplicit = true;
+      try { localStorage?.setItem?.('ag_suite_sidebar_folders_explicit', '1'); } catch {}
+    } else if (typeof uiPrefs?.featureFlags?.showSidebarFolders === 'boolean') {
+      suiteSidebarFoldersExplicit = true;
+      try { localStorage?.setItem?.('ag_suite_sidebar_folders_explicit', '1'); } catch {}
+    } else if (opts?.sidebarOrgFlags && typeof opts.sidebarOrgFlags.enableConversationFolders === 'boolean') {
+      suiteFeatureFlags.showSidebarFolders = opts.sidebarOrgFlags.enableConversationFolders;
     }
     if (uiPrefs.quickPool && typeof uiPrefs.quickPool === 'object') {
       suiteQuickPool = sanitizeQuickPoolState(uiPrefs.quickPool);
@@ -4111,6 +4326,7 @@
 
   function openSuiteSettings(tabName = activeSettingsTab) {
     transplantConfigControlsOnce();
+    syncNewChatModelControls();
     showPanel('settings');
     switchSuiteSettingsTab(tabName || activeSettingsTab);
     if (!lastSuiteVersionCheckAt || Date.now() - lastSuiteVersionCheckAt >= AUTO_UPDATE_CHECK_TTL_MS) {
@@ -4401,6 +4617,58 @@
     void saveSuiteUiPrefs({ turnFooterStats: suiteEnhancerPrefs.turnFooterStats });
   });
 
+  el('set-new-chat-policy-preset')?.addEventListener('click', () => {
+    suiteEnhancerPrefs.newChatModelPolicy = 'preset';
+    syncNewChatModelControls();
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ newChatModelPolicy: 'preset' });
+  });
+
+  el('set-new-chat-policy-inherit')?.addEventListener('click', () => {
+    suiteEnhancerPrefs.newChatModelPolicy = 'inherit';
+    syncNewChatModelControls();
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ newChatModelPolicy: 'inherit' });
+  });
+
+  el('set-new-chat-default-model')?.addEventListener('change', e => {
+    const key = String(e?.target?.value || '').trim();
+    const spec = key ? (newChatModelOptionMap.get(key) || null) : null;
+    suiteEnhancerPrefs.newChatDefaultModel = sanitizeSuiteNewChatModelSpec(spec);
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ newChatDefaultModel: suiteEnhancerPrefs.newChatDefaultModel });
+  });
+
+  el('btn-new-chat-model-use-current')?.addEventListener('click', () => {
+    const btn = el('btn-new-chat-model-use-current');
+    const curSpec = sanitizeSuiteNewChatModelSpec(
+      (typeof window !== 'undefined' && window.__AGEnhancer?.getModelSelectionMeta)
+        ? window.__AGEnhancer.getModelSelectionMeta()?.current
+        : null
+    );
+    if (!curSpec) {
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = suiteTr('未检测到当前模型', 'No active model');
+        setTimeout(() => { if (btn) btn.textContent = orig; }, 1600);
+      }
+      return;
+    }
+    suiteEnhancerPrefs.newChatModelPolicy = 'preset';
+    suiteEnhancerPrefs.newChatDefaultModel = curSpec;
+    syncNewChatModelControls();
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({
+      newChatModelPolicy: 'preset',
+      newChatDefaultModel: curSpec
+    });
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = suiteTr('已设为当前 ✓', 'Set to Current ✓');
+      setTimeout(() => { if (btn) btn.textContent = orig; }, 1600);
+    }
+  });
+
   el('set-quick-builtin-autosend')?.addEventListener('change', e => {
     void setSuiteQuickBuiltinAutoSend(Boolean(e?.target?.checked));
   });
@@ -4675,6 +4943,7 @@
     ['set-feat-remote', 'showTopbarRemote'],
     ['set-feat-quickbar', 'showQuickBar'],
     ['set-feat-chatnav', 'showChatNav'],
+    ['set-feat-proj-groups', 'showProjectGroups'],
     ['set-feat-folders', 'showSidebarFolders']
   ].forEach(([id, key]) => {
     el(id)?.addEventListener('change', e => {

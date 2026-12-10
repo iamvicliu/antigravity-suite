@@ -1651,14 +1651,212 @@
       ANTIGRAVITY_TOKEN_DATA.dailyMap = srcMap;
       renderActiveHeatView(true);
       renderActiveCostEstimateView();
+      renderProjectUsageView();
     }
   }
   el('src-tab-all')?.addEventListener('click', () => switchTokenSource('all'));
   el('src-tab-desktop')?.addEventListener('click', () => switchTokenSource('desktop'));
   el('src-tab-cli')?.addEventListener('click', () => switchTokenSource('cli'));
 
-  // 视图切换（Token 统计 / API 等值估算）
+  // 视图切换（Token 统计 / 按项目 / API 等值估算）
   let activeTokenView = 'tokens';
+  let activeProjectRange = 'all';
+  let includeArchivedProjects = true;
+  let projectSearchQuery = '';
+  const expandedProjectUsageIds = new Set();
+  const expandedProjectConvShowAll = new Set();
+
+  function escProjHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function fmtProjNumShort(n) {
+    const v = Number(n) || 0;
+    if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+    if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+    return String(Math.round(v));
+  }
+
+  function fmtProjCostShort(usd) {
+    const n = Number(usd) || 0;
+    if (!(n > 0)) return '';
+    return n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`;
+  }
+
+  function renderProjectUsageView() {
+    const listEl = el('proj-usage-list');
+    if (!listEl) return;
+
+    const pu = ANTIGRAVITY_TOKEN_DATA.projectUsage || ANTIGRAVITY_TOKEN_DATA.rawPayload?.projectUsage || null;
+    const rawProjects = Array.isArray(pu?.projects) ? pu.projects : [];
+    const src = (activeTokenSource === 'desktop' || activeTokenSource === 'cli') ? activeTokenSource : 'all';
+    const rKey = (activeProjectRange === 'month' || activeProjectRange === 'week7' || activeProjectRange === 'today') ? activeProjectRange : 'all';
+    const query = String(projectSearchQuery || '').trim().toLowerCase();
+    const rangeTagMap = { all: '全量历史', month: '本月', week7: '近 7 天', today: '今日' };
+    const showCost = typeof suiteEnhancerPrefs !== 'undefined' ? (suiteEnhancerPrefs?.showApiReferenceCost !== false) : true;
+
+    if (el('proj-sum-range-tag')) el('proj-sum-range-tag').textContent = rangeTagMap[rKey] || '全量历史';
+    for (const rk of ['all', 'month', 'week7', 'today']) {
+      setPillActive(el(`proj-range-${rk}`), rKey === rk);
+    }
+    const archBtn = el('proj-toggle-archived');
+    if (archBtn) {
+      setPillActive(archBtn, includeArchivedProjects);
+      archBtn.setAttribute?.('aria-pressed', includeArchivedProjects ? 'true' : 'false');
+    }
+
+    let grandTotal = 0;
+    let totalConvs = 0;
+    let totalArchConvs = 0;
+    let archProjCount = 0;
+    const projects = [];
+
+    for (const proj of rawProjects) {
+      if (!proj) continue;
+      const projNameLower = String(proj.name || '').toLowerCase();
+      const projMatchesQuery = !query || projNameLower.includes(query);
+      const convList = [];
+      let pTotal = 0, pInput = 0, pCache = 0, pOutput = 0, pSteps = 0, pCost = 0, pArch = 0;
+
+      for (const conv of (Array.isArray(proj.conversations) ? proj.conversations : [])) {
+        if (!conv) continue;
+        if (src !== 'all' && conv.source !== src) continue;
+        const isArch = Boolean(conv.archived || proj.archived);
+        if (!includeArchivedProjects && isArch) continue;
+        if (query && !projMatchesQuery && !String(conv.title || '').toLowerCase().includes(query)) continue;
+        const stats = conv.ranges?.[rKey];
+        const tot = Number(stats?.total || 0);
+        if (tot <= 0) continue;
+
+        const inp = Number(stats?.input || 0);
+        const ca = Number(stats?.cache || 0);
+        const outp = Number(stats?.output || 0);
+        const steps = Number(stats?.steps || 0);
+        const costUSD = Number(stats?.costUSD || 0);
+
+        pTotal += tot;
+        pInput += inp;
+        pCache += ca;
+        pOutput += outp;
+        pSteps += steps;
+        pCost += costUSD;
+        if (isArch) pArch += 1;
+
+        convList.push({
+          id: conv.id,
+          title: conv.title || `对话 ${String(conv.id || '').slice(0, 8)}`,
+          source: conv.source === 'cli' ? 'cli' : 'desktop',
+          archived: isArch,
+          subagentCount: Number(conv.subagentCount || 0),
+          lastActiveDate: conv.lastActiveDate || '',
+          total: tot,
+          input: inp,
+          cache: ca,
+          output: outp,
+          steps,
+          costUSD
+        });
+      }
+
+      if (pTotal <= 0 || !convList.length) continue;
+      convList.sort((a, b) => (b.total - a.total) || String(b.lastActiveDate || '').localeCompare(String(a.lastActiveDate || '')));
+      grandTotal += pTotal;
+      totalConvs += convList.length;
+      totalArchConvs += pArch;
+      if (proj.archived) archProjCount += 1;
+      projects.push({
+        id: proj.id,
+        name: proj.name || proj.id,
+        archived: Boolean(proj.archived),
+        total: pTotal,
+        input: pInput,
+        cache: pCache,
+        output: pOutput,
+        steps: pSteps,
+        costUSD: pCost,
+        archivedCount: pArch,
+        conversations: convList
+      });
+    }
+
+    projects.sort((a, b) => (b.total - a.total) || String(a.name || '').localeCompare(String(b.name || '')));
+    const totalCostUSD = projects.reduce((acc, p) => acc + p.costUSD, 0);
+
+    if (el('proj-sum-tokens')) el('proj-sum-tokens').textContent = fmtProjNumShort(grandTotal);
+    if (el('proj-sum-cost')) {
+      el('proj-sum-cost').textContent = showCost && totalCostUSD > 0
+        ? `API 折算 ≈ ${fmtProjCostShort(totalCostUSD)}`
+        : `${grandTotal.toLocaleString('en-US')} Tokens`;
+    }
+    if (el('proj-sum-projects')) el('proj-sum-projects').textContent = String(projects.length);
+    if (el('proj-sum-projects-sub')) {
+      el('proj-sum-projects-sub').textContent = archProjCount > 0 ? `含 ${archProjCount} 个已归档项目` : '含活跃与历史项目';
+    }
+    if (el('proj-sum-convs')) el('proj-sum-convs').textContent = String(totalConvs);
+    if (el('proj-sum-convs-sub')) {
+      el('proj-sum-convs-sub').textContent = includeArchivedProjects ? `含归档 ${totalArchConvs} 条` : '仅活跃对话';
+    }
+
+    if (!pu) {
+      listEl.innerHTML = '<div class="proj-usage-empty">正在读取各项目（含归档对话）Token 登记记录…</div>';
+      return;
+    }
+    if (!projects.length) {
+      listEl.innerHTML = '<div class="proj-usage-empty">当前筛选条件下暂无匹配的项目 Token 记录</div>';
+      return;
+    }
+
+    const maxProjTok = Math.max(1, projects[0].total);
+    listEl.innerHTML = projects.map((p) => {
+      const isExp = expandedProjectUsageIds.has(p.id) || Boolean(query && !String(p.name || '').toLowerCase().includes(query));
+      const sharePct = grandTotal > 0 ? ((p.total / grandTotal) * 100) : 0;
+      const shareText = sharePct >= 1 ? `${Math.round(sharePct)}%` : (sharePct > 0 ? '<1%' : '0%');
+      const barW = Math.max(3, Math.round((p.total / maxProjTok) * 100));
+      const costSuffix = showCost && p.costUSD > 0 ? `<span data-cost-metric="true"> · 约 ${escProjHtml(fmtProjCostShort(p.costUSD))}</span>` : '';
+      const archBadge = p.archived ? '<span class="proj-usage-badge">已归档</span>' : '';
+      const subLineHtml = `入 ${escProjHtml(fmtProjNumShort(p.input))} · 缓 ${escProjHtml(fmtProjNumShort(p.cache))} · 出 ${escProjHtml(fmtProjNumShort(p.output))} · ${p.conversations.length} 对话${p.archivedCount > 0 ? ` (含归档 ${p.archivedCount})` : ''}${costSuffix}`;
+
+      let convsHtml = '';
+      if (isExp) {
+        const showAll = expandedProjectConvShowAll.has(p.id);
+        const limit = showAll ? p.conversations.length : 25;
+        const slice = p.conversations.slice(0, limit);
+        const maxConvTok = Math.max(1, p.conversations[0]?.total || 1);
+        convsHtml = '<div class="proj-usage-convs">' +
+          slice.map((c) => {
+            const cw = Math.max(3, Math.round((c.total / maxConvTok) * 100));
+            const tags = [];
+            if (c.archived) tags.push('<span class="proj-usage-badge">归档</span>');
+            if (c.source === 'cli') tags.push('<span class="proj-usage-badge">CLI</span>');
+            if (c.subagentCount > 0) tags.push(`<span class="proj-usage-badge">+${c.subagentCount}子代理</span>`);
+            const cCost = showCost && c.costUSD > 0 ? `<span data-cost-metric="true"> · ${escProjHtml(fmtProjCostShort(c.costUSD))}</span>` : '';
+            return '<div class="proj-usage-conv-row">' +
+              `<div class="proj-usage-conv-top"><span class="proj-usage-conv-title" title="${escProjHtml(c.title)}">${escProjHtml(c.title)}</span><span class="proj-usage-conv-val">${escProjHtml(fmtProjNumShort(c.total))}</span></div>` +
+              `<div class="proj-usage-conv-meta"><span class="proj-usage-conv-badges">${tags.join('')}${c.lastActiveDate ? `<span>${escProjHtml(c.lastActiveDate)}</span>` : ''}</span><span>入 ${escProjHtml(fmtProjNumShort(c.input))} · 缓 ${escProjHtml(fmtProjNumShort(c.cache))} · 出 ${escProjHtml(fmtProjNumShort(c.output))}${cCost}</span></div>` +
+              `<div class="proj-usage-meter"><div class="proj-usage-meter-fill" style="width:${cw}%"></div></div>` +
+            '</div>';
+          }).join('') +
+          (p.conversations.length > 25
+            ? `<button class="proj-usage-more-btn" type="button" data-proj-more="${escProjHtml(p.id)}">${showAll ? '收起部分对话' : `展开剩余 ${p.conversations.length - 25} 条对话`}</button>`
+            : '') +
+        '</div>';
+      }
+
+      return `<div class="proj-usage-card${isExp ? ' is-expanded' : ''}">` +
+        `<button class="proj-usage-row" type="button" data-proj-id="${escProjHtml(p.id)}" aria-expanded="${isExp ? 'true' : 'false'}">` +
+          `<div class="proj-usage-row-top"><span class="proj-usage-name"><span class="proj-usage-caret">${isExp ? '▾' : '▸'}</span><span class="proj-usage-name-txt">${escProjHtml(p.name)}</span>${archBadge}</span><span class="proj-usage-val">${escProjHtml(fmtProjNumShort(p.total))} <small>(${escProjHtml(shareText)})</small></span></div>` +
+          `<div class="proj-usage-row-sub">${subLineHtml}</div>` +
+          `<div class="proj-usage-meter"><div class="proj-usage-meter-fill" style="width:${barW}%"></div></div>` +
+        '</button>' +
+        convsHtml +
+      '</div>';
+    }).join('');
+  }
 
   // 费用面板紧凑摘要与展开详情切换
   let costDetailsExpanded = false;
@@ -1714,9 +1912,11 @@
     }
     el('plan-summary-price-badge')?.setAttribute?.('aria-expanded', 'false');
     setPillActive(el('tok-view-tokens'), v === 'tokens');
+    setPillActive(el('tok-view-projects'), v === 'projects');
     setPillActive(el('tok-view-cost'), v === 'cost');
     const costCard = el('cost-estimate-card');
     const tokensMain = el('tokens-main-view');
+    const projectsView = el('projects-usage-view');
     const statCards = el('token-stat-cards');
     const planBar = el('plan-summary-bar');
     const titleTokens = el('panel-tokens-title');
@@ -1730,9 +1930,18 @@
       tokensMain.style.display = v === 'tokens' ? 'block' : 'none';
       if (v === 'tokens') tokensMain.style.animation = 'agFadeIn .18s cubic-bezier(0.16,1,0.3,1)';
     }
+    if (projectsView) {
+      projectsView.style.display = v === 'projects' ? 'block' : 'none';
+      if (v === 'projects') {
+        projectsView.style.animation = 'agFadeIn .18s cubic-bezier(0.16,1,0.3,1)';
+        renderProjectUsageView();
+      }
+    }
     if (statCards) statCards.style.display = v === 'tokens' ? 'grid' : 'none';
     if (planBar) planBar.style.display = v === 'tokens' ? 'flex' : 'none';
-    if (titleTokens) titleTokens.textContent = v === 'cost' ? 'API 价格折算' : '本机已记录用量';
+    if (titleTokens) {
+      titleTokens.textContent = v === 'cost' ? 'API 价格折算' : (v === 'projects' ? '按项目统计 Token' : '本机已记录用量');
+    }
 
     if (pTokens) {
       const isCompact = v === 'cost' && !costDetailsExpanded;
@@ -1747,7 +1956,43 @@
     positionFloatingPanels();
   }
   el('tok-view-tokens')?.addEventListener('click', () => switchTokenView('tokens'));
+  el('tok-view-projects')?.addEventListener('click', () => switchTokenView('projects'));
   el('tok-view-cost')?.addEventListener('click', () => switchTokenView('cost'));
+  for (const rk of ['all', 'month', 'week7', 'today']) {
+    el(`proj-range-${rk}`)?.addEventListener('click', () => {
+      activeProjectRange = rk;
+      renderProjectUsageView();
+    });
+  }
+  el('proj-toggle-archived')?.addEventListener('click', () => {
+    includeArchivedProjects = !includeArchivedProjects;
+    renderProjectUsageView();
+  });
+  el('proj-search-input')?.addEventListener('input', (e) => {
+    projectSearchQuery = String(e?.target?.value || '');
+    renderProjectUsageView();
+  });
+  el('proj-usage-list')?.addEventListener('click', (e) => {
+    const moreBtn = e?.target?.closest?.('[data-proj-more]');
+    if (moreBtn) {
+      const pid = moreBtn.getAttribute('data-proj-more') || '';
+      if (pid) {
+        if (expandedProjectConvShowAll.has(pid)) expandedProjectConvShowAll.delete(pid);
+        else expandedProjectConvShowAll.add(pid);
+        renderProjectUsageView();
+      }
+      return;
+    }
+    const rowBtn = e?.target?.closest?.('[data-proj-id]');
+    if (rowBtn) {
+      const pid = rowBtn.getAttribute('data-proj-id') || '';
+      if (pid) {
+        if (expandedProjectUsageIds.has(pid)) expandedProjectUsageIds.delete(pid);
+        else expandedProjectUsageIds.add(pid);
+        renderProjectUsageView();
+      }
+    }
+  });
 
   // =========================================================================
   // 一键启动 CLI 模式（当前项目目录绑定 + 中文/空格路径兼容 + 错误提示）
@@ -2944,7 +3189,7 @@
     const incomingKeys = Object.keys(payload.dailyMap || {});
     const incomingTotal = Number(payload.summary?.grandTotalTokens) || incomingKeys.reduce((acc, k) => acc + (Number(payload.dailyMap[k]?.total) || 0), 0);
     const hasIncomingRefCost = Boolean(payload.referenceCost?.currentMonth?.totalCostUSD || payload.referenceCost?.all?.totalCostUSD);
-    const hasIncomingPayloadContent = incomingKeys.length > 0 || incomingTotal > 0 || hasIncomingRefCost;
+    const hasIncomingPayloadContent = incomingKeys.length > 0 || incomingTotal > 0 || hasIncomingRefCost || Boolean(payload.projectUsage?.projects?.length);
     if (hasExistingData && !hasIncomingPayloadContent && !payload.isAccountSwitched && !payload.forceReset) {
       return false;
     }
@@ -2967,9 +3212,11 @@
       ANTIGRAVITY_TOKEN_DATA.summary = normalized.summary;
       ANTIGRAVITY_TOKEN_DATA.referenceCost = normalized.referenceCost;
       ANTIGRAVITY_TOKEN_DATA.currentPeriod = normalized.currentPeriod;
+      ANTIGRAVITY_TOKEN_DATA.projectUsage = normalized.projectUsage || payload.projectUsage || null;
       if (normalized.firstUseDate) ANTIGRAVITY_TOKEN_DATA.firstUseDate = normalized.firstUseDate;
       if (normalized.updatedAt) ANTIGRAVITY_TOKEN_DATA.updatedAt = normalized.updatedAt;
     } else {
+      ANTIGRAVITY_TOKEN_DATA.projectUsage = payload.projectUsage || null;
       const newMap = {};
       if (payload.dailyMap && typeof payload.dailyMap === 'object') {
         for (const [dKey, rec] of Object.entries(payload.dailyMap)) {
@@ -3162,6 +3409,7 @@
 
     computeTimelineWindow();
     renderActiveHeatView(true);
+    renderProjectUsageView();
     return true;
   }
 
@@ -3240,7 +3488,10 @@
           };
         }
         if (typeof applyHostUiPreferences === 'function' && settingsRes.uiPreferences) {
-          applyHostUiPreferences(settingsRes.uiPreferences, { fromPoll: true });
+          applyHostUiPreferences(settingsRes.uiPreferences, {
+            fromPoll: true,
+            sidebarOrgFlags: settingsRes.sidebarOrgFlags || null
+          });
         }
       }
 

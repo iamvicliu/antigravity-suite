@@ -13,11 +13,219 @@
     let convViewMode = (() => {
       try {
         const v = localStorage.getItem(CONV_VIEW_KEY);
-        return v === 'recent' ? 'recent' : 'projects';
+        if (v === 'recent' || v === 'folders') return v;
+        return 'projects';
       } catch {
         return 'projects';
       }
     })();
+    let remoteEnableProjectGroups = false;
+    let remoteEnableConversationFolders = false;
+    let remoteProjectGroupsData = { version: 1, updatedAt: 0, sectionCollapsed: false, groups: [] };
+    let remoteConvFoldersData = { version: 1, updatedAt: 0, sectionCollapsed: false, sortMode: 'manual', folders: [], titleCache: {} };
+    let remoteProjectGroupsHydrated = false;
+    let remoteConvFoldersHydrated = false;
+    let remoteProjectGroupsMutatedAt = 0;
+    let remoteConvFoldersMutatedAt = 0;
+
+    function normalizeClientProjectGroups(raw) {
+      const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+      const rawGroups = Array.isArray(src.groups) ? src.groups : [];
+      const groups = [];
+      const seenIds = new Set();
+      const assignedPids = new Set();
+      for (const item of rawGroups) {
+        if (groups.length >= 100) break;
+        if (!item || typeof item !== 'object') continue;
+        const name = String(item.name || '').trim().slice(0, 40);
+        if (!name) continue;
+        let id = String(item.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+        if (!id || seenIds.has(id)) id = 'grp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+        seenIds.add(id);
+        const pids = [];
+        for (const pv of (Array.isArray(item.projectIds) ? item.projectIds : [])) {
+          const pid = String(pv || '').trim().slice(0, 160);
+          if (!pid || pid === 'ungrouped' || assignedPids.has(pid)) continue;
+          assignedPids.add(pid);
+          pids.push(pid);
+        }
+        groups.push({ id, name, collapsed: Boolean(item.collapsed), projectIds: pids });
+      }
+      return {
+        version: 1,
+        updatedAt: Number(src.updatedAt) > 0 ? Number(src.updatedAt) : 0,
+        sectionCollapsed: Boolean(src.sectionCollapsed),
+        groups
+      };
+    }
+
+    function normalizeClientConvFolders(raw) {
+      const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+      const rawFolders = Array.isArray(src.folders) ? src.folders : [];
+      const folders = [];
+      const seenIds = new Set();
+      for (const item of rawFolders) {
+        if (folders.length >= 100) break;
+        if (!item || typeof item !== 'object') continue;
+        const name = String(item.name || '').trim().slice(0, 40);
+        if (!name) continue;
+        let id = String(item.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+        if (!id || seenIds.has(id)) id = 'fld_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+        seenIds.add(id);
+        const cids = [];
+        const seenC = new Set();
+        for (const cv of (Array.isArray(item.conversationIds) ? item.conversationIds : [])) {
+          const cid = String(cv || '').trim().slice(0, 128);
+          if (!cid || seenC.has(cid)) continue;
+          seenC.add(cid);
+          cids.push(cid);
+        }
+        folders.push({ id, name, collapsed: Boolean(item.collapsed), conversationIds: cids });
+      }
+      const rawTitles = (src.titleCache && typeof src.titleCache === 'object' && !Array.isArray(src.titleCache)) ? src.titleCache : {};
+      const titleCache = {};
+      for (const [k, v] of Object.entries(rawTitles)) {
+        const cid = String(k || '').trim().slice(0, 128);
+        if (cid && typeof v === 'string' && v.trim()) titleCache[cid] = v.trim().slice(0, 160);
+      }
+      return {
+        version: 1,
+        updatedAt: Number(src.updatedAt) > 0 ? Number(src.updatedAt) : 0,
+        sectionCollapsed: Boolean(src.sectionCollapsed),
+        sortMode: src.sortMode === 'recent' ? 'recent' : 'manual',
+        folders,
+        titleCache
+      };
+    }
+
+    function syncRemoteSidebarOrgFromSnap(snap) {
+      if (!snap || typeof snap !== 'object') return;
+      if (typeof snap.enableProjectGroups === 'boolean') {
+        remoteEnableProjectGroups = snap.enableProjectGroups;
+      }
+      if (typeof snap.enableConversationFolders === 'boolean') {
+        remoteEnableConversationFolders = snap.enableConversationFolders;
+      }
+      if (snap.projectGroupsData && typeof snap.projectGroupsData === 'object') {
+        const incoming = normalizeClientProjectGroups(snap.projectGroupsData);
+        if (!remoteProjectGroupsHydrated || incoming.updatedAt >= remoteProjectGroupsMutatedAt) {
+          remoteProjectGroupsData = incoming;
+          remoteProjectGroupsHydrated = true;
+        }
+      }
+      if (snap.conversationFoldersData && typeof snap.conversationFoldersData === 'object') {
+        const incoming = normalizeClientConvFolders(snap.conversationFoldersData);
+        if (!remoteConvFoldersHydrated || incoming.updatedAt >= remoteConvFoldersMutatedAt) {
+          remoteConvFoldersData = incoming;
+          remoteConvFoldersHydrated = true;
+        }
+      }
+      if (!remoteEnableConversationFolders && convViewMode === 'folders') {
+        convViewMode = 'projects';
+        saveConvUiPrefs();
+      }
+      const newGroupBtn = $('btn-new-proj-group');
+      if (newGroupBtn) newGroupBtn.hidden = !remoteEnableProjectGroups;
+      const folderTabBtn = $('tab-conv-folders');
+      if (folderTabBtn) folderTabBtn.hidden = !remoteEnableConversationFolders;
+      const tabsEl = $('conv-view-tabs');
+      if (tabsEl) tabsEl.classList.toggle('has-folders-tab', Boolean(remoteEnableConversationFolders));
+      const folderCntEl = $('tab-folder-count');
+      if (folderCntEl) {
+        const n = remoteConvFoldersData.folders.length;
+        folderCntEl.textContent = n ? ('(' + n + ')') : '';
+      }
+      syncConvTabsUi();
+    }
+
+    async function hydrateRemoteProjectGroups() {
+      try {
+        const res = await fetchWithTimeout((apiBase || '') + '/api/project-groups', { headers: authHeaders(), cache: 'no-store' }, 5000);
+        if (res.status === 401) { location.reload(); return null; }
+        const json = await res.json().catch(() => null);
+        if (json?.ok && json.data) {
+          remoteProjectGroupsData = normalizeClientProjectGroups(json.data);
+          remoteProjectGroupsHydrated = true;
+          if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+          return remoteProjectGroupsData;
+        }
+      } catch {}
+      return null;
+    }
+
+    async function persistRemoteProjectGroups(nextRaw, opts = {}) {
+      const normalized = normalizeClientProjectGroups({ ...(nextRaw || {}), updatedAt: Date.now() });
+      remoteProjectGroupsData = normalized;
+      remoteProjectGroupsHydrated = true;
+      remoteProjectGroupsMutatedAt = normalized.updatedAt;
+      if (latestSnap && typeof latestSnap === 'object') latestSnap.projectGroupsData = normalized;
+      if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+      try {
+        const res = await fetchWithTimeout((apiBase || '') + '/api/project-groups', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ data: normalized, allowEmpty: Boolean(opts.allowEmpty) })
+        }, 6000);
+        if (res.status === 401) { location.reload(); return null; }
+        const json = await res.json().catch(() => null);
+        if (json?.ok && json.data) {
+          remoteProjectGroupsData = normalizeClientProjectGroups(json.data);
+          remoteProjectGroupsMutatedAt = remoteProjectGroupsData.updatedAt || Date.now();
+          if (latestSnap && typeof latestSnap === 'object') latestSnap.projectGroupsData = remoteProjectGroupsData;
+          if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+          return json;
+        }
+      } catch {
+        showToast('保存项目分组失败，请重试');
+      }
+      return null;
+    }
+
+    async function hydrateRemoteConvFolders() {
+      try {
+        const res = await fetchWithTimeout((apiBase || '') + '/api/conversation-folders', { headers: authHeaders(), cache: 'no-store' }, 5000);
+        if (res.status === 401) { location.reload(); return null; }
+        const json = await res.json().catch(() => null);
+        if (json?.ok && json.data) {
+          remoteConvFoldersData = normalizeClientConvFolders(json.data);
+          remoteConvFoldersHydrated = true;
+          syncRemoteSidebarOrgFromSnap({ enableConversationFolders: remoteEnableConversationFolders, conversationFoldersData: remoteConvFoldersData });
+          if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+          return remoteConvFoldersData;
+        }
+      } catch {}
+      return null;
+    }
+
+    async function persistRemoteConvFolders(nextRaw, opts = {}) {
+      const normalized = normalizeClientConvFolders({ ...(nextRaw || {}), updatedAt: Date.now() });
+      remoteConvFoldersData = normalized;
+      remoteConvFoldersHydrated = true;
+      remoteConvFoldersMutatedAt = normalized.updatedAt;
+      if (latestSnap && typeof latestSnap === 'object') latestSnap.conversationFoldersData = normalized;
+      syncRemoteSidebarOrgFromSnap({ enableConversationFolders: remoteEnableConversationFolders, conversationFoldersData: normalized });
+      if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+      try {
+        const res = await fetchWithTimeout((apiBase || '') + '/api/conversation-folders', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ data: normalized, allowEmpty: Boolean(opts.allowEmpty) })
+        }, 6000);
+        if (res.status === 401) { location.reload(); return null; }
+        const json = await res.json().catch(() => null);
+        if (json?.ok && json.data) {
+          remoteConvFoldersData = normalizeClientConvFolders(json.data);
+          remoteConvFoldersMutatedAt = remoteConvFoldersData.updatedAt || Date.now();
+          if (latestSnap && typeof latestSnap === 'object') latestSnap.conversationFoldersData = remoteConvFoldersData;
+          syncRemoteSidebarOrgFromSnap({ enableConversationFolders: remoteEnableConversationFolders, conversationFoldersData: remoteConvFoldersData });
+          if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+          return json;
+        }
+      } catch {
+        showToast('保存对话文件夹失败，请重试');
+      }
+      return null;
+    }
     let collapsedProjMap = (() => {
       try {
         const raw = localStorage.getItem(COLLAPSED_PROJ_KEY);
@@ -345,7 +553,7 @@
 
     function saveConvUiPrefs() {
       try {
-        if (convViewMode === 'projects' || convViewMode === 'recent') {
+        if (convViewMode === 'projects' || convViewMode === 'recent' || convViewMode === 'folders') {
           localStorage.setItem(CONV_VIEW_KEY, convViewMode);
         }
         localStorage.setItem(COLLAPSED_PROJ_KEY, JSON.stringify(collapsedProjMap));
@@ -733,8 +941,16 @@
 
       const projCountEl = $('tab-proj-count');
       const convCountEl = $('tab-conv-count');
+      const folderCountEl = $('tab-folder-count');
       if (projCountEl) projCountEl.textContent = projMap.size ? ('(' + projMap.size + ')') : '';
       if (convCountEl) convCountEl.textContent = totalAllCount ? ('(' + totalAllCount + ')') : '';
+      if (folderCountEl) {
+        const fCnt = remoteConvFoldersData.folders.length;
+        folderCountEl.textContent = fCnt ? ('(' + fCnt + ')') : '';
+      }
+      if (!remoteEnableConversationFolders && convViewMode === 'folders') {
+        convViewMode = 'projects';
+      }
       syncConvTabsUi();
       syncArchiveBadgeUi(snap);
       syncSortProjectsButtonUi(convViewMode === 'projects' ? orderedReal.length : 0);
@@ -791,6 +1007,93 @@
             archived: true,
             active: Boolean(curSid && c.id === curSid)
           }, true, { archivedView: true })).join('') + loadMoreArchHtml;
+        }
+      } else if (convViewMode === 'folders' && remoteEnableConversationFolders) {
+        const convById = new Map();
+        for (const c of convs) {
+          if (c && c.id) convById.set(c.id, c);
+        }
+        const curSid = String((typeof selectedConversationId === 'string' && selectedConversationId) || snap?.sessionId || '');
+        const folders = Array.isArray(remoteConvFoldersData.folders) ? remoteConvFoldersData.folders : [];
+        const sortMode = remoteConvFoldersData.sortMode === 'recent' ? 'recent' : 'manual';
+        const toolbarHtml =
+          '<div class="rfld-toolbar">' +
+            '<span>与桌面端实时同步</span>' +
+            '<div class="rfld-toolbar-acts">' +
+              '<button type="button" class="rfld-pill-btn" data-rfld-sort-toggle="1">排序：' + (sortMode === 'recent' ? '最近' : '手动') + '</button>' +
+              '<button type="button" class="rfld-pill-btn primary" data-rfld-create="1">＋ 文件夹</button>' +
+            '</div>' +
+          '</div>';
+        if (!folders.length) {
+          html = toolbarHtml + renderPanelStateHtml({
+            icon: EMPTY_FOLDER_ICON_SVG,
+            compact: true,
+            title: '暂无对话文件夹',
+            desc: '跨项目收纳当前重点关注的对话，桌面端与远程端自动同步',
+            actionLabel: '＋ 新建文件夹',
+            actionAttr: 'data-rfld-create="1"'
+          });
+        } else {
+          const cardsHtml = folders.map((f) => {
+            const cids = Array.isArray(f.conversationIds) ? [...f.conversationIds] : [];
+            if (sortMode === 'recent' && cids.length > 1) {
+              cids.sort((a, b) => {
+                const ca = convById.get(a);
+                const cb = convById.get(b);
+                return (Number(cb?.updatedAt) || 0) - (Number(ca?.updatedAt) || 0);
+              });
+            }
+            let hasWaiting = false;
+            let hasRunning = false;
+            let hasUnread = false;
+            for (const cid of cids) {
+              const c = convById.get(cid);
+              if (!c) continue;
+              if (c.status === 'waiting') hasWaiting = true;
+              else if (c.status === 'running') hasRunning = true;
+              else if (c.unread) hasUnread = true;
+            }
+            const aggDot = f.collapsed
+              ? (hasWaiting ? '<span class="proj-stat-dot waiting" title="有待确认操作"></span>' : (hasRunning ? '<span class="proj-stat-dot running" title="有运行中对话"></span>' : (hasUnread ? '<span class="proj-stat-dot unread" title="有未读对话"></span>' : '')))
+              : '';
+            const bodyHtml = f.collapsed ? '' : (
+              '<div class="rfld-body">' + (
+                cids.length === 0
+                  ? '<div class="pgrp-empty" data-rfld-manage="' + esc(f.id) + '">空文件夹 · 点击添加对话</div>'
+                  : cids.map((cid) => {
+                      const c = convById.get(cid);
+                      const title = String(c?.title || remoteConvFoldersData.titleCache?.[cid] || ('对话 ' + cid.slice(0, 8)));
+                      const projSub = String(c?.projectName || '');
+                      const isActive = Boolean(curSid && curSid === cid);
+                      const stDot = c?.status === 'waiting'
+                        ? '<span class="proj-stat-dot waiting" title="等待确认"></span>'
+                        : (c?.status === 'running' ? '<span class="proj-stat-dot running" title="运行中"></span>' : (c?.unread ? '<span class="proj-stat-dot unread" title="未读"></span>' : ''));
+                      return '<div class="rfld-conv-row' + (isActive ? ' active' : '') + '" data-conv-id="' + esc(cid) + '">' +
+                        '<div class="rfld-conv-main">' +
+                          '<span class="rfld-conv-title">' + esc(title) + '</span>' +
+                          (projSub ? ('<span class="rfld-conv-sub">' + esc(projSub) + '</span>') : '') +
+                        '</div>' +
+                        stDot +
+                        '<button type="button" class="rfld-conv-remove" data-rfld-remove="' + esc(cid) + '" data-rfld-id="' + esc(f.id) + '" title="从文件夹移出" aria-label="从文件夹移出">×</button>' +
+                      '</div>';
+                    }).join('')
+              ) + '</div>'
+            );
+            return '<div class="rfld-section" data-rfld-sec="' + esc(f.id) + '">' +
+              '<div class="rfld-head">' +
+                '<button type="button" class="rfld-toggle" data-rfld-toggle="' + esc(f.id) + '" aria-expanded="' + (f.collapsed ? 'false' : 'true') + '">' +
+                  '<span class="pgrp-chev">' + (f.collapsed ? '▸' : '▾') + '</span>' +
+                  '<span class="proj-icon">' + FOLDER_ICON_SVG + '</span>' +
+                  '<span class="pgrp-name">' + esc(f.name) + '</span>' +
+                  aggDot +
+                  '<span class="pgrp-count">' + cids.length + '</span>' +
+                '</button>' +
+                '<button type="button" class="pgrp-more-btn" data-rfld-menu="' + esc(f.id) + '" title="管理文件夹" aria-label="管理文件夹">⋯</button>' +
+              '</div>' +
+              bodyHtml +
+            '</div>';
+          }).join('');
+          html = toolbarHtml + cardsHtml;
         }
       } else if (convViewMode === 'recent') {
         if (!convs.length && !totalAllCount) {
@@ -865,7 +1168,10 @@
               ? '<span class="proj-drag-handle" data-proj-drag-handle="' + esc(p.id) + '" title="拖拽调整项目顺序" aria-hidden="true">≡</span>'
               : '';
             const fixedTagHtml = (isUngroupedProj && projSortMode) ? '<span class="proj-fixed-tag">固定垫底</span>' : '';
-            const editBtnHtml = (!isUngroupedProj && !projSortMode)
+            const moveGroupBtnHtml = (remoteEnableProjectGroups && !isUngroupedProj && !projSortMode)
+              ? '<button class="proj-move-group-btn" data-proj-group-move="' + esc(p.id) + '" type="button" title="项目分组与编辑" aria-label="项目 ' + esc(p.name) + ' 分组与设置">⋯</button>'
+              : '';
+            const editBtnHtml = (!remoteEnableProjectGroups && !isUngroupedProj && !projSortMode)
               ? '<button class="proj-edit-btn" data-edit-proj="' + esc(p.id) + '" type="button" title="编辑项目设置" aria-label="编辑项目 ' + esc(p.name) + '">' + PROJ_EDIT_ICON_SVG + '</button>'
               : '';
             const newBtnHtml = !isUngroupedProj
@@ -888,6 +1194,7 @@
                   '<span class="proj-count">' + projTotal + '</span>' +
                 '</button>' +
                 fixedTagHtml +
+                moveGroupBtnHtml +
                 editBtnHtml +
                 newBtnHtml +
               '</div>' +
@@ -908,7 +1215,74 @@
               if (collapseEmptyOn && isProjectGroupEmpty(p) && !isCurSelectedProj) emptyProjects.push(p);
               else activeProjects.push(p);
             });
-            html = activeProjects.map((p) => renderProjectGroupHtml(p)).join('');
+            if (remoteEnableProjectGroups) {
+              const groups = Array.isArray(remoteProjectGroupsData.groups) ? remoteProjectGroupsData.groups : [];
+              if (!groups.length) {
+                html = '<div class="pgrp-hint-bar"><span>已开启项目分组，点上方「＋分组」整理项目</span><button type="button" class="rfld-pill-btn primary" data-pgrp-create="1">＋ 新建分组</button></div>' +
+                  activeProjects.map((p) => renderProjectGroupHtml(p)).join('');
+              } else {
+                const activeById = new Map();
+                activeProjects.forEach((p) => activeById.set(p.id, p));
+                const allRealById = new Map();
+                orderedProjects.forEach((p) => allRealById.set(p.id, p));
+                const placedIds = new Set();
+                const groupSectionsHtml = groups.map((g) => {
+                  const members = [];
+                  for (const pid of (Array.isArray(g.projectIds) ? g.projectIds : [])) {
+                    const projObj = allRealById.get(pid);
+                    if (projObj && !placedIds.has(pid)) {
+                      placedIds.add(pid);
+                      members.push(projObj);
+                    }
+                  }
+                  let gWaiting = false;
+                  let gRunning = false;
+                  let gUnread = false;
+                  for (const mp of members) {
+                    const mList = grouped.get(mp.id) || [];
+                    if ((mp.waitingCount > 0) || mList.some((x) => x.status === 'waiting')) gWaiting = true;
+                    else if ((mp.runningCount > 0) || mList.some((x) => x.status === 'running')) gRunning = true;
+                    else if ((mp.unreadCount > 0) || mList.some((x) => x.unread)) gUnread = true;
+                  }
+                  const gDot = g.collapsed
+                    ? (gWaiting ? '<span class="proj-stat-dot waiting" title="组内有待确认"></span>' : (gRunning ? '<span class="proj-stat-dot running" title="组内有运行中"></span>' : (gUnread ? '<span class="proj-stat-dot unread" title="组内有未读"></span>' : '')))
+                    : '';
+                  const gBodyHtml = g.collapsed ? '' : (
+                    '<div class="pgrp-body">' + (
+                      members.length
+                        ? members.map((mp) => renderProjectGroupHtml(mp)).join('')
+                        : '<div class="pgrp-empty" data-pgrp-manage="' + esc(g.id) + '">空分组 · 点击添加项目</div>'
+                    ) + '</div>'
+                  );
+                  return '<div class="pgrp-section" data-pgrp-id="' + esc(g.id) + '">' +
+                    '<div class="pgrp-head">' +
+                      '<button type="button" class="pgrp-toggle" data-pgrp-toggle="' + esc(g.id) + '" aria-expanded="' + (g.collapsed ? 'false' : 'true') + '">' +
+                        '<span class="pgrp-chev">' + (g.collapsed ? '▸' : '▾') + '</span>' +
+                        '<span class="pgrp-name">' + esc(g.name) + '</span>' +
+                        '<span class="pgrp-count">' + members.length + '</span>' +
+                        gDot +
+                      '</button>' +
+                      '<button type="button" class="pgrp-more-btn" data-pgrp-menu="' + esc(g.id) + '" title="管理分组" aria-label="管理分组">⋯</button>' +
+                    '</div>' +
+                    gBodyHtml +
+                  '</div>';
+                }).join('');
+                const ungroupedActive = activeProjects.filter((p) => !placedIds.has(p.id));
+                const ungroupedHtml = ungroupedActive.length
+                  ? '<div class="pgrp-section is-ungrouped-sec">' +
+                      '<div class="pgrp-head"><span class="pgrp-toggle" style="cursor:default;color:var(--muted)"><span class="pgrp-name">未分组项目</span><span class="pgrp-count">' + ungroupedActive.length + '</span></span></div>' +
+                      '<div class="pgrp-body">' + ungroupedActive.map((p) => renderProjectGroupHtml(p)).join('') + '</div>' +
+                    '</div>'
+                  : '';
+                html = groupSectionsHtml + ungroupedHtml;
+                // 从空项目折叠区移除已经被显式分进组的空项目，避免重复展示
+                for (let ei = emptyProjects.length - 1; ei >= 0; ei -= 1) {
+                  if (placedIds.has(emptyProjects[ei].id)) emptyProjects.splice(ei, 1);
+                }
+              }
+            } else {
+              html = activeProjects.map((p) => renderProjectGroupHtml(p)).join('');
+            }
             if (emptyProjects.length > 0) {
               const emptyChev = emptyProjectsExpanded ? '▾' : '▸';
               const emptyBodyHtml = emptyProjectsExpanded
@@ -1655,6 +2029,125 @@
       }
     }
 
+    function readConfiguredDefaultModelSpec() {
+      let raw = null;
+      if (typeof getCurrentServerUiPrefs === 'function') {
+        raw = getCurrentServerUiPrefs()?.newChatDefaultModel ?? null;
+      } else if (
+        typeof remoteSettingsServerData !== 'undefined' &&
+        remoteSettingsServerData?.uiPreferences &&
+        Object.prototype.hasOwnProperty.call(remoteSettingsServerData.uiPreferences, 'newChatDefaultModel')
+      ) {
+        raw = remoteSettingsServerData.uiPreferences.newChatDefaultModel ?? null;
+      } else {
+        raw = latestSnap?.newChatDefaultModel ?? null;
+      }
+      if (!raw || typeof raw !== 'object') return null;
+      const label = String(raw.label || '').trim();
+      const modelId = String(raw.modelId || '').trim();
+      const plannerModelId = String(raw.plannerModelId || '').trim();
+      const plannerLabel = String(raw.plannerLabel || '').trim();
+      const plannerValue = Number(raw.plannerValue || 0) || 0;
+      if (!label && !modelId && !plannerModelId && !plannerLabel && plannerValue <= 0) return null;
+      return {
+        ...(label ? { label } : {}),
+        ...(modelId ? { modelId } : {}),
+        orchestrator: Boolean(raw.orchestrator),
+        ...(plannerModelId ? { plannerModelId } : {}),
+        ...(plannerLabel ? { plannerLabel } : {}),
+        ...(plannerValue > 0 ? { plannerValue } : {})
+      };
+    }
+
+    function resolveDefaultModelQuickSwitch(groups) {
+      const spec = readConfiguredDefaultModelSpec();
+      if (!spec) {
+        return { configured: false, isCurrent: false, displayLabel: '', targetOpt: null };
+      }
+      const allVariants = [];
+      for (const g of (Array.isArray(groups) ? groups : [])) {
+        if (!g || typeof g !== 'object') continue;
+        for (const v of (Array.isArray(g.variants) ? g.variants : [])) {
+          if (v && typeof v === 'object') allVariants.push(v);
+        }
+        for (const sm of (Array.isArray(g.subModels) ? g.subModels : [])) {
+          if (!sm || typeof sm !== 'object') continue;
+          for (const v of (Array.isArray(sm.variants) ? sm.variants : [])) {
+            if (v && typeof v === 'object') allVariants.push(v);
+          }
+        }
+      }
+
+      let matched = null;
+      const specLabelLower = String(spec.label || '').trim().toLowerCase();
+      const specModelIdLower = String(spec.modelId || '').trim().toLowerCase();
+      const specPlannerModelIdLower = String(spec.plannerModelId || '').trim().toLowerCase();
+      const specPlannerLabelLower = String(spec.plannerLabel || '').trim().toLowerCase();
+
+      if (spec.orchestrator) {
+        const orchVariants = allVariants.filter((v) => v.orchestrator === true);
+        matched = (
+          (specPlannerModelIdLower && orchVariants.find((v) => String(v.plannerModelId || '').trim().toLowerCase() === specPlannerModelIdLower)) ||
+          (spec.plannerValue > 0 && orchVariants.find((v) => Number(v.plannerValue || 0) === spec.plannerValue)) ||
+          (specPlannerLabelLower && orchVariants.find((v) => String(v.plannerLabel || '').trim().toLowerCase() === specPlannerLabelLower)) ||
+          (specLabelLower && orchVariants.find((v) => String(v.label || '').trim().toLowerCase() === specLabelLower)) ||
+          null
+        );
+        if (!matched) {
+          const singleOrchVariants = allVariants.filter((v) => !v.orchestrator);
+          matched = (
+            (specModelIdLower && singleOrchVariants.find((v) => String(v.modelId || '').trim().toLowerCase() === specModelIdLower)) ||
+            (specLabelLower && singleOrchVariants.find((v) => String(v.label || '').trim().toLowerCase() === specLabelLower)) ||
+            null
+          );
+        }
+      } else {
+        const regularVariants = allVariants.filter((v) => !v.orchestrator);
+        matched = (
+          (specModelIdLower && regularVariants.find((v) => String(v.modelId || '').trim().toLowerCase() === specModelIdLower)) ||
+          (specLabelLower && regularVariants.find((v) => String(v.label || '').trim().toLowerCase() === specLabelLower)) ||
+          null
+        );
+      }
+
+      if (matched) {
+        return {
+          configured: true,
+          isCurrent: Boolean(matched.active),
+          displayLabel: String(matched.label || spec.label || spec.plannerLabel || spec.modelId || '').trim(),
+          targetOpt: matched
+        };
+      }
+
+      const fallbackOpt = {
+        label: spec.label || spec.plannerLabel || spec.modelId,
+        modelId: spec.modelId || '',
+        orchestrator: Boolean(spec.orchestrator),
+        ...(spec.orchestrator ? {
+          ...(spec.plannerModelId ? { plannerModelId: spec.plannerModelId } : {}),
+          ...(spec.plannerLabel ? { plannerLabel: spec.plannerLabel } : {}),
+          ...(spec.plannerValue > 0 ? { plannerValue: spec.plannerValue } : {})
+        } : {})
+      };
+      const displayLabel = String(fallbackOpt.label || spec.modelId || '').trim();
+      const displayLabelLower = displayLabel.toLowerCase();
+      const curOrchActive = Boolean(latestSnap?.orchestratorConfig?.active);
+      let isCurrent = false;
+      if (spec.orchestrator) {
+        isCurrent = curOrchActive && Boolean(
+          (specPlannerModelIdLower && String(latestSnap?.orchestratorConfig?.pickedModelId || '').trim().toLowerCase() === specPlannerModelIdLower) ||
+          (spec.plannerValue > 0 && Number(latestSnap?.orchestratorConfig?.pickedValue || 0) === spec.plannerValue) ||
+          (displayLabelLower && String(latestSnap?.model || '').trim().toLowerCase() === displayLabelLower)
+        );
+      } else {
+        isCurrent = !curOrchActive && Boolean(
+          (specModelIdLower && String(latestSnap?.selectedModelId || '').trim().toLowerCase() === specModelIdLower) ||
+          (displayLabelLower && String(latestSnap?.model || '').trim().toLowerCase() === displayLabelLower)
+        );
+      }
+      return { configured: true, isCurrent, displayLabel, targetOpt: fallbackOpt };
+    }
+
     function openModelPicker() {
       activeSheetState = null;
       const groups = groupModelsByBaseId(
@@ -1666,11 +2159,46 @@
         showToast('未检测到可用模型列表');
         return;
       }
+      const defaultSwitchInfo = resolveDefaultModelQuickSwitch(groups);
+      const defaultRootSubText = defaultSwitchInfo.configured && defaultSwitchInfo.displayLabel
+        ? ('默认：' + defaultSwitchInfo.displayLabel)
+        : '';
+      const defaultActionChrome = (defaultSwitchInfo.configured && defaultSwitchInfo.targetOpt)
+        ? {
+            showAction: true,
+            actionDisabled: Boolean(defaultSwitchInfo.isCurrent),
+            actionHtml: defaultSwitchInfo.isCurrent ? '已用默认' : '切到默认',
+            actionVariant: 'primary',
+            actionTitle: (defaultSwitchInfo.isCurrent ? '当前已使用默认模型：' : '一键切换到默认模型：') + defaultSwitchInfo.displayLabel,
+            onActionClick: defaultSwitchInfo.isCurrent
+              ? null
+              : async (ev) => {
+                  ev?.stopPropagation?.();
+                  closeSheet();
+                  await applyModelSelection(defaultSwitchInfo.targetOpt);
+                }
+          }
+        : {
+            showAction: true,
+            actionDisabled: false,
+            actionHtml: '设默认模型',
+            actionVariant: 'secondary',
+            actionTitle: '尚未配置默认模型方案，点击前往设置',
+            onActionClick: (ev) => {
+              ev?.stopPropagation?.();
+              closeSheet();
+              if (typeof openRemoteSettingsModal === 'function') {
+                openRemoteSettingsModal('desktop');
+                $('rset-card-new-chat-model')?.scrollIntoView?.({ block: 'nearest' });
+              }
+            }
+          };
       configureSheetChrome({
         kind: 'model',
         title: '切换模型',
-        subText: '',
+        subText: defaultRootSubText,
         showSpeed: false,
+        ...defaultActionChrome,
         onBack: null
       });
       const listEl = $('sheet-list');
@@ -1776,8 +2304,9 @@
         configureSheetChrome({
           kind: 'model',
           title: '切换模型',
-          subText: '',
+          subText: defaultRootSubText,
           showSpeed: false,
+          ...defaultActionChrome,
           onBack: null
         });
       };
@@ -1822,6 +2351,7 @@
           title: 'Orchestrator',
           subText: '选择候选编排模型',
           showSpeed: false,
+          ...defaultActionChrome,
           onBack: resetToRootStage
         });
       };
@@ -1872,6 +2402,7 @@
             title: sm.baseLabel,
             subText: 'Orchestrator · 选择推理强度',
             showSpeed: false,
+            ...defaultActionChrome,
             onBack: () => {
               if (trackEl) {
                 trackEl.classList.remove('step-effort');
@@ -1890,6 +2421,7 @@
                 title: 'Orchestrator',
                 subText: '选择候选编排模型',
                 showSpeed: false,
+                ...defaultActionChrome,
                 onBack: resetToRootStage
               });
             }
@@ -1935,6 +2467,7 @@
           title: g.baseLabel,
           subText: '选择推理强度',
           showSpeed: false,
+          ...defaultActionChrome,
           onBack: resetToRootStage
         });
       };
