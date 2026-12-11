@@ -658,6 +658,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
   };
   const inflightQueueDispatches = new Map();
   const inflightDomQueueCascades = new Set();
+  const inflightRevertCascades = new Set();
   const parseCascadeFromQueueKey = (rawKey) => String(rawKey || '').split('::')[0].trim();
   const normalizeQueueDedupText = (rawText) => stripDisplayMediaSuffixFromQueuedText(String(rawText || ''), true)
     .replace(/[\u200B-\u200D\u2060\u2066-\u2069\uFEFF]/g, '')
@@ -5587,6 +5588,14 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             return;
           }
 
+          if (inflightRevertCascades.has(cascadeId)) {
+            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+              ok: false,
+              error: '该会话已有正在进行的撤回或编辑重发操作，请稍候'
+            }));
+            return;
+          }
+
           const actionPayload = {
             action: actionName,
             conversationId: cascadeId,
@@ -5599,33 +5608,44 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             clientId,
             restoreDesktop: payload?.restoreDesktop !== false
           };
-          const result = await performAction(actionPayload);
-          const actRes = (result && typeof result.actionResult === 'object' && result.actionResult) ? result.actionResult : null;
-          const reverted = Boolean(actRes?.reverted);
-          const actionOk = Boolean(result && result.ok !== false && (!actRes || actRes.ok !== false));
-
-          const actErrCode = String(actRes?.errorCode || '').trim();
-          const softRecallEligible = Boolean(!actionOk && conversationOnly && actRes?.softRecallEligible === true);
+          inflightRevertCascades.add(cascadeId);
+          let result = null;
+          let actRes = null;
+          let reverted = false;
+          let actionOk = false;
+          let actErrCode = '';
+          let softRecallEligible = false;
           let enrichedSnap = null;
-          if (actionOk || reverted || (stopBeforeRevert && actErrCode === 'step_index_out_of_bounds')) {
-            historyManager.invalidateSession?.(cascadeId);
-            activeCatStore?.invalidateWaitingProbe?.(cascadeId);
-            const refreshedRaw = await fetchSnapshot(effectiveTargetId, {
-              conversationId: cascadeId,
-              clientId,
-              convLimit: 100,
-              msgLimit: 30,
-              bypassCache: true,
-              bypassHistoryCache: true,
-              bypassCatalogCache: true
-            }).catch(() => null);
-            if (refreshedRaw && refreshedRaw.ok !== false) {
-              const usageSummary = !refreshedRaw.usageSummary ? await getCachedUsageSummary() : null;
-              enrichedSnap = enrichSnapshotPayload(refreshedRaw, config, activeTunnelUrl, clientId, usageSummary);
-            } else if (result?.snapshot && result.snapshot.ok !== false) {
-              const usageSummary = !result.snapshot.usageSummary ? await getCachedUsageSummary() : null;
-              enrichedSnap = enrichSnapshotPayload(result.snapshot, config, activeTunnelUrl, clientId, usageSummary);
+          try {
+            result = await performAction(actionPayload);
+            actRes = (result && typeof result.actionResult === 'object' && result.actionResult) ? result.actionResult : null;
+            reverted = Boolean(actRes?.reverted);
+            actionOk = Boolean(result && result.ok !== false && (!actRes || actRes.ok !== false));
+
+            actErrCode = String(actRes?.errorCode || '').trim();
+            softRecallEligible = Boolean(!actionOk && conversationOnly && actRes?.softRecallEligible === true);
+            if (actionOk || reverted || (stopBeforeRevert && actErrCode === 'step_index_out_of_bounds')) {
+              historyManager.invalidateSession?.(cascadeId);
+              activeCatStore?.invalidateWaitingProbe?.(cascadeId);
+              const refreshedRaw = await fetchSnapshot(effectiveTargetId, {
+                conversationId: cascadeId,
+                clientId,
+                convLimit: 100,
+                msgLimit: 30,
+                bypassCache: true,
+                bypassHistoryCache: true,
+                bypassCatalogCache: true
+              }).catch(() => null);
+              if (refreshedRaw && refreshedRaw.ok !== false) {
+                const usageSummary = !refreshedRaw.usageSummary ? await getCachedUsageSummary() : null;
+                enrichedSnap = enrichSnapshotPayload(refreshedRaw, config, activeTunnelUrl, clientId, usageSummary);
+              } else if (result?.snapshot && result.snapshot.ok !== false) {
+                const usageSummary = !result.snapshot.usageSummary ? await getCachedUsageSummary() : null;
+                enrichedSnap = enrichSnapshotPayload(result.snapshot, config, activeTunnelUrl, clientId, usageSummary);
+              }
             }
+          } finally {
+            inflightRevertCascades.delete(cascadeId);
           }
 
           const errMsg = actionOk

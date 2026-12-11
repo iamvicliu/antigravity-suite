@@ -301,3 +301,55 @@ test('collectTokenHistoryAsync integrates projectUsage matching total tokens acr
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('buildAndPersistProjectUsage preserves mtimeMs so unchanged scans skip redundant disk writes', async () => {
+  const tmp = makeTempDir();
+  try {
+    const agDir = path.join(tmp, 'ag');
+    const regPath = getProjectUsageRegistryPath(agDir);
+    const fixedMtime = 1765000000000;
+    const ctx = {
+      projectsMetaObj: {
+        'proj-stable': {
+          id: 'proj-stable',
+          name: 'Stable Project',
+          archived: false,
+          workspacePaths: ['/tmp/stable-proj'],
+          mtimeMs: fixedMtime
+        }
+      },
+      trajectoriesById: {
+        'cid-stable': {
+          title: 'Stable Session',
+          archived: false,
+          projectId: 'proj-stable',
+          workspacePaths: ['/tmp/stable-proj']
+        }
+      }
+    };
+    const calls = [
+      {
+        cascadeId: 'cid-stable',
+        source: 'desktop',
+        date: '2026-12-10',
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        totalTokens: 150
+      }
+    ];
+
+    buildAndPersistProjectUsage({ agDir, calls, context: ctx, persist: true });
+    assert.ok(fs.existsSync(regPath), '首次扫描应写入 registry 文件');
+    const oldTime = new Date(Date.now() - 60000);
+    fs.utimesSync(regPath, oldTime, oldTime);
+    const mtimeBefore = fs.statSync(regPath).mtimeMs;
+
+    await new Promise((r) => setTimeout(r, 20));
+    buildAndPersistProjectUsage({ agDir, calls, context: ctx, persist: true });
+    const mtimeAfter = fs.statSync(regPath).mtimeMs;
+    assert.equal(mtimeAfter, mtimeBefore, '项目与用量均无变更时，二次扫描不得重复写盘');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

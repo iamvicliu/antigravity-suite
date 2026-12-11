@@ -738,17 +738,20 @@ function buildAndPersistProjectUsage(params = {}) {
         id: pid,
         name: String(proj.name || pid),
         archived: Boolean(proj.archived),
-        workspacePaths: Array.isArray(proj.workspacePaths) ? proj.workspacePaths : []
+        workspacePaths: Array.isArray(proj.workspacePaths) ? proj.workspacePaths : [],
+        mtimeMs: Number(proj.mtimeMs ?? proj.updatedAt) || 0
       });
     }
   }
   for (const [pid, proj] of Object.entries(ctx.projectsMetaObj || {})) {
     if (proj && pid && !isSyntheticProjectId(pid)) {
+      const prevMeta = projectsMetaMap.get(pid);
       projectsMetaMap.set(pid, {
         id: pid,
         name: String(proj.name || pid),
         archived: Boolean(proj.archived),
-        workspacePaths: Array.isArray(proj.workspacePaths) ? proj.workspacePaths : []
+        workspacePaths: Array.isArray(proj.workspacePaths) ? proj.workspacePaths : [],
+        mtimeMs: Number(proj.mtimeMs ?? proj.updatedAt ?? prevMeta?.mtimeMs) || 0
       });
     }
   }
@@ -939,7 +942,7 @@ function buildAndPersistProjectUsage(params = {}) {
       name: proj.name,
       archived: Boolean(proj.archived),
       workspacePaths: Array.isArray(proj.workspacePaths) ? proj.workspacePaths.slice() : [],
-      updatedAt: Number(proj.mtimeMs) || Date.now()
+      updatedAt: Number(proj.mtimeMs) || Number(registry.projects?.[pid]?.updatedAt) || Date.now()
     };
   }
 
