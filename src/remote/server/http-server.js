@@ -2188,12 +2188,37 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     return { hasScopeContext: true, scopedRoots, resolvedAuthoritative };
   }
 
+  function parseSingleByteRange(rangeHeader, totalSize) {
+    if (!rangeHeader || typeof rangeHeader !== 'string') return { kind: 'none' };
+    const raw = rangeHeader.trim();
+    if (!raw) return { kind: 'none' };
+    if (!/^bytes=/i.test(raw)) return { kind: 'invalid' };
+    const spec = raw.slice(6).trim();
+    if (!spec) return { kind: 'invalid' };
+    if (spec.includes(',')) return { kind: 'none' };
+    if (!Number.isFinite(totalSize) || totalSize <= 0) return { kind: 'invalid' };
+    const m = spec.match(/^(\d*)-(\d*)$/);
+    if (!m || (!m[1] && !m[2])) return { kind: 'invalid' };
+    if (!m[1]) {
+      const suffix = Number(m[2]);
+      if (!Number.isSafeInteger(suffix) || suffix <= 0) return { kind: 'invalid' };
+      const start = Math.max(0, totalSize - suffix);
+      return { kind: 'range', start, end: totalSize - 1 };
+    }
+    const start = Number(m[1]);
+    if (!Number.isSafeInteger(start) || start < 0 || start >= totalSize) return { kind: 'invalid' };
+    let end = m[2] ? Number(m[2]) : (totalSize - 1);
+    if (!Number.isSafeInteger(end) || end < start) return { kind: 'invalid' };
+    if (end >= totalSize) end = totalSize - 1;
+    return { kind: 'range', start, end };
+  }
+
   const httpHandler = async (req, res) => {
     const config = getActiveConfig();
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-    const HTML_CSP = "default-src 'self'; script-src 'unsafe-inline'; worker-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob: http: https:; frame-src 'self' blob: data:; connect-src 'self' http: https:; base-uri 'none'; frame-ancestors 'none'";
+    const HTML_CSP = "default-src 'self'; script-src 'unsafe-inline'; worker-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' data: blob: http: https:; frame-src 'self' blob: data:; connect-src 'self' http: https:; base-uri 'none'; frame-ancestors 'none'";
     const remoteIp = req.socket?.remoteAddress || '';
     if (!isAllowedPrivateAddress(remoteIp)) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -2217,8 +2242,9 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     if (reqOrigin && isAllowedPrivateOrigin(reqOrigin, activeTunnelUrls, allowedTsDns)) {
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AG-Remote-Token, X-AG-Device-Id, X-AG-Client-Id, X-AG-Order-Scope, X-AG-Device-Hint, X-AG-Device-Fp, X-AG-Probe');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AG-Remote-Token, X-AG-Device-Id, X-AG-Client-Id, X-AG-Order-Scope, X-AG-Device-Hint, X-AG-Device-Fp, X-AG-Probe, Range');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, Content-Disposition');
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
     }
     if (req.method === 'OPTIONS') {
@@ -2526,33 +2552,111 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       return;
     }
 
-    if (req.method === 'GET' && pathname === '/api/media') {
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/media') {
       const rawMediaPath = urlObj.searchParams.get('path') || '';
+      const forceDownload = urlObj.searchParams.get('download') === '1';
       const checked = resolveSafeLocalMediaPath(rawMediaPath, options.mediaOptions || {});
       if (!checked.ok) {
         res.writeHead(checked.status || 403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ ok: false, error: checked.error }));
+        res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ ok: false, error: checked.error }));
+        return;
+      }
+      const asciiName = checked.baseName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\\r\n]/g, '_') || 'file';
+      const utf8Name = encodeURIComponent(checked.baseName);
+      const disp = (checked.forceAttachment || forceDownload)
+        ? `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`
+        : `inline; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`;
+      const rangeSpec = parseSingleByteRange(req.headers.range, checked.size);
+      if (rangeSpec.kind === 'invalid') {
+        res.writeHead(416, {
+          'Content-Range': `bytes */${checked.size}`,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store'
+        });
+        res.end();
+        return;
+      }
+      const headers = {
+        'Content-Type': checked.contentType,
+        'Content-Disposition': disp,
+        'Accept-Ranges': 'bytes',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff'
+      };
+      let statusCode = 200;
+      if (rangeSpec.kind === 'range') {
+        statusCode = 206;
+        headers['Content-Range'] = `bytes ${rangeSpec.start}-${rangeSpec.end}/${checked.size}`;
+        headers['Content-Length'] = String(rangeSpec.end - rangeSpec.start + 1);
+      } else {
+        headers['Content-Length'] = String(checked.size);
+      }
+      if (req.method === 'HEAD' || checked.size === 0) {
+        res.writeHead(statusCode, headers);
+        res.end();
+        return;
+      }
+      const isWritableStreamRes = typeof res.on === 'function' && typeof res.write === 'function';
+      if (!isWritableStreamRes) {
+        try {
+          let outBuf;
+          if (rangeSpec.kind === 'range') {
+            const len = rangeSpec.end - rangeSpec.start + 1;
+            outBuf = Buffer.allocUnsafe(len);
+            const fd = fs.openSync(checked.realPath, 'r');
+            try {
+              const bytesRead = fs.readSync(fd, outBuf, 0, len, rangeSpec.start);
+              if (bytesRead < len) outBuf = outBuf.subarray(0, bytesRead);
+            } finally {
+              fs.closeSync(fd);
+            }
+          } else {
+            outBuf = fs.readFileSync(checked.realPath);
+          }
+          res.writeHead(statusCode, headers);
+          res.end(outBuf);
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: err?.message || '读取本地文件失败' }));
+        }
         return;
       }
       try {
-        const buf = fs.readFileSync(checked.realPath);
-        const asciiName = checked.baseName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\\r\n]/g, '_') || 'file';
-        const utf8Name = encodeURIComponent(checked.baseName);
-        const disp = checked.forceAttachment
-          ? `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`
-          : `inline; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`;
-        res.writeHead(200, {
-          'Content-Type': checked.contentType,
-          'Content-Length': String(buf.length),
-          'Content-Disposition': disp,
-          'Content-Security-Policy': "default-src 'none'; sandbox",
-          'Cache-Control': 'private, max-age=300',
-          'X-Content-Type-Options': 'nosniff'
+        const streamOpts = rangeSpec.kind === 'range'
+          ? { start: rangeSpec.start, end: rangeSpec.end }
+          : undefined;
+        const stream = fs.createReadStream(checked.realPath, streamOpts);
+        let finished = false;
+        const cleanup = () => {
+          finished = true;
+          if (!stream.destroyed) stream.destroy();
+        };
+        res.once('close', cleanup);
+        stream.once('open', () => {
+          if (finished || res.writableEnded || res.destroyed) {
+            if (!stream.destroyed) stream.destroy();
+            return;
+          }
+          res.writeHead(statusCode, headers);
+          stream.pipe(res);
         });
-        res.end(buf);
+        stream.on('error', (err) => {
+          if (finished) return;
+          finished = true;
+          res.removeListener('close', cleanup);
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || '读取本地文件失败' }));
+          } else {
+            res.destroy(err);
+          }
+        });
       } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ ok: false, error: err?.message || '读取本地文件失败' }));
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: err?.message || '读取本地文件失败' }));
+        }
       }
       return;
     }

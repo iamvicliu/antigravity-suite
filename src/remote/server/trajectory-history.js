@@ -498,6 +498,7 @@ function renderSafeMarkdownToHtml(rawMd, bqDepth = 0, mdOpts = null) {
 }
 
 const LOCAL_MEDIA_MAX_BYTES = 20 * 1024 * 1024;
+const LOCAL_MEDIA_STREAM_MAX_BYTES = 256 * 1024 * 1024;
 
 function resolveProductionMediaAllowedRoots(options = {}) {
   const roots = [];
@@ -595,9 +596,16 @@ const SAFE_MEDIA_MIME_BY_EXT = {
   '.csv': 'text/csv; charset=utf-8',
   '.log': 'text/plain; charset=utf-8',
   '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
   '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
   '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav'
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac'
 };
 const FORCE_DOWNLOAD_EXTS = new Set(['.html', '.htm', '.svg', '.xhtml', '.xml', '.js', '.mjs', '.cjs', '.pdf']);
 
@@ -620,7 +628,6 @@ function normalizeLocalFileUriToPath(rawPath) {
 }
 
 function resolveSafeLocalMediaPath(rawPath, options = {}) {
-  const maxBytes = Number.isFinite(options.maxBytes) ? options.maxBytes : LOCAL_MEDIA_MAX_BYTES;
   const candidate = normalizeLocalFileUriToPath(rawPath);
   if (!candidate || !path.isAbsolute(candidate)) {
     return { ok: false, status: 400, error: '无效的本地文件路径' };
@@ -654,13 +661,18 @@ function resolveSafeLocalMediaPath(rawPath, options = {}) {
   if (!stat.isFile()) {
     return { ok: false, status: 400, error: '目标不是常规文件' };
   }
-  if (stat.size > maxBytes) {
-    return { ok: false, status: 413, error: `文件体积超过限制 (${Math.round(maxBytes / (1024 * 1024))}MB)` };
-  }
 
   const ext = path.extname(baseName).toLowerCase();
   const forceAttachment = FORCE_DOWNLOAD_EXTS.has(ext) || !SAFE_MEDIA_MIME_BY_EXT[ext];
   const contentType = SAFE_MEDIA_MIME_BY_EXT[ext] || 'application/octet-stream';
+  const isStreamMedia = /^(?:video|audio)\//i.test(contentType);
+  const maxBytes = Number.isFinite(options.maxBytes)
+    ? options.maxBytes
+    : (isStreamMedia ? LOCAL_MEDIA_STREAM_MAX_BYTES : LOCAL_MEDIA_MAX_BYTES);
+  if (stat.size > maxBytes) {
+    return { ok: false, status: 413, error: `文件体积超过限制 (${Math.round(maxBytes / (1024 * 1024))}MB)` };
+  }
+
   return {
     ok: true,
     realPath,
@@ -878,6 +890,8 @@ function readSafeTextFilePreview(rawPath, options = {}) {
     return {
       ok: true,
       isImage: true,
+      isVideo: false,
+      isAudio: false,
       isBinary: false,
       isMarkdown: false,
       isHtml: false,
@@ -888,10 +902,31 @@ function readSafeTextFilePreview(rawPath, options = {}) {
       size: checked.size
     };
   }
+  const isVideoFile = /^video\//i.test(checked.contentType);
+  const isAudioFile = /^audio\//i.test(checked.contentType);
+  if (isVideoFile || isAudioFile) {
+    return {
+      ok: true,
+      isImage: false,
+      isVideo: isVideoFile,
+      isAudio: isAudioFile,
+      isBinary: false,
+      isMarkdown: false,
+      isHtml: false,
+      isSvg: false,
+      contentType: checked.contentType,
+      name: checked.baseName,
+      path: checked.realPath,
+      ext: checked.ext,
+      size: checked.size
+    };
+  }
   if (checked.size > maxTextBytes) {
     return {
       ok: true,
       isImage: false,
+      isVideo: false,
+      isAudio: false,
       isBinary: false,
       isTooLargeForText: true,
       isMarkdown: isMdFile,
@@ -919,6 +954,8 @@ function readSafeTextFilePreview(rawPath, options = {}) {
     return {
       ok: true,
       isImage: false,
+      isVideo: false,
+      isAudio: false,
       isBinary: true,
       isMarkdown: false,
       isHtml: false,
@@ -933,6 +970,8 @@ function readSafeTextFilePreview(rawPath, options = {}) {
   return {
     ok: true,
     isImage: false,
+    isVideo: false,
+    isAudio: false,
     isBinary: false,
     isMarkdown: isMdFile,
     isHtml: isHtmlFile,

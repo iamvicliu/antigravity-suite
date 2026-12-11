@@ -327,12 +327,14 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
       { id: 'aaaa1111-2222-3333-4444-555566667773', title: '更新使用文档', projectId: 'docs-site', projectName: 'docs-site', mtime: 50 }
     ],
     activeCid = 'aaaa1111-2222-3333-4444-555566667771',
+    showSidebarFolders = false,
+    folders = [],
     csrfToken = '',
     extraFetch = null
   } = {}) {
     const makeDom = () => {
       const storage = new Map([
-        ['ag_suite_feature_flags', JSON.stringify({ showProjectGroups: true, showSidebarFolders: false })]
+        ['ag_suite_feature_flags', JSON.stringify({ showProjectGroups: true, showSidebarFolders: Boolean(showSidebarFolders) })]
       ]);
       class MiniEl {
         constructor(tag, doc) {
@@ -481,6 +483,10 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
           if (attrIdx > 0) {
             return this.matchesSimple(sel.slice(0, attrIdx)) && this.matchesSimple(sel.slice(attrIdx));
           }
+          const dotIdx = sel.indexOf('.');
+          if (dotIdx > 0) {
+            return this.matchesSimple(sel.slice(0, dotIdx)) && this.matchesSimple(sel.slice(dotIdx));
+          }
           if (sel.startsWith('#')) return this._id === sel.slice(1);
           if (sel.startsWith('.')) return this._className.split(/\s+/).includes(sel.slice(1));
           const m = sel.match(/^\[([^=\]]+)(?:=["']?([^"'\]]+)["']?)?\]$/);
@@ -593,6 +599,9 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
       }
       if (String(url).includes('/get-project-groups')) {
         return { ok: true, status: 200, json: async () => ({ ok: true, data: { groups } }) };
+      }
+      if (String(url).includes('/get-conversation-folders')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, data: { folders } }) };
       }
       if (String(url).includes('/get-project-catalog')) {
         return { ok: true, status: 200, json: async () => ({ ok: true, projects, conversations }) };
@@ -835,6 +844,248 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
       );
     } finally {
       h.enh.dispose();
+    }
+  });
+
+  it('远程端已归入文件夹的对话在标题下方渲染纯展示微胶囊标签，支持多文件夹且不重复污染文件夹视图', () => {
+    const html = buildMobileAppHtml({ version: 'test' });
+    assert.match(html, /\.c-folder-tags\{/);
+    assert.match(html, /\.c-folder-tag\{/);
+    assert.match(html, /\.c-folder-tag-name\{/);
+
+    const drawerSrc = fs.readFileSync(path.join(__dirname, '..', 'src/remote/ui/scripts/05-drawer-conversations.js'), 'utf8');
+    const renderStart = drawerSrc.indexOf('const FOLDER_XS_SVG =');
+    const renderMidEnd = drawerSrc.indexOf('const FOLDER_ICON_SVG =', renderStart);
+    const listStart = drawerSrc.indexOf('function shouldAutoCollapseProject(');
+    const listEnd = drawerSrc.indexOf('function normalizeProjectGroups(', listStart);
+    assert.ok(renderStart > 0 && renderMidEnd > renderStart);
+    assert.ok(listStart > 0 && listEnd > listStart);
+
+    const els = new Map();
+    const makeNode = (id) => ({
+      id,
+      hidden: false,
+      disabled: false,
+      title: '',
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      classList: {
+        _set: new Set(),
+        toggle(k, f) { if (f) this._set.add(k); else this._set.delete(k); },
+        contains(k) { return this._set.has(k); }
+      },
+      setAttribute() {},
+      querySelectorAll() { return []; }
+    });
+    for (const id of ['conv-list', 'tab-proj-count', 'tab-conv-count', 'tab-folder-count', 'conv-view-tabs', 'btn-archived-view', 'archive-nav-bar', 'archive-nav-title', 'btn-sort-projects', 'sort-projects-label']) {
+      els.set(id, makeNode(id));
+    }
+
+    const sandbox = {
+      esc: (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      $: (id) => els.get(id) || null,
+      formatRelTime: () => '2h',
+      CONV_PIN_SVG: '<svg></svg>',
+      WAIT_Q_ICON_SVG: '<svg></svg>',
+      CONV_DOTS_SVG: '<svg></svg>',
+      EMPTY_CHAT_ICON_SVG: '<svg></svg>',
+      EMPTY_FOLDER_ICON_SVG: '<svg></svg>',
+      FOLDER_ICON_SVG: '<svg></svg>',
+      PROJ_EDIT_ICON_SVG: '<svg></svg>',
+      PROJ_AUTO_COLLAPSE_INACTIVE_MS: 48 * 60 * 60 * 1000,
+      extraConvMap: new Map(),
+      archivedConvsCache: [],
+      archivedConvsTotal: 0,
+      archivedViewLoading: false,
+      archivedViewLoadingMore: false,
+      archivedViewError: '',
+      archivedViewWarning: '',
+      archivedViewPartial: false,
+      archivedNextCursor: '',
+      archivedViewLoadedOnce: false,
+      openMenuConvId: '',
+      projSortMode: false,
+      emptyProjectsExpanded: false,
+      recentDisplayLimit: 50,
+      collapsedProjMap: {},
+      expandedProjMap: {},
+      touchDragState: null,
+      activeDragProjectId: '',
+      pendingOpenConvId: '',
+      selectedConversationId: 'conv-1',
+      convSearchQuery: '',
+      remoteEnableProjectGroups: false,
+      remoteProjectGroupsData: { groups: [] },
+      remoteEnableConversationFolders: true,
+      remoteConvFoldersData: {
+        version: 1,
+        sortMode: 'manual',
+        folders: [
+          { id: 'fld_1', name: '重要跟进', collapsed: false, conversationIds: ['conv-1', 'conv-2'] },
+          { id: 'fld_2', name: '待复查', collapsed: false, conversationIds: ['conv-1'] }
+        ],
+        titleCache: {}
+      },
+      convViewMode: 'projects',
+      isNonProjectBucket: (pid) => pid === 'ungrouped',
+      getMergedConversations: (snap) => snap.conversations || [],
+      computeOrderedProjectsForView: (projects, convs) => {
+        const projMap = new Map((projects || []).map((p) => [p.id, p]));
+        const grouped = new Map((projects || []).map((p) => [p.id, []]));
+        for (const c of convs) grouped.get(c.projectId)?.push(c);
+        return { projMap, grouped, orderedReal: projects || [], orderedProjects: projects || [] };
+      },
+      getEffectiveSelectedProject: () => ({ id: 'proj-a', name: 'proj-a' }),
+      isDesktopPointerFineEnv: () => false,
+      syncAppBadgeCount: () => {},
+      computeClientCompletedUnreadCount: () => 0,
+      maybeTriggerLocalNotifications: () => {},
+      syncConvTabsUi: () => {},
+      syncArchiveBadgeUi: () => {},
+      syncSortProjectsButtonUi: () => {},
+      getLocalRemotePrefs: () => ({ collapseEmptyProjects: false }),
+      getProjAutoCollapseHours: () => 0,
+      renderPanelStateHtml: () => '<div>empty</div>'
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(
+      drawerSrc.slice(renderStart, renderMidEnd) + '\n' + drawerSrc.slice(listStart, listEnd),
+      sandbox
+    );
+
+    // 1. 单元级校验：多标签、单标签、无标签、hideFolderTags、开关关闭
+    const htmlMulti = sandbox.renderConvItemHtml({ id: 'conv-1', title: '任务A', updatedAt: 100, active: true }, false);
+    assert.match(htmlMulti, /<div class="c-folder-tags"/);
+    const matchesMulti = [...htmlMulti.matchAll(/class="c-folder-tag-name">([^<]+)</g)].map((m) => m[1]);
+    assert.deepEqual(matchesMulti, ['重要跟进', '待复查'], '多文件夹对话应按文件夹顺序渲染多枚标签');
+    assert.doesNotMatch(htmlMulti, /<button[^>]*class="conv-item"[\s\S]*<button/, '微胶囊不得在 .conv-item 按钮内嵌套 button');
+
+    const htmlSingle = sandbox.renderConvItemHtml({ id: 'conv-2', title: '任务B', updatedAt: 90 }, false);
+    const matchesSingle = [...htmlSingle.matchAll(/class="c-folder-tag-name">([^<]+)</g)].map((m) => m[1]);
+    assert.deepEqual(matchesSingle, ['重要跟进']);
+
+    const htmlNone = sandbox.renderConvItemHtml({ id: 'conv-3', title: '任务C', updatedAt: 80 }, false);
+    assert.doesNotMatch(htmlNone, /c-folder-tags/);
+
+    const htmlHidden = sandbox.renderConvItemHtml({ id: 'conv-1', title: '任务A', updatedAt: 100 }, false, { hideFolderTags: true });
+    assert.doesNotMatch(htmlHidden, /c-folder-tags/);
+
+    // 2. 视图级校验：projects / recent / archived 展示标签，folders 不重复贴标签
+    const snap = {
+      sessionId: 'conv-1',
+      projects: [{ id: 'proj-a', name: 'proj-a', conversationCount: 3 }],
+      conversations: [
+        { id: 'conv-1', title: '任务A', projectId: 'proj-a', projectName: 'proj-a', updatedAt: 100, active: true },
+        { id: 'conv-2', title: '任务B', projectId: 'proj-a', projectName: 'proj-a', updatedAt: 90 },
+        { id: 'conv-3', title: '任务C', projectId: 'proj-a', projectName: 'proj-a', updatedAt: 80 }
+      ]
+    };
+
+    sandbox.convViewMode = 'projects';
+    sandbox.renderConversationList(snap, { forceList: true, skipNotifications: true });
+    const projHtml = els.get('conv-list').innerHTML;
+    assert.match(projHtml, /data-folder-tag-id="fld_1"[\s\S]*重要跟进/);
+    assert.match(projHtml, /data-folder-tag-id="fld_2"[\s\S]*待复查/);
+
+    sandbox.convViewMode = 'recent';
+    sandbox.renderConversationList(snap, { forceList: true, skipNotifications: true });
+    assert.match(els.get('conv-list').innerHTML, /c-folder-tags/);
+
+    sandbox.convViewMode = 'folders';
+    sandbox.renderConversationList(snap, { forceList: true, skipNotifications: true });
+    assert.doesNotMatch(els.get('conv-list').innerHTML, /c-folder-tags/, '文件夹视图内部不应重复贴标签');
+
+    // 3. 关闭文件夹开关后标签立即消失
+    sandbox.remoteEnableConversationFolders = false;
+    sandbox.convViewMode = 'projects';
+    sandbox.renderConversationList(snap, { forceList: true, skipNotifications: true });
+    assert.doesNotMatch(els.get('conv-list').innerHTML, /c-folder-tags/);
+  });
+
+  it('桌面端已归入文件夹的对话在项目分组视图与原生侧栏行标题下方均渲染微胶囊标签，支持多标签同步更新与无损清理', async () => {
+    const cid1 = 'aaaa1111-2222-3333-4444-555566667771';
+    const cid2 = 'aaaa1111-2222-3333-4444-555566667772';
+    const cid3 = 'aaaa1111-2222-3333-4444-555566667773';
+    const h = await bootDesktopOptionA({
+      showSidebarFolders: true,
+      folders: [
+        { id: 'fld_1', name: '重要跟进', collapsed: false, conversationIds: [cid1, cid2] },
+        { id: 'fld_2', name: '待复查', collapsed: false, conversationIds: [cid1] }
+      ]
+    });
+    try {
+      // 模拟真实原生行双层结构（div.grow > div.flex > span.truncate）与单层结构并存
+      const row2 = h.doc.createElement('div');
+      row2.setAttribute('data-testid', 'conversation-row-sidebar');
+      row2.setAttribute('data-cascade-id', cid2);
+      const grow2 = h.doc.createElement('div');
+      grow2.className = 'relative flex gap-2 grow min-w-0 items-center';
+      const flex2 = h.doc.createElement('div');
+      flex2.className = 'flex items-center gap-1.5 min-w-0 w-full';
+      const sp2 = h.doc.createElement('span');
+      sp2.className = 'truncate';
+      sp2.textContent = '修复样式层级';
+      flex2.appendChild(sp2);
+      grow2.appendChild(flex2);
+      row2.appendChild(grow2);
+      h.nativeConvList.appendChild(row2);
+
+      await h.enh.hydrateSidebarFoldersFromHost();
+      h.enh.syncSidebarFoldersUi({ force: true });
+      h.enh.syncSidebarProjectGroupsUi({ force: true });
+
+      const pgSec = h.doc.getElementById('ag-sidebar-project-groups-section');
+      const pgRow1 = pgSec.querySelector(`.ag-pg-crow[data-cid="${cid1}"]`);
+      const pgRow2 = pgSec.querySelector(`.ag-pg-crow[data-cid="${cid2}"]`);
+      const pgRow3 = pgSec.querySelector(`.ag-pg-crow[data-cid="${cid3}"]`);
+      assert.ok(pgRow1 && pgRow2);
+      assert.deepEqual(
+        pgRow1.querySelectorAll('.ag-sf-ftag-name').map((n) => n.textContent.trim()),
+        ['重要跟进', '待复查'],
+        '项目分组视图多文件夹对话应渲染对应顺序多枚标签'
+      );
+      assert.deepEqual(
+        pgRow2.querySelectorAll('.ag-sf-ftag-name').map((n) => n.textContent.trim()),
+        ['重要跟进']
+      );
+      if (pgRow3) {
+        assert.equal(pgRow3.querySelectorAll('.ag-sf-ftag-name').length, 0);
+      }
+
+      // 原生行验证（row1 为 wrap 模式，row2 为 col 模式）
+      const nativeTags1 = h.row1.querySelectorAll('[data-ag-folder-tags="1"] .ag-sf-ftag-name').map((n) => n.textContent.trim());
+      assert.deepEqual(nativeTags1, ['重要跟进', '待复查']);
+      assert.equal(h.row1.querySelector('[data-ag-ftags-host]')?.getAttribute('data-ag-ftags-host'), 'wrap');
+
+      const nativeTags2 = row2.querySelectorAll('[data-ag-folder-tags="1"] .ag-sf-ftag-name').map((n) => n.textContent.trim());
+      assert.deepEqual(nativeTags2, ['重要跟进']);
+      assert.equal(grow2.getAttribute('data-ag-ftags-host'), 'col');
+
+      // 标题读取不被标签污染
+      assert.equal(h.sp1.textContent.trim(), '实现分组接管');
+      assert.equal(sp2.textContent.trim(), '修复样式层级');
+
+      // 重命名文件夹后，双视图标签应同步刷新
+      const renRes = h.enh.renameSidebarFolder('fld_2', '待确认');
+      assert.equal(renRes.ok, true);
+      assert.deepEqual(
+        pgSec.querySelector(`.ag-pg-crow[data-cid="${cid1}"]`).querySelectorAll('.ag-sf-ftag-name').map((n) => n.textContent.trim()),
+        ['重要跟进', '待确认']
+      );
+      assert.deepEqual(
+        h.row1.querySelectorAll('[data-ag-folder-tags="1"] .ag-sf-ftag-name').map((n) => n.textContent.trim()),
+        ['重要跟进', '待确认']
+      );
+
+      // dispose 后原生行上的标签节点与宿主属性须完整清除
+      h.enh.dispose();
+      assert.equal(h.row1.querySelector('[data-ag-folder-tags]'), null);
+      assert.equal(row2.querySelector('[data-ag-folder-tags]'), null);
+      assert.equal(grow2.hasAttribute('data-ag-ftags-host'), false);
+    } finally {
+      try { h.enh.dispose(); } catch {}
     }
   });
 });

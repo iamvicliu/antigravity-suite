@@ -756,6 +756,29 @@
     const CONV_TRASH_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
     const CONV_WARN_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
 
+    const FOLDER_XS_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+
+    function getRemoteFoldersForConversation(cid) {
+      const targetCid = String(cid || '').trim();
+      const enabled = typeof remoteEnableConversationFolders !== 'undefined' && Boolean(remoteEnableConversationFolders);
+      if (!enabled || !targetCid) return [];
+      const foldersData = typeof remoteConvFoldersData !== 'undefined' ? remoteConvFoldersData : null;
+      const folders = Array.isArray(foldersData?.folders) ? foldersData.folders : [];
+      return folders.filter((f) => Array.isArray(f?.conversationIds) && f.conversationIds.includes(targetCid));
+    }
+
+    function renderConvFolderTagsHtml(cid) {
+      const matched = getRemoteFoldersForConversation(cid);
+      if (!matched.length) return '';
+      const tagsHtml = matched.map((f) =>
+        '<span class="c-folder-tag" data-folder-tag-id="' + esc(f.id) + '" title="所属文件夹：' + esc(f.name) + '">' +
+          FOLDER_XS_SVG +
+          '<span class="c-folder-tag-name">' + esc(f.name) + '</span>' +
+        '</span>'
+      ).join('');
+      return '<div class="c-folder-tags" aria-label="所属文件夹：' + esc(matched.map((f) => f.name).join('、')) + '">' + tagsHtml + '</div>';
+    }
+
     function renderConvItemHtml(c, showProjectName, opts) {
       const isArchivedView = Boolean(opts?.archivedView || c.archived);
       const isUnreadCompleted = Boolean(!isArchivedView && (c.completedUnread ?? c.unread) && c.status !== 'running' && c.status !== 'waiting' && c.status !== 'error' && c.status !== 'unknown');
@@ -791,6 +814,7 @@
           stateHtml = '<span class="c-time">' + esc(rel) + '</span>';
         }
       }
+      const folderTagsHtml = (!opts?.hideFolderTags) ? renderConvFolderTagsHtml(c.id) : '';
       const archMetaHtml = isArchivedView
         ? '<div class="c-arch-meta"><span class="c-proj-pill">' + esc(c.projectName || '未归属项目') + '</span>' + (rel ? '<span>' + esc(rel) + '</span>' : '') + '</div>'
         : '';
@@ -801,6 +825,7 @@
       return '<div class="' + rowCls + '" data-row-cid="' + cidAttr + '">' +
         '<button class="' + cls + '" data-cid="' + cidAttr + '" title="' + esc(btnTitle) + '" type="button">' +
           '<div class="c-row">' + pinHtml + '<span class="c-title">' + esc(rawTitle) + '</span>' + (stateHtml ? ('<span class="c-state-slot">' + stateHtml + '</span>') : '') + '</div>' +
+          folderTagsHtml +
           archMetaHtml +
         '</button>' +
         '<button class="conv-more-trigger" data-conv-more-menu="' + cidAttr + '" type="button" title="对话操作" aria-label="对话操作 · ' + esc(rawTitle) + '">' + CONV_DOTS_SVG + '</button>' +
