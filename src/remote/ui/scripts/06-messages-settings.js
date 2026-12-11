@@ -1039,7 +1039,7 @@
           clearInlineEditRecovery();
           hideInlineEditRecoveryBanner();
           activeInlineEditState = null;
-          resetMessageCacheAfterRevert(st.convId);
+          resetMessageCacheAfterRevert(st.convId, st.stepIdx);
           if (res.snapshot) {
             renderSnapshot(res.snapshot, { advanceFloorOnApply: true });
             invalidateInflightSnapshotPolls();
@@ -1049,7 +1049,7 @@
           showToast('已撤回并重新发送');
         } else if (res?.reverted) {
           activeInlineEditState = null;
-          resetMessageCacheAfterRevert(st.convId);
+          resetMessageCacheAfterRevert(st.convId, st.stepIdx);
           if (res.snapshot) {
             renderSnapshot(res.snapshot, { advanceFloorOnApply: true });
             invalidateInflightSnapshotPolls();

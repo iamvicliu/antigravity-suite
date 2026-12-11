@@ -14937,7 +14937,7 @@
     }
 
     const modelCtx = typeof getModelSelectorContext === 'function' ? getModelSelectorContext() : null;
-    const pool = modelCtx ? resolveSelectableModelPool(modelCtx) : { options: [] };
+    const pool = modelCtx ? resolveSelectableModelPool(modelCtx, { allowCache: false }) : { options: [] };
     if (!modelCtx || !pool.options.length) {
       if ((nowMs - st.startedAt) >= 2000) {
         st.settled = true;
@@ -18242,14 +18242,15 @@
 
     mobileBgSwitchDepth += 1;
     try {
-      const swMaxWait = action === 'select-model' ? 450 : 240;
+      const needsLongerSwitchWait = action === 'select-model' || action === 'revert-message' || action === 'edit-sent-message';
+      const swMaxWait = needsLongerSwitchWait ? 450 : 240;
       const sw = await switchToConversationInternal(reqConvId, { fastSwitch: true, maxWaitMs: swMaxWait });
       if (!sw?.ok) return sw;
       if (action === 'respond-prompt' && typeof waitForVerifiedNavigationState === 'function') {
         await waitForVerifiedNavigationState('switch', reqConvId, 1200).catch(() => {});
         await new Promise((r) => setTimeout(r, 60));
       } else {
-        await waitForComposerReadyAfterSwitch(reqConvId, action === 'select-model' ? 600 : 240);
+        await waitForComposerReadyAfterSwitch(reqConvId, needsLongerSwitchWait ? 600 : 240);
       }
 
       return await executeMobileActionCore(action, { ...payload, _isBackgroundSwitch: true });

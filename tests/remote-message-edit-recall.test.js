@@ -1610,3 +1610,24 @@ test('远程端 UI: 末尾中断步命中 step_index_out_of_bounds 时本地隐�
     uiIntervals.clear();
   }
 });
+
+test('PR #29 / #30 P1 修复回归：编辑撤回补传 stepIdx、并发互斥锁、后台等待对齐与新对话模型池禁缓存探测', () => {
+  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'remote', 'ui', 'scripts', '06-messages-settings.js'), 'utf8');
+  assert.ok(!/resetMessageCacheAfterRevert\(st\.convId\);/.test(uiSrc), 'submitInlineMsgEdit 不得漏传 st.stepIdx');
+  const stepIdxCalls = uiSrc.match(/resetMessageCacheAfterRevert\(st\.convId,\s*st\.stepIdx\)/g) || [];
+  assert.equal(stepIdxCalls.length, 2, 'submitInlineMsgEdit 的 ok 与 reverted 分支均应传入 st.stepIdx');
+
+  const httpSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'remote', 'server', 'http-server.js'), 'utf8');
+  assert.ok(httpSrc.includes('inflightRevertCascades'), 'http-server 应对撤回/编辑维护按会话并发互斥集合');
+  assert.ok(httpSrc.includes('inflightRevertCascades.has(cascadeId)'), '重复并发撤回/编辑请求必须被互斥拦截');
+
+  const overlaySrc = fs.readFileSync(path.join(__dirname, '..', 'ag-enhancer-overlay.js'), 'utf8');
+  assert.ok(
+    overlaySrc.includes("const pool = modelCtx ? resolveSelectableModelPool(modelCtx, { allowCache: false }) : { options: [] };"),
+    'tickNewChatModelPolicy 探测实时模型列表必须禁用缓存，避免瞬时空列表提前放弃重试'
+  );
+  assert.ok(
+    overlaySrc.includes("action === 'select-model' || action === 'revert-message' || action === 'edit-sent-message'"),
+    'revert-message / edit-sent-message 后台切会话等待超时应对齐 select-model'
+  );
+});
