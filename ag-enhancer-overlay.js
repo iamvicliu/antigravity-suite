@@ -8392,6 +8392,7 @@
 
   const FILE_CTX_ICONS = {
     copyPath: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>',
+    copyFile: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>',
     copyFolder: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>',
     copyLine: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="9" x2="20" y2="9"></line><line x1="4" y1="15" x2="20" y2="15"></line><line x1="10" y1="3" x2="8" y2="21"></line><line x1="16" y1="3" x2="14" y2="21"></line></svg>',
     revealFinder: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>'
@@ -8616,6 +8617,28 @@
     return entry;
   }
 
+  async function copyLocalFileToClipboard(localPath, opts = {}) {
+    const clean = String(localPath || '').trim();
+    if (!clean) return { ok: false, error: '无效的本地路径' };
+    const dryRun = Boolean(opts && opts.dryRun);
+    const res = await postToLiveHost('/copy-local-file', { path: clean, dryRun });
+    if (res && res.ok) {
+      if (!dryRun) {
+        const shortName = formatShortToastPath(clean);
+        notifyEnhancerToast(tr(`已复制文件：${shortName}`, `Copied file: ${shortName}`));
+      }
+      return res;
+    }
+    const errText = res?.error || tr('本地桥接服务未连接', 'Local bridge offline');
+    if (!dryRun) {
+      notifyEnhancerToast(
+        tr(`无法复制文件：${errText}`, `Failed to copy file: ${errText}`),
+        { isError: true }
+      );
+    }
+    return res || { ok: false, error: errText };
+  }
+
   async function revealLocalPathInFinder(localPath, opts = {}) {
     const clean = String(localPath || '').trim();
     if (!clean) return { ok: false, error: '无效的本地路径' };
@@ -8684,6 +8707,10 @@
         notifyEnhancerToast(tr('复制失败，请检查剪贴板权限', 'Copy failed, check clipboard permission'), { isError: true });
       }
       return ok;
+    }
+    if (actionId === 'copy-file') {
+      const res = await copyLocalFileToClipboard(info.path);
+      return Boolean(res && res.ok);
     }
     if (actionId === 'reveal-finder') {
       const res = await revealLocalPathInFinder(info.path);
@@ -8771,6 +8798,15 @@
     }
 
     const canReveal = Boolean(window.__AGContextMeterLive?.port && window.__AGContextMeterLive?.token);
+    if (canReveal) {
+      items.push({
+        id: 'copy-file',
+        icon: FILE_CTX_ICONS.copyFile,
+        label: tr('复制文件', 'Copy File'),
+        hint: '',
+        title: info.path
+      });
+    }
     const isMac = typeof navigator === 'undefined' || !/win|linux/i.test(String(navigator.platform || navigator.userAgent || ''));
     const appendMenuButton = (item) => {
       const btn = document.createElement('button');
@@ -19237,6 +19273,7 @@
       clientY: fileCtxMenuState.clientY,
       info: fileCtxMenuState.info ? { ...fileCtxMenuState.info } : null
     }),
+    copyLocalFileToClipboard,
     revealLocalPathInFinder,
     getBrainStats: () => latestBrainStats,
     getAutoAccept: () => autoAcceptEnabled,
