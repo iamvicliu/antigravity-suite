@@ -1972,3 +1972,25 @@ test('desktop #panel-tokens projects view supports time range, source filter, ar
 
   api.dispose();
 });
+
+test('按项目统计列表子项在纵向滚动 flex 容器中显式声明 flex-shrink:0 防止高度被压缩', () => {
+  const path = require('node:path');
+  const cssSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'styles.css'), 'utf8');
+  const remoteCss = fs.readFileSync(path.join(__dirname, '..', 'src', 'remote', 'ui', 'styles', '03-overlays-responsive.css'), 'utf8');
+  const requiredSelectors = ['.proj-usage-card', '.proj-usage-conv-row', '.proj-usage-more-btn'];
+
+  for (const sel of requiredSelectors) {
+    const ruleRe = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`);
+    const cssMatch = cssSource.match(ruleRe);
+    assert.ok(cssMatch, `styles.css 缺少 ${sel} 规则`);
+    assert.match(cssMatch[1], /flex-shrink\s*:\s*0\b/, `styles.css 中的 ${sel} 必须包含 flex-shrink:0`);
+
+    const builtMatch = source.match(ruleRe);
+    assert.ok(builtMatch, `meter-renderer.js 缺少 ${sel} 规则`);
+    assert.match(builtMatch[1], /flex-shrink\s*:\s*0\b/, `meter-renderer.js 中的 ${sel} 必须包含 flex-shrink:0`);
+
+    const remoteMatch = remoteCss.match(ruleRe);
+    assert.ok(remoteMatch, `03-overlays-responsive.css 缺少 ${sel} 规则`);
+    assert.match(remoteMatch[1], /flex-shrink\s*:\s*0\b/, `03-overlays-responsive.css 中的 ${sel} 必须包含 flex-shrink:0`);
+  }
+});

@@ -2118,11 +2118,11 @@
     .proj-summary-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
     .proj-usage-list{display:flex;flex-direction:column;gap:7px;max-height:360px;overflow-y:auto;padding-right:2px}
     .proj-usage-empty{
-      padding:24px 12px;text-align:center;font-size:12px;color:var(--ag-text-muted);
+      flex-shrink:0;padding:24px 12px;text-align:center;font-size:12px;color:var(--ag-text-muted);
       background:var(--ag-bg-card);border:1px solid var(--ag-border-card);border-radius:8px;
     }
     .proj-usage-card{
-      background:var(--ag-bg-card);border:1px solid var(--ag-border-card);border-radius:8px;overflow:hidden;
+      flex-shrink:0;background:var(--ag-bg-card);border:1px solid var(--ag-border-card);border-radius:8px;overflow:hidden;
       transition:border-color .15s ease;
     }
     .proj-usage-card.is-expanded{border-color:var(--ag-accent-border,rgba(167,139,250,0.34))}
@@ -2155,7 +2155,7 @@
       padding:7px 10px;display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto;
     }
     .proj-usage-conv-row{
-      padding:6px 8px;border-radius:6px;background:var(--ag-bg-card);border:1px solid var(--ag-border-card);
+      flex-shrink:0;padding:6px 8px;border-radius:6px;background:var(--ag-bg-card);border:1px solid var(--ag-border-card);
     }
     .proj-usage-conv-top{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px}
     .proj-usage-conv-title{font-weight:600;color:var(--ag-text-primary);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -2166,7 +2166,7 @@
     }
     .proj-usage-conv-badges{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
     .proj-usage-more-btn{
-      appearance:none;width:100%;border:1px dashed var(--ag-accent-border,rgba(167,139,250,0.34));
+      flex-shrink:0;appearance:none;width:100%;border:1px dashed var(--ag-accent-border,rgba(167,139,250,0.34));
       border-radius:6px;background:transparent;padding:5px 8px;font-size:11px;font-weight:600;cursor:pointer;
       color:var(--ag-custom-token-accent,var(--ag-token-accent-default,#a78bfa));
     }
