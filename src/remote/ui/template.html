@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta id="meta-theme-color" name="theme-color" content="#09090b">
+  <title>Antigravity Remote</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+  <script id="ag-theme-boot">(function(){try{var p=localStorage.getItem('ag_remote_theme_v1');if(p!=='light'&&p!=='dark'&&p!=='system')p='system';var l=p==='light'||(p==='system'&&typeof window.matchMedia==='function'&&window.matchMedia('(prefers-color-scheme: light)').matches);var t=l?'light':'dark';var d=document.documentElement;d.setAttribute('data-theme',t);d.setAttribute('data-theme-pref',p);d.style.colorScheme=t;var m=document.getElementById('meta-theme-color');if(m)m.setAttribute('content',l?'#f8fafc':'#09090b');}catch{}})();</script>
+  <style>
+/* @INJECT_STYLES */
+  </style>
+</head>
+<body>
+  <div id="pwa-top-cap" class="pwa-top-cap" aria-hidden="true"></div>
+  <div class="app">
+    <header class="topbar">
+      <button id="btn-drawer" class="icon-btn" type="button" aria-label="会话与窗口">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="14" y2="17"/></svg>
+      </button>
+      <div class="title-wrap">
+        <div class="title-row">
+          <span id="status-dot" class="dot"></span>
+          <span id="conv-title" class="conv-title">正在连接电脑端…</span>
+          <span id="conv-archived-pill" class="conv-archived-pill" hidden>已归档</span>
+          <button id="btn-restore-archived" class="top-restore-btn" type="button" hidden>恢复对话</button>
+        </div>
+        <div class="sub-row">
+          <span id="conv-project-badge" class="conv-project-badge" hidden></span>
+          <button id="conv-phase-pill" class="conv-phase-pill" type="button" hidden><i class="conv-phase-dot" aria-hidden="true"></i><span id="conv-phase-label"></span></button>
+          <div id="sub-meta" class="sub-meta">正在检测连接通道…</div>
+        </div>
+      </div>
+      <button id="btn-channel-pill" class="channel-pill is-connecting" type="button" aria-label="切换连接方式" title="切换连接方式">
+        <span id="channel-pill-dot" class="ch-dot"></span>
+        <span id="channel-pill-label">连接中</span>
+      </button>
+      <div class="topbar-metrics">
+        <button id="btn-context-panel" class="top-panel-btn" type="button" aria-label="上下文窗口面板" title="上下文窗口面板">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="9" opacity=".35"/><path d="M12 3a9 9 0 1 1-6.36 2.64" stroke-linecap="round"/></svg>
+          <span id="ctx-top-val">--%</span>
+        </button>
+        <button id="btn-quota" class="quota-pill" type="button" aria-label="配额与用量面板" title="配额与用量面板">
+          <span id="quota-main">G -- · C --</span>
+          <span id="ctx-badge" hidden aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-files-panel" class="top-panel-btn" type="button" aria-label="项目文件与变更验收" title="项目文件与变更验收">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span id="files-top-label">文件</span>
+        </button>
+        <button id="btn-btw-panel" class="top-panel-btn btw-top-btn" type="button" aria-label="副问题 BTW" title="副问题 (BTW)" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></svg>
+          <span id="btw-top-label">BTW</span>
+          <span id="btw-top-count" class="btw-top-count" hidden>0</span>
+        </button>
+        <button id="btn-agents-panel" class="top-panel-btn agents-top-btn" type="button" aria-label="子代理与后台任务" title="子代理与后台任务" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="8.5" y="14" width="7" height="7" rx="1.5"/><path d="M6.5 11v1.5a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5V11"/></svg>
+          <span id="agents-top-label">代理</span>
+          <span id="agents-top-count" class="agents-top-count" hidden>0</span>
+        </button>
+        <button id="btn-waitq-panel" class="top-panel-btn waitq-top-btn" type="button" aria-label="等锁续跑队列" title="等锁续跑队列" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span id="waitq-top-label">排队</span>
+          <span id="waitq-top-count" class="waitq-top-count" hidden>0</span>
+        </button>
+        <button id="btn-perm-inline" class="top-panel-btn perm-top-btn" type="button" title="切换权限预设" aria-label="切换权限预设" data-perm-mode="unknown">
+          <span id="perm-inline-icon" class="perm-ico unknown" data-perm-mode="unknown"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
+          <span id="perm-inline-label">权限</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="conn-banner" class="conn-banner" role="alert" hidden>
+      <span id="conn-banner-msg" class="conn-banner-msg">与电脑端的连接已断开，正在尝试自动重连…</span>
+      <div class="conn-banner-actions">
+        <button id="conn-retry-btn" class="conn-banner-btn primary" type="button">立即重试</button>
+        <button id="conn-switch-btn" class="conn-banner-btn" type="button">切换连接方式</button>
+      </div>
+    </div>
+
+    <div id="context-drawer" class="quota-drawer top-drawer context-drawer" hidden></div>
+    <div id="quota-drawer" class="quota-drawer" hidden></div>
+
+    <div class="messages-stage">
+      <main id="messages" class="messages">
+        <div class="empty-tip">正在读取桌面端对话画面…</div>
+        <section id="inline-prompt-host" class="inline-prompt-host" hidden></section>
+      </main>
+      <div class="msg-float-controls">
+        <button id="btn-jump-last-user" class="msg-fab-btn" type="button" hidden aria-label="回到本轮上次提问开头" title="回到上次提问开头">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="4.5" x2="19" y2="4.5"/><line x1="12" y1="20" x2="12" y2="9"/><polyline points="6.5 14.5 12 9 17.5 14.5"/></svg>
+        </button>
+        <button id="btn-jump-prompt" class="msg-fab-pill" type="button" hidden aria-label="查看底部待选问题">↓ 有待选问题</button>
+      </div>
+    </div>
+    <nav id="msg-rail" class="msg-rail" aria-label="对话消息导览" hidden></nav>
+    <div id="msg-rail-tip" class="msg-rail-tip" role="status" aria-live="polite" hidden></div>
+    <button id="quote-pop-btn" class="quote-pop-btn" type="button" hidden aria-label="引用选中文本追问"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg><span>引用追问</span></button>
+
+    <section id="approval-dock" class="approval-dock" hidden></section>
+    <section id="queue-dock" class="queue-dock" hidden></section>
+
+    <footer class="composer-dock">
+      <div id="quote-bar" class="quote-bar" hidden></div>
+      <div id="attach-hint" class="attach-hint" hidden></div>
+      <div id="chips" class="chips"></div>
+      <div class="composer-card-wrap">
+        <div id="composer-ac-menu" class="composer-ac-menu" role="listbox" aria-label="快捷补全菜单" hidden>
+          <div id="composer-ac-head" class="composer-ac-head"></div>
+          <div id="composer-ac-list" class="composer-ac-list"></div>
+        </div>
+        <div class="composer-card">
+        <textarea id="input" rows="1" enterkeyhint="enter" placeholder="发消息… (Cmd/Ctrl + Enter 发送)" data-placeholder-desktop="发消息… (Cmd/Ctrl + Enter 发送)" data-placeholder-mobile="发消息…"></textarea>
+        <input id="img-input" type="file" multiple hidden>
+        <div class="composer-toolbar">
+          <div class="toolbar-left">
+            <button id="btn-img" class="attach-circle-btn" type="button" title="上传图片或文件" aria-label="上传图片或文件">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span id="btn-img-badge" class="attach-btn-badge" hidden></span>
+            </button>
+            <button id="btn-model-inline" class="ghost-btn" type="button" title="切换模型">
+              <span id="model-inline-label" class="ghost-label">切换模型</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:.7"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+          </div>
+          <div class="toolbar-right">
+            <button id="btn-send" class="send-circle" type="button" aria-label="发送消息">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 3L10 14"/><path d="M21 3L14.2 21L10 14L3 9.8L21 3Z"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      </div>
+    </footer>
+  </div>
+
+  <div id="sheet-backdrop" class="sheet-backdrop" hidden>
+    <div class="sheet">
+      <div class="sheet-title">
+        <button id="sheet-back-btn" class="sheet-back-btn" type="button" hidden>‹ 返回</button>
+        <div class="sheet-title-left">
+          <span id="sheet-title-text">选择选项</span>
+          <span id="sheet-sub-text" class="sheet-sub-text" hidden></span>
+        </div>
+        <div class="sheet-title-actions">
+          <button id="sheet-action-btn" class="sheet-speed-btn" type="button" hidden>⚡ 测速</button>
+          <button id="sheet-close" class="icon-btn panel-close-btn" type="button">关闭</button>
+        </div>
+      </div>
+      <div id="sheet-list" class="sheet-list"></div>
+    </div>
+  </div>
+
+  <div id="proj-modal-backdrop" class="sheet-backdrop" hidden>
+    <div id="proj-modal-dialog" class="sheet proj-modal" role="dialog" aria-label="新建项目">
+      <div class="sheet-title">
+        <span id="proj-modal-title">新建项目 · 选择电脑目录</span>
+        <button id="proj-modal-close" class="icon-btn panel-close-btn" type="button">关闭</button>
+      </div>
+      <div id="proj-modal-body" class="proj-modal-body">
+        <div id="proj-browser-section" class="proj-browser-section">
+          <div id="proj-roots" class="proj-roots-bar"></div>
+          <div class="proj-path-row">
+            <input id="proj-path-input" class="proj-path-input" type="text" placeholder="输入电脑路径，例如 ~/codebase/my-app">
+            <button id="proj-path-go" class="proj-act-btn" type="button">前往</button>
+            <button id="proj-path-add" class="proj-act-btn active" type="button">＋ 添加</button>
+          </div>
+          <div class="proj-act-row">
+            <button id="proj-up-btn" class="proj-act-btn" type="button">↑ 上级目录</button>
+            <button id="proj-hidden-btn" class="proj-act-btn" type="button">显示隐藏目录</button>
+            <button id="proj-mkdir-toggle" class="proj-act-btn" type="button">＋ 新建文件夹</button>
+          </div>
+          <div id="proj-mkdir-row" class="proj-mkdir-row" hidden>
+            <input id="proj-mkdir-input" class="proj-field-input" type="text" placeholder="输入新文件夹名称…">
+            <button id="proj-mkdir-confirm" class="proj-act-btn active" type="button">创建</button>
+          </div>
+          <div id="proj-dir-list" class="proj-dir-list"></div>
+          <div id="proj-selected-summary" class="proj-summary-card"></div>
+        </div>
+        <div id="proj-folders-box" class="proj-folders-box"></div>
+        <div class="proj-name-row">
+          <label class="proj-name-label" for="proj-name-input">项目名称</label>
+          <input id="proj-name-input" class="proj-field-input" type="text" placeholder="请填写项目名称…">
+        </div>
+      </div>
+      <div id="proj-modal-footer" class="proj-modal-footer">
+        <button id="proj-create-submit" class="proj-primary-btn" type="button">创建项目并进入对话</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true">
+    <div id="drawer-panel" class="drawer">
+      <div class="drawer-brand">
+        <div class="drawer-brand-left">
+          <span class="drawer-brand-dot"></span>
+          <span>Antigravity Remote</span>
+        </div>
+        <button id="btn-left-dock-toggle" class="sidebar-dock-btn" type="button" hidden aria-pressed="false" title="固定左边栏为常驻分栏"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>常驻</span></button>
+      </div>
+      <div class="new-chat-group">
+        <button id="btn-new-chat" class="new-chat-btn" type="button" title="新建空白默认对话" aria-label="新建空白默认对话">
+          <span class="new-chat-main">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span id="new-chat-label" class="new-chat-label">新建对话</span>
+          </span>
+        </button>
+        <button id="btn-follow-desktop" class="follow-desk-btn" type="button" data-isolated="0" title="同步桌面当前会话" aria-label="同步桌面当前会话">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          <span class="follow-desk-label">同步桌面</span>
+        </button>
+      </div>
+      <div class="conv-toolbar">
+        <div id="conv-view-tabs" class="conv-view-tabs" role="tablist" aria-label="会话视图切换">
+          <button class="conv-tab active" data-conv-view="projects" type="button" role="tab" aria-selected="true">按项目 <span id="tab-proj-count" class="tab-count"></span></button>
+          <button class="conv-tab" data-conv-view="recent" type="button" role="tab" aria-selected="false">活跃 <span id="tab-conv-count" class="tab-count"></span></button>
+        </div>
+        <button id="btn-archived-view" class="new-proj-mini-btn" type="button" title="查看已归档对话" aria-label="查看已归档对话">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1.2"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+        </button>
+        <button id="btn-new-project" class="new-proj-mini-btn" type="button" title="新建项目（选择电脑目录）" aria-label="新建项目">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 19H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v3.5"/><path d="M18 15v6"/><path d="M15 18h6"/></svg>
+        </button>
+      </div>
+      <div id="archive-nav-bar" class="archive-nav-bar" hidden>
+        <button id="btn-archive-back" class="archive-back-btn" type="button">‹ 返回</button>
+        <span id="archive-nav-title" class="archive-nav-title">已归档对话</span>
+        <button id="btn-archive-refresh" class="archive-refresh-btn" type="button" title="刷新已归档对话列表">刷新</button>
+      </div>
+      <div id="conv-search-wrap" class="conv-search-wrap">
+        <div class="conv-search-box">
+          <span class="conv-search-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          </span>
+          <input id="conv-search-input" class="conv-search-input" type="search" placeholder="搜索对话标题、正文或代码…" aria-label="搜索历史对话" autocomplete="off" spellcheck="false" />
+          <button id="conv-search-clear" class="conv-search-clear" type="button" aria-label="清空搜索" hidden>✕</button>
+        </div>
+        <div id="conv-search-scopes" class="conv-search-scopes" hidden>
+          <button class="conv-scope-btn active" type="button" data-search-scope="all" aria-pressed="true">全部</button>
+          <button class="conv-scope-btn" type="button" data-search-scope="text" aria-pressed="false">正文</button>
+          <button class="conv-scope-btn" type="button" data-search-scope="code" aria-pressed="false">代码块</button>
+        </div>
+        <div id="conv-search-projects" class="conv-search-projects" hidden></div>
+      </div>
+      <div id="drawer-nav-bar" class="drawer-nav-bar" hidden><span class="drawer-sub">历史项目</span></div>
+      <div id="conv-list" class="conv-list"></div>
+      <div class="drawer-footer">
+        <button id="btn-mode-switcher" class="push-footer-btn" type="button" title="切换连接通道与测速" aria-label="切换连接通道">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+        </button>
+        <button id="btn-push-settings" class="push-footer-btn" type="button" title="消息推送与未读角标设置" aria-label="消息推送设置">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        </button>
+        <button id="btn-remote-settings" class="drawer-footer-settings-btn" type="button" title="远程端统一设置" aria-label="打开远程端设置" aria-haspopup="dialog" aria-expanded="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.82 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.69 0-1.25.4-1.51 1z"/></svg>
+          <span>设置</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="conv-popover" class="conv-popover" hidden role="menu" aria-label="对话操作菜单"></div>
+  <div id="conv-dialog-backdrop" class="conv-dialog-backdrop" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+  <div id="media-lightbox" class="media-lightbox" hidden role="dialog" aria-modal="true" aria-label="图片全屏预览">
+    <div class="media-lightbox-bar">
+      <div id="media-lightbox-title" class="media-lightbox-title">图片预览</div>
+      <div class="media-lightbox-actions">
+        <button id="media-lightbox-zoom-out" class="media-lightbox-btn" type="button" title="缩小 (-)" aria-label="缩小">−</button>
+        <button id="media-lightbox-zoom-reset" class="media-lightbox-btn media-lightbox-zoom-val" type="button" title="适配窗口 / 重置缩放 (0)" aria-label="重置缩放">适配</button>
+        <button id="media-lightbox-zoom-in" class="media-lightbox-btn" type="button" title="放大 (+)" aria-label="放大">+</button>
+        <button id="media-lightbox-sidebar-btn" class="media-lightbox-btn" type="button" hidden title="在右侧边栏查看">边栏</button>
+        <button id="media-lightbox-close" class="media-lightbox-close" type="button" title="关闭预览 (Esc)" aria-label="关闭预览">✕</button>
+      </div>
+    </div>
+    <div id="media-lightbox-stage" class="media-lightbox-stage">
+      <img id="media-lightbox-img" alt="附件预览" draggable="false" />
+    </div>
+  </div>
+  <div id="file-viewer-backdrop" class="fv-backdrop" hidden>
+    <aside id="file-viewer-modal" class="fv-modal" role="complementary" aria-label="项目文件与预览边栏">
+      <div id="fv-resize-handle" class="fv-resize-handle" role="separator" aria-orientation="vertical" title="左右拖拽调节预览边栏宽度"></div>
+      <div class="fv-head">
+        <div class="fv-head-left">
+          <button id="fv-back-btn" class="fv-up-btn" type="button" hidden>← 返回</button>
+          <span id="fv-title" class="fv-title">项目文件与预览</span>
+        </div>
+        <div class="fv-head-right">
+          <button id="fv-dock-btn" class="fv-up-btn sidebar-dock-btn" type="button" data-right-dock-toggle="1" hidden aria-pressed="false" title="固定右边栏为常驻分栏"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>常驻</span></button>
+          <button id="fv-close-btn" class="fv-up-btn" type="button">✕ 关闭</button>
+        </div>
+      </div>
+      <div id="fv-ws-persistent-bar" class="fv-ws-persistent-bar" hidden></div>
+      <div id="fv-tabs" class="fv-tabs" role="tablist">
+        <button id="fv-tab-tree" class="fv-tab active" role="tab" type="button">📁 目录</button>
+        <button id="fv-tab-changes" class="fv-tab" role="tab" type="button">✨ 产物</button>
+        <button id="fv-tab-preview" class="fv-tab" role="tab" type="button">📄 预览</button>
+      </div>
+      <div id="fv-preview-toolbar" class="fv-preview-toolbar" hidden></div>
+      <div id="fv-body" class="fv-body"></div>
+    </aside>
+  </div>
+  <div id="btw-backdrop" class="btw-backdrop" hidden>
+    <aside id="btw-panel" class="btw-panel" role="complementary" aria-label="副问题 BTW 面板">
+      <div class="btw-head">
+        <div class="fv-head-left">
+          <span class="fv-title">副问题 · BTW</span>
+        </div>
+        <div class="btw-meta-acts">
+          <button id="btw-new-btn" class="fv-up-btn" type="button">＋ 新建</button>
+          <button id="btw-dock-btn" class="fv-up-btn sidebar-dock-btn" type="button" data-right-dock-toggle="1" hidden aria-pressed="false" title="固定右边栏为常驻分栏"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>常驻</span></button>
+          <button id="btw-close-btn" class="fv-up-btn" type="button">✕ 关闭</button>
+        </div>
+      </div>
+      <div id="btw-tabs" class="btw-tabs" role="tablist" hidden></div>
+      <div id="btw-active-meta" class="btw-meta-bar" hidden>
+        <span id="btw-meta-title" class="btw-meta-title">副问题</span>
+        <div class="btw-meta-acts">
+          <span id="btw-meta-status" class="isolated-badge">空闲</span>
+          <button id="btw-refresh-btn" class="fv-up-btn" type="button" title="刷新副问题">↻</button>
+          <button id="btw-delete-btn" class="fv-up-btn" type="button" title="删除此副问题">🗑</button>
+        </div>
+      </div>
+      <div id="btw-messages" class="btw-messages"></div>
+      <div class="btw-composer">
+        <textarea id="btw-input" class="btw-input" rows="2" enterkeyhint="enter" placeholder="向当前对话提一个副问题… (Cmd/Ctrl + Enter 发送)" data-placeholder-desktop="向当前对话提一个副问题… (Cmd/Ctrl + Enter 发送)" data-placeholder-mobile="向当前对话提一个副问题…"></textarea>
+        <button id="btw-send-btn" class="send-circle" type="button" aria-label="发送副问题">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 3L10 14"/><path d="M21 3L14.2 21L10 14L3 9.8L21 3Z"/></svg>
+        </button>
+      </div>
+    </aside>
+  </div>
+  <div id="agents-backdrop" class="agents-backdrop" hidden>
+    <aside id="agents-panel" class="agents-panel" role="complementary" aria-label="子代理与后台任务面板">
+      <div class="btw-head">
+        <div class="fv-head-left">
+          <span class="fv-title">子代理与后台任务</span>
+        </div>
+        <div class="btw-meta-acts">
+          <button id="agents-refresh-btn" class="fv-up-btn" type="button" title="刷新状态">↻</button>
+          <button id="agents-dock-btn" class="fv-up-btn sidebar-dock-btn" type="button" data-right-dock-toggle="1" hidden aria-pressed="false" title="固定右边栏为常驻分栏"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>常驻</span></button>
+          <button id="agents-close-btn" class="fv-up-btn" type="button">✕ 关闭</button>
+        </div>
+      </div>
+      <div id="agents-tabs" class="agents-tabs" role="tablist">
+        <button id="agents-tab-subagents" class="agents-tab active" data-agents-tab="subagents" type="button" role="tab" aria-selected="true">子代理 <span id="agents-sub-count">(0)</span></button>
+        <button id="agents-tab-tasks" class="agents-tab" data-agents-tab="tasks" type="button" role="tab" aria-selected="false">后台任务 <span id="agents-task-count">(0)</span></button>
+      </div>
+      <div id="agents-detail-bar" class="agents-detail-bar" hidden>
+        <button id="agents-detail-back" class="fv-up-btn" type="button">‹ 返回列表</button>
+        <span id="agents-detail-title" class="agents-detail-title">子代理详情</span>
+        <span id="agents-detail-status" class="isolated-badge">空闲</span>
+      </div>
+      <div id="agents-body" class="agents-body"></div>
+    </aside>
+  </div>
+  <div id="waitq-backdrop" class="waitq-backdrop" hidden>
+    <aside id="waitq-panel" class="waitq-panel" role="complementary" aria-label="等锁续跑队列面板">
+      <div class="btw-head">
+        <div class="fv-head-left">
+          <span class="fv-title">等锁续跑队列</span>
+        </div>
+        <div class="btw-meta-acts">
+          <button id="waitq-refresh-btn" class="fv-up-btn" type="button" title="刷新排队状态">↻</button>
+          <button id="waitq-dock-btn" class="fv-up-btn sidebar-dock-btn" type="button" data-right-dock-toggle="1" hidden aria-pressed="false" title="固定右边栏为常驻分栏"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>常驻</span></button>
+          <button id="waitq-close-btn" class="fv-up-btn" type="button">✕ 关闭</button>
+        </div>
+      </div>
+      <div class="waitq-subbar">
+        <span id="waitq-status-pill" class="waitq-status-pill">自动续跑运行中</span>
+        <button id="waitq-toggle-btn" class="waitq-toggle-btn" type="button">暂停自动续跑</button>
+      </div>
+      <div id="waitq-body" class="waitq-body"></div>
+      <div id="waitq-footer" class="waitq-footer" hidden>
+        <div class="waitq-enq-row">
+          <input id="waitq-project-input" class="waitq-input" type="text" placeholder="项目 ID（如 proj-a）">
+          <button id="waitq-enqueue-btn" class="waitq-enq-btn" type="button">当前对话入队</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="remote-settings-backdrop" class="rset-backdrop" hidden>
+    <section id="remote-settings-modal" class="rset-modal" role="dialog" aria-modal="true" aria-label="远程端统一设置">
+      <div class="rset-head">
+        <div class="rset-title-wrap">
+          <span class="rset-title-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.82 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.69 0-1.25.4-1.51 1z"/></svg></span>
+          <span class="rset-title">远程端设置</span>
+          <span id="rset-ver-pill" class="rset-ver-pill">v{{MOBILE_UI_VERSION}}</span>
+        </div>
+        <button id="rset-close-btn" class="icon-btn panel-close-btn" type="button" aria-label="关闭设置">关闭</button>
+      </div>
+      <div id="rset-tabs" class="rset-tabs" role="tablist" aria-label="设置分类">
+        <button class="rset-tab active" type="button" role="tab" aria-selected="true" data-rset-tab="appearance">外观与输入</button>
+        <button class="rset-tab" type="button" role="tab" aria-selected="false" data-rset-tab="display">界面显示</button>
+        <button class="rset-tab" type="button" role="tab" aria-selected="false" data-rset-tab="behavior">对话侧栏</button>
+        <button class="rset-tab" type="button" role="tab" aria-selected="false" data-rset-tab="desktop">桌面联动</button>
+        <button class="rset-tab" type="button" role="tab" aria-selected="false" data-rset-tab="notify">通知连接</button>
+      </div>
+      <div id="rset-body" class="rset-body">
+        <div id="rset-pane-appearance" class="rset-pane" role="tabpanel">
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">明暗外观与阅读密度</span>
+              <span class="rset-scope-badge">本设备生效</span>
+            </div>
+            <div class="rset-row rset-row-stack no-top">
+              <div class="rset-card-hdr">
+                <div class="rset-meta">
+                  <span class="rset-name">日夜外观模式</span>
+                  <span class="rset-sub">默认跟随系统明暗主题，也可按当前设备单独固定浅色或深色</span>
+                </div>
+                <span id="rset-theme-cur-label" class="rset-scope-badge">跟随系统</span>
+              </div>
+              <div class="rset-theme-wrap">
+                <div id="theme-seg" class="theme-seg" role="radiogroup" aria-label="切换外观">
+                  <button class="theme-seg-btn" type="button" role="radio" aria-checked="false" data-theme-mode="system" title="跟随系统" aria-label="跟随系统">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                  </button>
+                  <button class="theme-seg-btn" type="button" role="radio" aria-checked="false" data-theme-mode="light" title="浅色模式" aria-label="浅色模式">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+                  </button>
+                  <button class="theme-seg-btn" type="button" role="radio" aria-checked="false" data-theme-mode="dark" title="深色模式" aria-label="深色模式">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">消息阅读字号</span>
+                <span class="rset-sub">调节对话气泡与正文排版字号</span>
+              </div>
+              <div class="rset-seg" role="radiogroup" aria-label="消息阅读字号">
+                <button class="rset-seg-btn" type="button" data-rset-local="fontDensity" data-val="compact">紧凑</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="fontDensity" data-val="normal">标准</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="fontDensity" data-val="comfortable">舒适</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">输入框上方快捷提示条</span>
+              <span class="rset-scope-badge">本设备规则 + 词库双端同步</span>
+            </div>
+            <div class="rset-row no-top">
+              <div class="rset-meta">
+                <span class="rset-name">显示输入框上方提示条</span>
+                <span class="rset-sub">控制输入框上方的快捷提示词与 AI 下一步建议胶囊行</span>
+              </div>
+              <label class="rset-switch"><input id="rset-show-chips" type="checkbox" checked><span class="rset-switch-track"></span></label>
+            </div>
+            <div class="rset-row rset-row-stack">
+              <div class="rset-meta">
+                <span class="rset-name">显示时机规则</span>
+                <span class="rset-sub">按当前回复状态或输入草稿自动控制显隐</span>
+              </div>
+              <div class="rset-seg" role="radiogroup" aria-label="提示条显示时机">
+                <button class="rset-seg-btn" type="button" data-rset-local="chipsRule" data-val="always">总是显示</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="chipsRule" data-val="idle">仅空闲时</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="chipsRule" data-val="empty">仅空输入时</button>
+              </div>
+            </div>
+            <div class="rset-row rset-row-stack">
+              <div class="rset-meta">
+                <span class="rset-name">提示条内容来源</span>
+                <span class="rset-sub">筛选展示固定快捷提示词或 AI 下一步建议</span>
+              </div>
+              <div class="rset-seg" role="radiogroup" aria-label="提示条内容来源">
+                <button class="rset-seg-btn" type="button" data-rset-local="chipsSource" data-val="all">全部显示</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="chipsSource" data-val="prompts">仅快捷提示词</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="chipsSource" data-val="suggestions">仅 AI 建议</button>
+              </div>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">点击提示词行为</span>
+                <span class="rset-sub">⚡直发点一下立即发出（有草稿时自动防误发），✎填入仅放进输入框</span>
+              </div>
+              <div class="rset-seg" role="radiogroup" aria-label="点击提示词行为">
+                <button class="rset-seg-btn" type="button" data-rset-quick-direct="1">⚡ 直发</button>
+                <button class="rset-seg-btn" type="button" data-rset-quick-direct="0">✎ 填入</button>
+              </div>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">提示条首格显示「⚡直发/✎填入」按钮</span>
+                <span class="rset-sub">关闭后收起首格切换胶囊，腾出更多横向空间并减少误触</span>
+              </div>
+              <label class="rset-switch"><input id="rset-chips-mode-toggle" type="checkbox" checked><span class="rset-switch-track"></span></label>
+            </div>
+            <div class="rset-row rset-row-stack">
+              <div class="rset-card-hdr">
+                <span class="rset-name">快捷提示词内容（双端同步）</span>
+                <button id="rset-qp-reset-btn" class="rset-pill-btn" type="button">恢复默认</button>
+              </div>
+              <div id="rset-qp-list" class="rset-qp-list"></div>
+              <div class="rset-qp-add-row">
+                <input id="rset-qp-label" class="rset-input" type="text" maxlength="24" placeholder="短标签（如 跑测试）">
+                <input id="rset-qp-text" class="rset-input rset-qp-text-in" type="text" maxlength="400" placeholder="点击后发送或填入的完整提示词内容…">
+                <button id="rset-qp-autosend-toggle" class="rset-pill-btn primary" type="button" data-autosend="1" title="切换新增条目的发送方式">⚡直发</button>
+                <button id="rset-qp-add-btn" class="rset-pill-btn primary" type="button">＋ 添加</button>
+              </div>
+            </div>
+            <div class="rset-row rset-row-stack">
+              <div class="rset-meta">
+                <span class="rset-name">内置指令池（双端同步）</span>
+                <span class="rset-sub">点选要同步显示在快捷栏中的内置斜杠命令与快捷动作</span>
+              </div>
+              <div id="rset-pool-grid" class="rset-pool-grid"></div>
+            </div>
+          </div>
+
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">输入框占位文字与发送键</span>
+              <span class="rset-scope-badge">本设备生效</span>
+            </div>
+            <div class="rset-row rset-row-stack no-top">
+              <div class="rset-meta">
+                <span class="rset-name">输入框占位提示文案（Placeholder）</span>
+                <span class="rset-sub">自动模式下桌面端带快捷键提示、手机端精简；也可隐藏或自定义内容</span>
+              </div>
+              <div class="rset-seg" role="radiogroup" aria-label="输入框占位文案规则">
+                <button class="rset-seg-btn" type="button" data-rset-local="placeholderMode" data-val="auto">自动</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="placeholderMode" data-val="compact">始终精简</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="placeholderMode" data-val="hidden">隐藏</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="placeholderMode" data-val="custom">自定义</button>
+              </div>
+            </div>
+            <div id="rset-placeholder-custom-row" class="rset-row rset-row-stack" hidden>
+              <input id="rset-placeholder-custom-input" class="rset-input" type="text" maxlength="80" placeholder="输入主输入框自定义提示文字，例如：输入指令或粘贴日志…">
+            </div>
+            <div class="rset-row rset-row-stack">
+              <div class="rset-meta">
+                <span class="rset-name">桌面 / 外接键盘发送快捷键</span>
+                <span class="rset-sub">切换主输入框与副问题输入框的回车发送方式</span>
+              </div>
+              <div class="rset-seg" role="radiogroup" aria-label="发送快捷键">
+                <button class="rset-seg-btn" type="button" data-rset-local="sendKeyMode" data-val="mod-enter">⌘/Ctrl + Enter 发送</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="sendKeyMode" data-val="enter">Enter 发送（Shift+Enter 换行）</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="rset-pane-display" class="rset-pane" role="tabpanel" hidden>
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">界面模块显示开关</span>
+              <button id="rset-display-reset-btn" class="rset-pill-btn" type="button">恢复跟随电脑端</button>
+            </div>
+            <div class="rset-row rset-row-stack no-top">
+              <div class="rset-meta">
+                <span class="rset-name">开关作用域</span>
+                <span class="rset-sub">「本设备独立」适合手机精简隐藏、Pad/桌面保留全显；「同步电脑端」会同时更新桌面默认远程显示配置</span>
+              </div>
+              <div class="rset-seg" role="radiogroup" aria-label="显示开关作用域">
+                <button class="rset-seg-btn" type="button" data-rset-local="displayScope" data-val="local">本设备独立覆盖</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="displayScope" data-val="sync">同步修改电脑端</button>
+              </div>
+            </div>
+            <div id="rset-display-toggles"></div>
+          </div>
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">导航与分栏布局</span>
+              <span class="rset-scope-badge">本设备生效</span>
+            </div>
+            <div class="rset-row no-top">
+              <div class="rset-meta">
+                <span class="rset-name">右侧对话消息点阵导览条</span>
+                <span class="rset-sub">长对话右侧快速定位每轮问答的极简点阵导航</span>
+              </div>
+              <label class="rset-switch"><input id="rset-show-msg-rail" type="checkbox" checked><span class="rset-switch-track"></span></label>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">宽屏默认常驻左侧会话栏</span>
+                <span class="rset-sub">仅在 Pad / 桌面宽屏（>= 768px）生效</span>
+              </div>
+              <label class="rset-switch"><input id="rset-left-dock" type="checkbox"><span class="rset-switch-track"></span></label>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">宽屏默认常驻右侧面板</span>
+                <span class="rset-sub">文件预览 / BTW / 子代理面板在宽屏下固定为分栏</span>
+              </div>
+              <label class="rset-switch"><input id="rset-right-dock" type="checkbox"><span class="rset-switch-track"></span></label>
+            </div>
+          </div>
+        </div>
+
+        <div id="rset-pane-behavior" class="rset-pane" role="tabpanel" hidden>
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">侧边栏项目与消息交互</span>
+              <span class="rset-scope-badge">本设备生效</span>
+            </div>
+            <div class="rset-row rset-row-stack no-top">
+              <div class="rset-card-hdr">
+                <span class="rset-name">无互动项目自动折叠阈值</span>
+                <button id="rset-reset-proj-fold-btn" class="rset-pill-btn" type="button">重置手动折叠记忆</button>
+              </div>
+              <span class="rset-sub">超过指定时长无活跃对话的项目默认折叠（当前项目及运行中/待确认项目不折叠）</span>
+              <div class="rset-seg" role="radiogroup" aria-label="自动折叠阈值">
+                <button class="rset-seg-btn" type="button" data-rset-local="projAutoCollapseHours" data-val="0">关闭</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="projAutoCollapseHours" data-val="24">24 小时</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="projAutoCollapseHours" data-val="48">48 小时</button>
+                <button class="rset-seg-btn" type="button" data-rset-local="projAutoCollapseHours" data-val="168">7 天</button>
+              </div>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">空项目自动收拢至列表底部</span>
+                <span class="rset-sub">无活跃会话的项目统一折叠收进底部「空项目」分组</span>
+              </div>
+              <label class="rset-switch"><input id="rset-collapse-empty-proj" type="checkbox" checked><span class="rset-switch-track"></span></label>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">划词选中回复弹出「引用追问」</span>
+                <span class="rset-sub">关闭后在消息正文选字时不再弹出浮钮，方便手机端纯划词复制</span>
+              </div>
+              <label class="rset-switch"><input id="rset-enable-quote-pop" type="checkbox" checked><span class="rset-switch-track"></span></label>
+            </div>
+          </div>
+
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">长内容与检索开关</span>
+              <span class="rset-scope-badge is-sync">双端同步</span>
+            </div>
+            <div class="rset-row no-top">
+              <div class="rset-meta">
+                <span class="rset-name">长消息与代码块自动折叠</span>
+                <span class="rset-sub">自动收起超长历史回复与代码块，保留摘要并支持一键展开</span>
+              </div>
+              <label class="rset-switch"><input id="rset-sync-long-fold" type="checkbox" checked><span class="rset-switch-track"></span></label>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">侧边栏历史对话全文搜索</span>
+                <span class="rset-sub">在侧边栏顶部显示全文与代码检索框（支持 ⌘/Ctrl+K）</span>
+              </div>
+              <label class="rset-switch"><input id="rset-sync-transcript-search" type="checkbox" checked><span class="rset-switch-track"></span></label>
+            </div>
+          </div>
+        </div>
+
+        <div id="rset-pane-desktop" class="rset-pane" role="tabpanel" hidden>
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">电脑端对话自动化策略</span>
+              <span class="rset-scope-badge is-sync">双端同步</span>
+            </div>
+            <div class="rset-row no-top">
+              <div class="rset-meta">
+                <span class="rset-name">240K 自动压缩防卡顿</span>
+                <span class="rset-sub">上下文满 240K 或发生缓存失效时，在回复结束且输入框为空时自动触发 /compact</span>
+              </div>
+              <label class="rset-switch"><input id="rset-sync-auto-compact" type="checkbox" checked><span class="rset-switch-track"></span></label>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">自动确认安全操作 (Auto-Accept)</span>
+                <span class="rset-sub">自动放行桌面端常规安全确认；高危命令及交互式提问卡/权限卡严格拦截，绝不自动点击</span>
+              </div>
+              <label class="rset-switch"><input id="rset-sync-auto-accept" type="checkbox"><span class="rset-switch-track"></span></label>
+            </div>
+            <div class="rset-warn-box">提示：纯电脑端本地配置（macOS Dock 提醒与权限、桌面顶栏挂件、CLI 启动终端与代理、套餐定价、重置配对口令）保留在电脑端统一设置中，避免远程误操作。</div>
+          </div>
+
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">等锁续跑队列</span>
+              <span id="rset-waitq-badge" class="rset-scope-badge">检测中…</span>
+            </div>
+            <div class="rset-row no-top">
+              <div class="rset-meta">
+                <span class="rset-name">自动续跑调度</span>
+                <span id="rset-waitq-sub" class="rset-sub">监听外部项目锁释放后自动唤醒等待中的对话继续执行</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                <button id="rset-waitq-toggle-btn" class="rset-pill-btn" type="button">暂停</button>
+                <button id="rset-waitq-open-btn" class="rset-pill-btn primary" type="button">查看队列</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="rset-pane-notify" class="rset-pane" role="tabpanel" hidden>
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">消息推送与连接通道</span>
+              <span class="rset-scope-badge">本设备</span>
+            </div>
+            <div class="rset-row no-top">
+              <div class="rset-meta">
+                <span class="rset-name">Web Push 与未读角标</span>
+                <span id="rset-push-summary" class="rset-sub">管理完成提醒、待审批提醒、隐私摘要与测试通知</span>
+              </div>
+              <button id="rset-open-push-btn" class="rset-pill-btn primary" type="button">配置推送</button>
+            </div>
+            <div class="rset-row">
+              <div class="rset-meta">
+                <span class="rset-name">连接通道与测速</span>
+                <span id="rset-channel-summary" class="rset-sub">查看可用局域网 / Tailscale / 隧道通道并手动测速切换</span>
+              </div>
+              <button id="rset-open-channel-btn" class="rset-pill-btn" type="button">切换通道</button>
+            </div>
+          </div>
+          <div class="rset-card">
+            <div class="rset-card-hdr">
+              <span class="rset-card-title">本机缓存与维护</span>
+              <span class="rset-scope-badge">保留配对凭证</span>
+            </div>
+            <div class="rset-row no-top">
+              <div class="rset-meta">
+                <span class="rset-name">清理本机草稿与偏好缓存</span>
+                <span class="rset-sub">重置本设备外观之外的本地偏好、草稿、引用与折叠记忆；不会清除配对口令</span>
+              </div>
+              <button id="rset-clear-cache-btn" class="rset-pill-btn danger" type="button">清理缓存</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+  (function(){
+/* @INJECT_SCRIPT */
+  })();
+  </script>
+</body>
+</html>

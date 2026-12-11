@@ -134,7 +134,7 @@ test('UI 渲染源码、构建产物与浮窗脚本已支持 external 外部托�
   const settingsSrc = fs.readFileSync(path.join(root, 'src/renderer/suite-settings.js'), 'utf8');
   const renderer = fs.readFileSync(path.join(root, 'meter-renderer.js'), 'utf8');
   const overlay = fs.readFileSync(path.join(root, 'ag-enhancer-overlay.js'), 'utf8');
-  const remoteSrc = fs.readFileSync(path.join(root, 'mobile-remote.js'), 'utf8');
+  const remoteSrc = fs.readFileSync(path.join(root, 'src/remote/server/tunnel.js'), 'utf8');
 
   assert.ok(settingsSrc.includes("tunnelMode: useExternal ? 'external' : 'named'"), 'suite-settings.js 应支持留空 Token 自动切换 external 模式');
   assert.ok(renderer.includes("tunnelMode: useExternal ? 'external' : 'named'"), 'meter-renderer.js 应与源码同步支持 external 模式');
