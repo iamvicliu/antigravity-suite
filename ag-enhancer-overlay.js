@@ -10001,6 +10001,25 @@
     return null;
   }
 
+  function findStepHandlerFromPage() {
+    const probes = [
+      document.querySelector?.('[data-testid="user-input-step"]'),
+      document.querySelector?.('[data-testid="conversation-view"]'),
+      document.querySelector?.('main')
+    ].filter(Boolean);
+    for (const node of probes) {
+      let f = findReactFiberNode(node);
+      let steps = 0;
+      while (f && steps < 220) {
+        steps++;
+        const sh = f.memoizedProps?.value?.stepHandler;
+        if (sh && typeof sh.revertToIndex === 'function') return sh;
+        f = f.return;
+      }
+    }
+    return null;
+  }
+
   // ---- 1) 桌面端全文检索增强 ----
   let activeSearchTimer = 0;
   let activeSearchToken = 0;
@@ -12695,7 +12714,18 @@
         const text = capText(rawUserText, MAX_DOM_MSG_CHARS);
         if (!text && !domAtts.length) continue;
         flushPendingDomThoughts(i);
-        out.push({ id: `u-${i}`, role: 'user', text, ...(domAtts.length ? { attachments: domAtts } : {}) });
+        let fiberStepIdx = null;
+        try {
+          const idx = inspectUserStepFiber(node)?.stepIndex;
+          if (Number.isInteger(idx) && idx >= 0) fiberStepIdx = idx;
+        } catch {}
+        out.push({
+          id: `u-${i}`,
+          role: 'user',
+          text,
+          ...(fiberStepIdx !== null ? { stepIndex: fiberStepIdx } : {}),
+          ...(domAtts.length ? { attachments: domAtts } : {})
+        });
         continue;
       }
 
@@ -13662,6 +13692,383 @@
     return { source: 'empty', options: [], fallbackConfigs: [] };
   }
 
+  let cachedAntigravityReduxStore = null;
+
+  function getAntigravityReduxStore() {
+    try {
+      if (cachedAntigravityReduxStore && typeof cachedAntigravityReduxStore.getState === 'function') {
+        const st = cachedAntigravityReduxStore.getState();
+        if (st && typeof st === 'object' && 'modelSelection' in st) {
+          return cachedAntigravityReduxStore;
+        }
+        cachedAntigravityReduxStore = null;
+      }
+      const roots = [document.getElementById('root'), document.body?.firstElementChild].filter(Boolean);
+      for (const root of roots) {
+        const fk = Object.keys(root).find((k) => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+        const start = fk ? root[fk] : null;
+        if (!start) continue;
+        const queue = [start];
+        let visited = 0;
+        while (queue.length && visited < 500) {
+          const cur = queue.shift();
+          visited += 1;
+          const stObj = cur?.memoizedProps?.value?.store || cur?.memoizedProps?.store;
+          if (stObj && typeof stObj.getState === 'function') {
+            const st = stObj.getState();
+            if (st && typeof st === 'object' && 'modelSelection' in st) {
+              cachedAntigravityReduxStore = stObj;
+              return stObj;
+            }
+          }
+          if (cur?.child) queue.push(cur.child);
+          if (cur?.sibling) queue.push(cur.sibling);
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  function getModelSelectorConversationId() {
+    try {
+      const btn = document.querySelector('[data-testid="model-selector-trigger"]');
+      if (!btn) return '';
+      const fk = Object.keys(btn).find((k) => k.startsWith('__reactFiber$'));
+      let f = fk ? btn[fk] : null;
+      for (let i = 0; i < 32 && f; i++) {
+        const mp = f.memoizedProps;
+        if (mp && typeof mp.conversationId === 'string' && mp.conversationId.trim()) {
+          return mp.conversationId.trim();
+        }
+        f = f.return;
+      }
+    } catch {}
+    return '';
+  }
+
+  const isolatedSelectedModelMap = new Map();
+
+  function touchIsolatedSelectedModel(convId, entry) {
+    const cid = String(convId || '').trim();
+    if (!cid || cid === '__new__' || !entry || typeof entry !== 'object') return;
+    if (isolatedSelectedModelMap.has(cid)) isolatedSelectedModelMap.delete(cid);
+    isolatedSelectedModelMap.set(cid, { ...entry, at: Date.now() });
+    if (isolatedSelectedModelMap.size > 64) {
+      const oldest = isolatedSelectedModelMap.keys().next().value;
+      if (oldest !== undefined) isolatedSelectedModelMap.delete(oldest);
+    }
+  }
+
+  function buildModelSelectionSnapshot(modelCtx, overrideSpec = null) {
+    const EFFORT_ORDER = { low: 1, medium: 2, high: 3, xhigh: 4, max: 5 };
+    const EFFORT_DISPLAY = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max' };
+    const cascadeCfg = modelCtx?.userStatus?.cascadeModelConfigData || null;
+    const rawGroupedModels = cascadeCfg?.groupedModels || null;
+    const lookupGroupedModelCfg = (baseId) => {
+      const key = String(baseId || '').trim().toLowerCase();
+      if (!key || !rawGroupedModels) return null;
+      if (typeof rawGroupedModels.get === 'function') return rawGroupedModels.get(key) || null;
+      if (typeof rawGroupedModels === 'object' && key in rawGroupedModels) return rawGroupedModels[key] || null;
+      return null;
+    };
+    const parseEffortFromModelItem = (rawLbl, rawId) => {
+      const idM = String(rawId || '').trim().match(/^(.*?)-(xhigh|high|medium|low|max)$/i);
+      const lblM = String(rawLbl || '').trim().match(/^(.*?)\s*\((Extra\s+High|XHigh|High|Medium|Low|Max)\)\s*$/i);
+      const rawEff = idM ? idM[2].toLowerCase() : (lblM ? lblM[2].toLowerCase().replace(/\s+/g, '') : '');
+      const effKey = rawEff === 'extrahigh' ? 'xhigh' : rawEff;
+      const baseId = idM ? idM[1].toLowerCase() : (String(rawId || '').trim() || (lblM ? lblM[1].trim() : String(rawLbl || '').trim())).toLowerCase();
+      const groupedEntry = lookupGroupedModelCfg(baseId);
+      const groupedLevels = Array.isArray(groupedEntry?.supportedThinkingLevels) ? groupedEntry.supportedThinkingLevels : [];
+      const matchedLevel = effKey
+        ? groupedLevels.find((lv) => String(lv?.thinkingSuffix || '').trim().toLowerCase() === effKey)
+        : null;
+      const effLabel = String(matchedLevel?.thinkingDisplayName || EFFORT_DISPLAY[effKey] || '').trim();
+      const defaultEffort = String(groupedEntry?.defaultThinkingSuffix || '').trim().toLowerCase();
+      const baseName = String(groupedEntry?.displayName || (lblM ? lblM[1].trim() : String(rawLbl || '').trim())).trim();
+      return { effKey, effLabel, defaultEffort, baseName, baseId };
+    };
+    const selectablePool = resolveSelectableModelPool(modelCtx);
+    const fallbackClientConfigs = selectablePool.fallbackConfigs;
+    const rawModels = selectablePool.options;
+    const hasOverride = Boolean(overrideSpec && typeof overrideSpec === 'object');
+    const effSelectedModel = hasOverride ? (overrideSpec.selectedOption || null) : (modelCtx?.selectedModel || null);
+    const baseModel = hasOverride
+      ? String(effSelectedModel?.label || overrideSpec.fallbackDisplayModel || '').trim()
+      : (modelCtx?.selectedModel?.label || detectCurrentModelText());
+    const selectedRawLabel = String(effSelectedModel?.label || '').trim();
+    const selectedRawModelId = String(effSelectedModel?.modelId || '').trim();
+    const isOrchOption = (o) => Boolean(o && /orchestrator/i.test(`${o.modelId || ''} ${o.label || ''}`));
+    const isOrchestratorSelected = isOrchOption(effSelectedModel);
+    const canSelectOrchPlanner = typeof modelCtx?.orchestratorPick?.select === 'function';
+    const rawPlanners = canSelectOrchPlanner && Array.isArray(modelCtx?.orchestratorPlanners)
+      ? modelCtx.orchestratorPlanners.filter((p) =>
+          p && typeof p === 'object' && !p.disabled && p.label && typeof p.value === 'number' && p.value > 0
+        )
+      : [];
+    const hasOrchBaseInPool = rawModels.some((o) => isOrchOption(o));
+    const pickedOrchValue = hasOverride
+      ? (typeof overrideSpec.pickedOrchValue === 'number' ? overrideSpec.pickedOrchValue : 0)
+      : (typeof modelCtx?.orchestratorPick?.model === 'number' ? modelCtx.orchestratorPick.model : 0);
+    let activeOrchPlanner = null;
+    if (rawPlanners.length > 0 && hasOrchBaseInPool) {
+      if (pickedOrchValue > 0) {
+        activeOrchPlanner = rawPlanners.find((p) => Number(p.value) === pickedOrchValue) || null;
+      }
+      if (!activeOrchPlanner && isOrchestratorSelected) {
+        const selSlugMatch = selectedRawModelId.match(/orchestrator-(neon|argon|carbon|hydrogen)/i);
+        const selSlug = selSlugMatch ? selSlugMatch[1].toLowerCase() : (/orchestrator$/i.test(selectedRawModelId) ? 'carbon' : '');
+        if (selSlug) {
+          activeOrchPlanner = rawPlanners.find((p) => String(p.modelId || '').toLowerCase().includes(`${selSlug}-high`))
+            || rawPlanners.find((p) => String(p.modelId || '').toLowerCase().includes(selSlug))
+            || null;
+        }
+      }
+      if (!activeOrchPlanner && modelCtx?.orchestratorDefaultPlanner && typeof modelCtx.orchestratorDefaultPlanner === 'object') {
+        const defId = String(modelCtx.orchestratorDefaultPlanner.modelId || '');
+        const defLbl = String(modelCtx.orchestratorDefaultPlanner.label || '');
+        activeOrchPlanner = rawPlanners.find((p) => (defId && p.modelId === defId) || (defLbl && p.label === defLbl)) || rawPlanners[0] || null;
+      }
+    }
+    const primaryOrchOption = (() => {
+      if (Array.isArray(modelCtx?.groups)) {
+        for (const grp of modelCtx.groups) {
+          const found = Array.isArray(grp?.options) ? grp.options.find((o) => o && !o.disabled && isOrchOption(o)) : null;
+          if (found) return found;
+        }
+      }
+      return rawModels.find((o) => isOrchOption(o)) || null;
+    })();
+    const orchestratorConfig = (canSelectOrchPlanner && rawPlanners.length > 0 && primaryOrchOption) ? {
+      enabled: true,
+      canSelectPlanner: true,
+      active: isOrchestratorSelected,
+      pickedValue: isOrchestratorSelected ? pickedOrchValue : 0,
+      pickedModelId: activeOrchPlanner ? String(activeOrchPlanner.modelId || '') : '',
+      pickedLabel: activeOrchPlanner ? String(activeOrchPlanner.label || '') : '',
+      defaultModelId: String(modelCtx?.orchestratorDefaultPlanner?.modelId || ''),
+      orchestratorModelId: String((isOrchestratorSelected ? selectedRawModelId : '') || primaryOrchOption?.modelId || 'gemini-pro-orchestrator-neon'),
+      orchestratorLabel: 'Orchestrator',
+      tagTitle: String(primaryOrchOption?.tagTitle || ''),
+      isNew: /^new$/i.test(String(primaryOrchOption?.tagTitle || '').trim()),
+      planners: rawPlanners.map((p) => {
+        const pParsed = parseEffortFromModelItem(p.label, p.modelId);
+        return {
+          label: String(p.label || ''),
+          modelId: String(p.modelId || ''),
+          value: typeof p.value === 'number' ? p.value : 0,
+          tagTitle: String(p.tagTitle || ''),
+          isNew: /^new$/i.test(String(p.tagTitle || '').trim()),
+          ...(pParsed.defaultEffort ? { defaultEffort: pParsed.defaultEffort } : {}),
+          selected: Boolean(isOrchestratorSelected && activeOrchPlanner && (
+            (p.modelId && p.modelId === activeOrchPlanner.modelId) || p.label === activeOrchPlanner.label
+          ))
+        };
+      })
+    } : null;
+    const effectiveDisplayModel = (() => {
+      if (isOrchestratorSelected && activeOrchPlanner) {
+        const parsed = parseEffortFromModelItem(activeOrchPlanner.label, activeOrchPlanner.modelId);
+        const shortFam = parsed.baseName.replace(/^Gemini\s+4\s+/i, '').replace(/^Claude\s+/i, '').trim() || parsed.baseName;
+        return parsed.effLabel ? `Orchestrator · ${shortFam} (${parsed.effLabel})` : `Orchestrator · ${shortFam}`;
+      }
+      return baseModel;
+    })();
+    const familyOrder = new Map();
+    const parsedModels = rawModels.map((o, idx) => {
+      const label = String(o.label);
+      const parsed = parseEffortFromModelItem(label, o.modelId);
+      const family = parsed.baseName.toLowerCase();
+      const effort = parsed.effKey ? (EFFORT_ORDER[parsed.effKey] || 9) : 0;
+      const cfgMatch = !o.tagTitle && fallbackClientConfigs.length
+        ? fallbackClientConfigs.find((c) => (o.modelId && c.modelId === o.modelId) || c.label === label)
+        : null;
+      const tagTitle = String(o.tagTitle || cfgMatch?.tagTitle || '').trim();
+      if (!familyOrder.has(family)) familyOrder.set(family, idx);
+      return {
+        label,
+        modelId: String(o.modelId || ''),
+        selected: Boolean(
+          (selectedRawLabel && o.label === selectedRawLabel) ||
+          (selectedRawModelId && o.modelId && o.modelId === selectedRawModelId)
+        ),
+        tagTitle,
+        isNew: /^new$/i.test(tagTitle),
+        defaultEffort: parsed.defaultEffort,
+        familyRank: familyOrder.get(family),
+        effortRank: effort,
+        origIdx: idx
+      };
+    });
+    parsedModels.sort((a, b) => (a.familyRank - b.familyRank) || (a.effortRank - b.effortRank) || (a.origIdx - b.origIdx));
+    const modelOptions = parsedModels.map(({ label, modelId, selected, tagTitle, isNew, defaultEffort }) => ({
+      label,
+      modelId,
+      selected,
+      ...(tagTitle ? { tagTitle } : {}),
+      ...(isNew ? { isNew: true } : {}),
+      ...(defaultEffort ? { defaultEffort } : {})
+    }));
+    return {
+      model: effectiveDisplayModel,
+      baseModel,
+      modelOptions,
+      orchestratorConfig,
+      selectedModelId: selectedRawModelId
+    };
+  }
+
+  function resolveModelOptionFromPool(modelCtx, spec = {}) {
+    const selectablePool = resolveSelectableModelPool(modelCtx);
+    const rawModels = selectablePool.options;
+    const fallbackConfigs = selectablePool.fallbackConfigs;
+    if (!rawModels.length) return null;
+    const normLbl = (s) => String(s || '').trim().replace(/\(Extra\s+High\)/i, '(XHigh)').toLowerCase();
+    const valNum = Number(spec?.value || 0);
+    const reqId = String(spec?.modelId || '').trim().toLowerCase();
+    const reqLbl = String(spec?.label || '').trim();
+    const reqLblNorm = normLbl(reqLbl);
+    const reqAlias = String(spec?.modelAlias || '').trim().toLowerCase();
+
+    if (Number.isFinite(valNum) && valNum > 0) {
+      const byVal = rawModels.find((o) => Number(o.value) === valNum);
+      if (byVal) return byVal;
+    }
+    if (reqId) {
+      const byId = rawModels.find((o) => String(o.modelId || '').trim().toLowerCase() === reqId);
+      if (byId) return byId;
+    }
+    if (reqLbl) {
+      const byLbl = rawModels.find((o) => o.label === reqLbl || normLbl(o.label) === reqLblNorm);
+      if (byLbl) return byLbl;
+    }
+    const aliasKey = reqAlias || reqId;
+    if (aliasKey) {
+      const byAlias = rawModels.find((o) => {
+        const a = String(o.modelAlias || '').trim().toLowerCase();
+        const m = String(o.modelOrAlias?.model || '').trim().toLowerCase();
+        return (a && a === aliasKey) || (m && m === aliasKey);
+      });
+      if (byAlias) return byAlias;
+      const cfgHit = fallbackConfigs.find((c) => {
+        const cid = String(c?.modelId || '').trim().toLowerCase();
+        const calias = String(c?.modelAlias || '').trim().toLowerCase();
+        const cm = String(c?.modelOrAlias?.model || '').trim().toLowerCase();
+        const ca = String(c?.modelOrAlias?.alias || '').trim().toLowerCase();
+        return cid === aliasKey || calias === aliasKey || cm === aliasKey || ca === aliasKey;
+      });
+      if (cfgHit) {
+        const cfgVal = typeof cfgHit.value === 'number' ? cfgHit.value : Number(cfgHit.modelOrAlias?.model || 0);
+        const bridged = rawModels.find((o) =>
+          (Number.isFinite(cfgVal) && cfgVal > 0 && Number(o.value) === cfgVal) ||
+          (cfgHit.modelId && String(o.modelId || '').toLowerCase() === String(cfgHit.modelId).toLowerCase()) ||
+          (cfgHit.label && (o.label === cfgHit.label || normLbl(o.label) === normLbl(cfgHit.label)))
+        );
+        if (bridged) return bridged;
+      }
+    }
+    return null;
+  }
+
+  function resolveConversationModelSnapshot(reqConvId, modelCtx, opts = {}) {
+    if (!modelCtx) return null;
+    const cid = String(reqConvId || '').trim();
+    const ms = opts.reduxModelSelection !== undefined
+      ? opts.reduxModelSelection
+      : (getAntigravityReduxStore()?.getState?.()?.modelSelection || null);
+
+    if (cid && cid !== '__new__') {
+      const convSel = (ms?.byConversation && typeof ms.byConversation === 'object') ? ms.byConversation[cid] : null;
+      if (convSel && typeof convSel === 'object' && (convSel.model || convSel.customLabel)) {
+        const matched = resolveModelOptionFromPool(modelCtx, {
+          value: Number(convSel.model || 0),
+          label: convSel.customLabel || ''
+        });
+        const orchVal = Number(ms?.orchestratorByConversation?.[cid] || 0) || 0;
+        if (matched) {
+          return {
+            source: 'redux-conversation',
+            ...buildModelSelectionSnapshot(modelCtx, { selectedOption: matched, pickedOrchValue: orchVal, fallbackDisplayModel: matched.label })
+          };
+        }
+        if (convSel.customLabel) {
+          return {
+            source: 'redux-conversation-label',
+            ...buildModelSelectionSnapshot(modelCtx, {
+              selectedOption: { label: String(convSel.customLabel), modelId: '' },
+              pickedOrchValue: orchVal,
+              fallbackDisplayModel: String(convSel.customLabel)
+            })
+          };
+        }
+      }
+
+      const memSel = opts.memorySelectedMap
+        ? opts.memorySelectedMap.get(cid)
+        : isolatedSelectedModelMap.get(cid);
+      if (memSel && typeof memSel === 'object') {
+        const matched = resolveModelOptionFromPool(modelCtx, {
+          value: Number(memSel.selectedValue || 0),
+          modelId: memSel.selectedModelId || '',
+          label: memSel.orchestrator ? '' : (memSel.model || '')
+        });
+        const orchVal = memSel.orchestrator ? (Number(memSel.plannerValue || 0) || 0) : 0;
+        if (matched) {
+          return {
+            source: 'memory-selected',
+            ...buildModelSelectionSnapshot(modelCtx, { selectedOption: matched, pickedOrchValue: orchVal, fallbackDisplayModel: memSel.model || matched.label })
+          };
+        }
+        if (memSel.model) {
+          return {
+            source: 'memory-selected-label',
+            ...buildModelSelectionSnapshot(modelCtx, {
+              selectedOption: { label: String(memSel.model), modelId: String(memSel.selectedModelId || '') },
+              pickedOrchValue: orchVal,
+              fallbackDisplayModel: String(memSel.model)
+            })
+          };
+        }
+      }
+
+      const trajLbl = String(opts.isolatedTrajectoryModel || '').trim();
+      const trajId = String(opts.isolatedTrajectoryModelId || '').trim();
+      if (trajLbl || trajId) {
+        const matched = resolveModelOptionFromPool(modelCtx, {
+          modelId: trajId,
+          label: trajLbl,
+          modelAlias: trajId
+        });
+        if (matched) {
+          return {
+            source: 'trajectory',
+            ...buildModelSelectionSnapshot(modelCtx, { selectedOption: matched, pickedOrchValue: 0, fallbackDisplayModel: matched.label })
+          };
+        }
+        if (trajLbl && !/^MODEL_PLACEHOLDER_/i.test(trajLbl)) {
+          return {
+            source: 'trajectory-label',
+            ...buildModelSelectionSnapshot(modelCtx, { selectedOption: null, pickedOrchValue: 0, fallbackDisplayModel: trajLbl })
+          };
+        }
+      }
+    }
+
+    const defSel = (ms?.default && typeof ms.default === 'object') ? ms.default : null;
+    if (defSel && (defSel.model || defSel.customLabel)) {
+      const matched = resolveModelOptionFromPool(modelCtx, {
+        value: Number(defSel.model || 0),
+        label: defSel.customLabel || ''
+      });
+      if (matched) {
+        return {
+          source: 'redux-default',
+          ...buildModelSelectionSnapshot(modelCtx, { selectedOption: matched, pickedOrchValue: 0, fallbackDisplayModel: matched.label })
+        };
+      }
+    }
+    return null;
+  }
+
   function getPermissionPresetsMeta() {
     return [
       { key: 'turbo', label: '⚡ 无限 (Turbo)' },
@@ -14349,9 +14756,24 @@
         };
         collectRpcMedia(u.media, false);
         collectRpcMedia(u.images, true);
+        const rawSrcIdx = s.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+        const parsedSrcIdx = (typeof rawSrcIdx === 'number' && Number.isInteger(rawSrcIdx) && rawSrcIdx >= 0)
+          ? rawSrcIdx
+          : (/^\d+$/.test(String(rawSrcIdx ?? '').trim()) ? Number(String(rawSrcIdx).trim()) : -1);
+        const parsedOwnIdx = (typeof s.stepIndex === 'number' && Number.isInteger(s.stepIndex) && s.stepIndex >= 0)
+          ? s.stepIndex
+          : (/^\d+$/.test(String(s.stepIndex ?? '').trim()) ? Number(String(s.stepIndex).trim()) : -1);
+        const resolvedStepIndex = parsedSrcIdx >= 0 ? parsedSrcIdx : (parsedOwnIdx >= 0 ? parsedOwnIdx : i);
         if (text || atts.length) {
           flushPendingThoughts(i);
-          out.push({ id: `rpc-u-${i}`, role: 'user', text: text.slice(0, 4000), html: '', ...(atts.length ? { attachments: atts } : {}) });
+          out.push({
+            id: `rpc-u-${i}`,
+            role: 'user',
+            text: text.slice(0, 4000),
+            html: '',
+            stepIndex: resolvedStepIndex,
+            ...(atts.length ? { attachments: atts } : {})
+          });
         }
       } else if (type === 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE' && !bodyStepIndices.has(i) && isReadableStopHookSystemStep(s)) {
         const sysText = String(s.systemMessage?.message || '').trim();
@@ -14503,7 +14925,21 @@
       );
     const { sr } = getMeterHostAndShadow();
     const modelCtx = getModelSelectorContext();
-    const model = modelCtx?.selectedModel?.label || detectCurrentModelText();
+    const modelSnap = buildModelSelectionSnapshot(modelCtx);
+    const model = modelSnap.baseModel;
+    const effectiveDisplayModel = modelSnap.model;
+    const modelOptions = modelSnap.modelOptions;
+    const orchestratorConfig = modelSnap.orchestratorConfig;
+    const defaultModelSnap = resolveConversationModelSnapshot('__new__', modelCtx);
+    const defaultModelSnapshot = defaultModelSnap
+      ? {
+          model: defaultModelSnap.model,
+          selectedModelId: defaultModelSnap.selectedModelId || '',
+          orchestrator: Boolean(defaultModelSnap.orchestratorConfig?.active),
+          plannerModelId: defaultModelSnap.orchestratorConfig?.active ? String(defaultModelSnap.orchestratorConfig.pickedModelId || '') : '',
+          plannerValue: defaultModelSnap.orchestratorConfig?.active ? Number(defaultModelSnap.orchestratorConfig.pickedValue || 0) : 0
+        }
+      : null;
     let contextBadge = '';
     let pulseText = '';
     let pulseEl = null;
@@ -14537,147 +14973,6 @@
       pulseText = canonicalCtx ? canonicalCtx.pulseText : fallbackPulseText;
       contextPanel = collectDesktopContextPanelData(sr, pulseEl, contextBadge, model, authCtx);
     }
-    const EFFORT_ORDER = { low: 1, medium: 2, high: 3, xhigh: 4, max: 5 };
-    const EFFORT_DISPLAY = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max' };
-    const cascadeCfg = modelCtx?.userStatus?.cascadeModelConfigData || null;
-    const rawGroupedModels = cascadeCfg?.groupedModels || null;
-    const lookupGroupedModelCfg = (baseId) => {
-      const key = String(baseId || '').trim().toLowerCase();
-      if (!key || !rawGroupedModels) return null;
-      if (typeof rawGroupedModels.get === 'function') return rawGroupedModels.get(key) || null;
-      if (typeof rawGroupedModels === 'object' && key in rawGroupedModels) return rawGroupedModels[key] || null;
-      return null;
-    };
-    const parseEffortFromModelItem = (rawLbl, rawId) => {
-      const idM = String(rawId || '').trim().match(/^(.*?)-(xhigh|high|medium|low|max)$/i);
-      const lblM = String(rawLbl || '').trim().match(/^(.*?)\s*\((Extra\s+High|XHigh|High|Medium|Low|Max)\)\s*$/i);
-      const rawEff = idM ? idM[2].toLowerCase() : (lblM ? lblM[2].toLowerCase().replace(/\s+/g, '') : '');
-      const effKey = rawEff === 'extrahigh' ? 'xhigh' : rawEff;
-      const baseId = idM ? idM[1].toLowerCase() : (String(rawId || '').trim() || (lblM ? lblM[1].trim() : String(rawLbl || '').trim())).toLowerCase();
-      const groupedEntry = lookupGroupedModelCfg(baseId);
-      const groupedLevels = Array.isArray(groupedEntry?.supportedThinkingLevels) ? groupedEntry.supportedThinkingLevels : [];
-      const matchedLevel = effKey
-        ? groupedLevels.find((lv) => String(lv?.thinkingSuffix || '').trim().toLowerCase() === effKey)
-        : null;
-      const effLabel = String(matchedLevel?.thinkingDisplayName || EFFORT_DISPLAY[effKey] || '').trim();
-      const defaultEffort = String(groupedEntry?.defaultThinkingSuffix || '').trim().toLowerCase();
-      const baseName = String(groupedEntry?.displayName || (lblM ? lblM[1].trim() : String(rawLbl || '').trim())).trim();
-      return { effKey, effLabel, defaultEffort, baseName, baseId };
-    };
-    const selectablePool = resolveSelectableModelPool(modelCtx);
-    const fallbackClientConfigs = selectablePool.fallbackConfigs;
-    const rawModels = selectablePool.options;
-    const selectedRawLabel = String(modelCtx?.selectedModel?.label || '').trim();
-    const selectedRawModelId = String(modelCtx?.selectedModel?.modelId || '').trim();
-    const isOrchOption = (o) => Boolean(o && /orchestrator/i.test(`${o.modelId || ''} ${o.label || ''}`));
-    const isOrchestratorSelected = isOrchOption(modelCtx?.selectedModel);
-    const canSelectOrchPlanner = typeof modelCtx?.orchestratorPick?.select === 'function';
-    const rawPlanners = canSelectOrchPlanner && Array.isArray(modelCtx?.orchestratorPlanners)
-      ? modelCtx.orchestratorPlanners.filter((p) =>
-          p && typeof p === 'object' && !p.disabled && p.label && typeof p.value === 'number' && p.value > 0
-        )
-      : [];
-    const hasOrchBaseInPool = rawModels.some((o) => isOrchOption(o));
-    const pickedOrchValue = typeof modelCtx?.orchestratorPick?.model === 'number' ? modelCtx.orchestratorPick.model : 0;
-    let activeOrchPlanner = null;
-    if (rawPlanners.length > 0 && hasOrchBaseInPool) {
-      if (pickedOrchValue > 0) {
-        activeOrchPlanner = rawPlanners.find((p) => Number(p.value) === pickedOrchValue) || null;
-      }
-      if (!activeOrchPlanner && isOrchestratorSelected) {
-        const selSlugMatch = selectedRawModelId.match(/orchestrator-(neon|argon|carbon|hydrogen)/i);
-        const selSlug = selSlugMatch ? selSlugMatch[1].toLowerCase() : (/orchestrator$/i.test(selectedRawModelId) ? 'carbon' : '');
-        if (selSlug) {
-          activeOrchPlanner = rawPlanners.find((p) => String(p.modelId || '').toLowerCase().includes(`${selSlug}-high`))
-            || rawPlanners.find((p) => String(p.modelId || '').toLowerCase().includes(selSlug))
-            || null;
-        }
-      }
-      if (!activeOrchPlanner && modelCtx?.orchestratorDefaultPlanner && typeof modelCtx.orchestratorDefaultPlanner === 'object') {
-        const defId = String(modelCtx.orchestratorDefaultPlanner.modelId || '');
-        const defLbl = String(modelCtx.orchestratorDefaultPlanner.label || '');
-        activeOrchPlanner = rawPlanners.find((p) => (defId && p.modelId === defId) || (defLbl && p.label === defLbl)) || rawPlanners[0] || null;
-      }
-    }
-    const primaryOrchOption = (() => {
-      if (Array.isArray(modelCtx?.groups)) {
-        for (const grp of modelCtx.groups) {
-          const found = Array.isArray(grp?.options) ? grp.options.find((o) => o && !o.disabled && isOrchOption(o)) : null;
-          if (found) return found;
-        }
-      }
-      return rawModels.find((o) => isOrchOption(o)) || null;
-    })();
-    const orchestratorConfig = (canSelectOrchPlanner && rawPlanners.length > 0 && primaryOrchOption) ? {
-      enabled: true,
-      canSelectPlanner: true,
-      active: isOrchestratorSelected,
-      pickedValue: pickedOrchValue,
-      pickedModelId: activeOrchPlanner ? String(activeOrchPlanner.modelId || '') : '',
-      pickedLabel: activeOrchPlanner ? String(activeOrchPlanner.label || '') : '',
-      defaultModelId: String(modelCtx?.orchestratorDefaultPlanner?.modelId || ''),
-      orchestratorModelId: String((isOrchestratorSelected ? selectedRawModelId : '') || primaryOrchOption?.modelId || 'gemini-pro-orchestrator-neon'),
-      orchestratorLabel: 'Orchestrator',
-      tagTitle: String(primaryOrchOption?.tagTitle || ''),
-      isNew: /^new$/i.test(String(primaryOrchOption?.tagTitle || '').trim()),
-      planners: rawPlanners.map((p) => {
-        const pParsed = parseEffortFromModelItem(p.label, p.modelId);
-        return {
-          label: String(p.label || ''),
-          modelId: String(p.modelId || ''),
-          value: typeof p.value === 'number' ? p.value : 0,
-          tagTitle: String(p.tagTitle || ''),
-          isNew: /^new$/i.test(String(p.tagTitle || '').trim()),
-          ...(pParsed.defaultEffort ? { defaultEffort: pParsed.defaultEffort } : {}),
-          selected: Boolean(isOrchestratorSelected && activeOrchPlanner && (
-            (p.modelId && p.modelId === activeOrchPlanner.modelId) || p.label === activeOrchPlanner.label
-          ))
-        };
-      })
-    } : null;
-    const effectiveDisplayModel = (() => {
-      if (isOrchestratorSelected && activeOrchPlanner) {
-        const parsed = parseEffortFromModelItem(activeOrchPlanner.label, activeOrchPlanner.modelId);
-        const shortFam = parsed.baseName.replace(/^Gemini\s+4\s+/i, '').replace(/^Claude\s+/i, '').trim() || parsed.baseName;
-        return parsed.effLabel ? `Orchestrator · ${shortFam} (${parsed.effLabel})` : `Orchestrator · ${shortFam}`;
-      }
-      return model;
-    })();
-    const familyOrder = new Map();
-    const parsedModels = rawModels.map((o, idx) => {
-      const label = String(o.label);
-      const parsed = parseEffortFromModelItem(label, o.modelId);
-      const family = parsed.baseName.toLowerCase();
-      const effort = parsed.effKey ? (EFFORT_ORDER[parsed.effKey] || 9) : 0;
-      const cfgMatch = !o.tagTitle && fallbackClientConfigs.length
-        ? fallbackClientConfigs.find((c) => (o.modelId && c.modelId === o.modelId) || c.label === label)
-        : null;
-      const tagTitle = String(o.tagTitle || cfgMatch?.tagTitle || '').trim();
-      if (!familyOrder.has(family)) familyOrder.set(family, idx);
-      return {
-        label,
-        modelId: String(o.modelId || ''),
-        selected: Boolean(
-          (selectedRawLabel && o.label === selectedRawLabel) ||
-          (selectedRawModelId && o.modelId && o.modelId === selectedRawModelId)
-        ),
-        tagTitle,
-        isNew: /^new$/i.test(tagTitle),
-        defaultEffort: parsed.defaultEffort,
-        familyRank: familyOrder.get(family),
-        effortRank: effort,
-        origIdx: idx
-      };
-    });
-    parsedModels.sort((a, b) => (a.familyRank - b.familyRank) || (a.effortRank - b.effortRank) || (a.origIdx - b.origIdx));
-    const modelOptions = parsedModels.map(({ label, modelId, selected, tagTitle, isNew, defaultEffort }) => ({
-      label,
-      modelId,
-      selected,
-      ...(tagTitle ? { tagTitle } : {}),
-      ...(isNew ? { isNew: true } : {}),
-      ...(defaultEffort ? { defaultEffort } : {})
-    }));
     const permBtn = document.querySelector('[data-testid="permissions-selector-trigger"]');
     const { permissionKey, permissionLabel } = resolvePermissionStateFromDom(permBtn);
     const pendingApprovals = skipHeavyDom ? [] : collectPendingApprovals();
@@ -14714,6 +15009,7 @@
       model: effectiveDisplayModel,
       modelOptions,
       ...(orchestratorConfig ? { orchestratorConfig } : {}),
+      ...(defaultModelSnapshot ? { defaultModelSnapshot } : {}),
       permissionKey,
       permissionLabel,
       permissionOptions: getPermissionPresetsMeta(),
@@ -14795,6 +15091,17 @@
       ? cached.pendingPrompts
       : ((reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.pendingPrompts || []) : []);
     const sameAsDesktop = Boolean(reqConvId && reqConvId === (baseSnap.sessionId || ''));
+    const convModelSnap = sameAsDesktop
+      ? null
+      : resolveConversationModelSnapshot(reqConvId, getModelSelectorContext(), {
+          isolatedTrajectoryModel: cached.isolatedTrajectoryModel || '',
+          isolatedTrajectoryModelId: cached.isolatedModelId || ''
+        });
+    const resolvedIsoModel = convModelSnap?.model || baseSnap.model || cached.isolatedModel || '';
+    const resolvedIsoModelOptions = convModelSnap?.modelOptions || baseSnap.modelOptions;
+    const resolvedIsoOrchCfg = convModelSnap
+      ? (convModelSnap.orchestratorConfig || undefined)
+      : baseSnap.orchestratorConfig;
     return {
       ...baseSnap,
       sessionId: reqConvId,
@@ -14811,9 +15118,11 @@
       busy: cached.busy,
       busySignal: sameAsDesktop ? (baseSnap.busySignal || '') : '',
       strongDomBusy: sameAsDesktop ? Boolean(baseSnap.strongDomBusy) : false,
-      // 底部输入区模型按钮与「切换模型」弹窗均代表当前实时生效的模型选择器，必须优先跟随 baseSnap.model（如 Orchestrator · Neon (Extra High)），
-      // 避免被隔离会话历史轨迹中的旧 cached.isolatedModel 覆盖导致“外面显示旧模型、点进去是新模型且切换后不刷新”；历史上下文模型仍保留在 contextPanel 中。
-      model: baseSnap.model || cached.isolatedModel || '',
+      // 隔离会话按目标会话自身的 Redux modelSelection / 已切换记录 / 轨迹模型独立解析，
+      // 避免被桌面当前焦点会话的 baseSnap.model 覆盖导致所有隔离会话误显旧模型或切换后回弹。
+      model: resolvedIsoModel,
+      modelOptions: resolvedIsoModelOptions,
+      ...(resolvedIsoOrchCfg ? { orchestratorConfig: resolvedIsoOrchCfg } : { orchestratorConfig: undefined }),
       contextBadge: cached.isolatedContextBadge,
       pulseText: cached.isolatedPulseText,
       contextPanel: cached.contextPanel,
@@ -15018,7 +15327,8 @@
 
       const cm = validMeta?.chatModel || null;
       const isolatedModelId = String(cm?.model || cm?.modelId || cm?.responseModel || '').trim();
-      const isolatedModel = cm?.modelDisplayName || cm?.responseModel || cm?.model || baseSnap.model || '';
+      const isolatedTrajectoryModel = String(cm?.modelDisplayName || cm?.responseModel || cm?.model || '').trim();
+      const isolatedModel = isolatedTrajectoryModel || baseSnap.model || '';
       const ctxMeta = cm?.chatStartMetadata?.contextWindowMetadata || {};
       const observedRuntimeBudget = Number(ctxMeta.maxContextTokens || 0) || 0;
       const ttft = parseRpcDurationSec(cm?.timeToFirstToken);
@@ -15361,6 +15671,8 @@
         title,
         busy,
         isolatedModel,
+        isolatedModelId,
+        isolatedTrajectoryModel,
         isolatedContextBadge,
         isolatedPulseText,
         contextPanel: isoCanonical.contextPanel,
@@ -15400,8 +15712,17 @@
             || ''
           ).trim();
       const title = matchedConv?.title || cascadeSummaryMap.get(reqConvId)?.title || `会话 ${reqConvId.slice(0, 8)}`;
+      const errSameAsDesktop = Boolean(reqConvId && reqConvId === (baseSnap.sessionId || ''));
+      const errConvModelSnap = errSameAsDesktop
+        ? null
+        : resolveConversationModelSnapshot(reqConvId, getModelSelectorContext());
       return {
         ...baseSnap,
+        ...(errConvModelSnap ? {
+          model: errConvModelSnap.model || baseSnap.model || '',
+          modelOptions: errConvModelSnap.modelOptions || baseSnap.modelOptions,
+          orchestratorConfig: errConvModelSnap.orchestratorConfig || undefined
+        } : {}),
         sessionId: reqConvId,
         activeConversationId: reqConvId,
         desktopSessionId: baseSnap.sessionId || '',
@@ -15621,6 +15942,136 @@
       if (!cancelBtn || cancelBtn.disabled) return { ok: false, error: '当前未在执行中' };
       cancelBtn.click();
       return { ok: true };
+    }
+
+    if (action === 'revert-message' || action === 'edit-sent-message') {
+      const curLocCid = getSessionIdFromLocation() || '';
+      const reqConvId = String(payload?.conversationId || curLocCid || '').trim();
+      if (!curLocCid || !reqConvId || reqConvId === '__new__' || reqConvId === 'new') {
+        return { ok: false, reverted: false, error: '桌面端当前会话未就绪，已取消撤回操作' };
+      }
+      if (curLocCid !== reqConvId) {
+        return { ok: false, reverted: false, error: '桌面端当前未定位到目标会话，已取消操作' };
+      }
+      const rawStepIdx = payload?.stepIndex;
+      const stepIndex = (typeof rawStepIdx === 'number' && Number.isInteger(rawStepIdx) && rawStepIdx >= 0)
+        ? rawStepIdx
+        : (typeof rawStepIdx === 'string' && /^\d+$/.test(rawStepIdx.trim()) ? Number(rawStepIdx.trim()) : -1);
+      if (!Number.isInteger(stepIndex) || stepIndex < 0) {
+        return { ok: false, reverted: false, error: '消息缺少有效步骤索引，无法撤回' };
+      }
+      const stopBeforeRevert = payload?.stopBeforeRevert === true;
+      if (isAssistantBusy()) {
+        if (!stopBeforeRevert) {
+          return { ok: false, reverted: false, error: '智能体正在生成中，请等当前回复结束后再操作' };
+        }
+        const cancelBtn =
+          document.querySelector?.('.surface-composer [data-testid="input-cancel-button"]') ||
+          document.querySelector?.('[data-testid="input-cancel-button"]');
+        if (cancelBtn && !cancelBtn.disabled) {
+          try { cancelBtn.click(); } catch {}
+        }
+        const maxStopWait = Number(payload?._testStopWaitMs) > 0 ? Number(payload._testStopWaitMs) : 2800;
+        const pollStepMs = Number(payload?._testStopWaitMs) > 0 ? 15 : 60;
+        const stopDeadline = Date.now() + maxStopWait;
+        while (isAssistantBusy() && Date.now() < stopDeadline) {
+          await new Promise((r) => setTimeout(r, pollStepMs));
+        }
+        if (isAssistantBusy()) {
+          return {
+            ok: false,
+            reverted: false,
+            stopFailed: true,
+            error: '尝试停止当前生成超时，请手动停止后再撤回'
+          };
+        }
+        await new Promise((r) => setTimeout(r, Number(payload?._testStopWaitMs) > 0 ? 10 : 120));
+      }
+      const nextText = action === 'edit-sent-message' ? String(payload?.text || '').trim() : '';
+      if (action === 'edit-sent-message' && !nextText) {
+        return { ok: false, reverted: false, error: '编辑后的消息内容不能为空' };
+      }
+      const conversationOnly = payload?.conversationOnly !== false;
+      if (!conversationOnly && payload?.confirmFileRollback !== true) {
+        return { ok: false, reverted: false, error: '回滚本地代码改动需要明确二次确认' };
+      }
+      let stepHandler = findStepHandlerFromPage();
+      if (!stepHandler && payload?._isBackgroundSwitch) {
+        const deadline = Date.now() + 600;
+        while (!stepHandler && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 40));
+          stepHandler = findStepHandlerFromPage();
+        }
+      }
+      if (!stepHandler || typeof stepHandler.revertToIndex !== 'function') {
+        return { ok: false, reverted: false, error: '当前对话界面暂不支持撤回操作' };
+      }
+      if (stepHandler.isViewOnlyMode?.()) {
+        return { ok: false, reverted: false, error: '只读预览模式不支持撤回或编辑重发' };
+      }
+      try {
+        await stepHandler.revertToIndex(reqConvId, stepIndex, { conversationOnly });
+      } catch (err) {
+        const rawErrMsg = String(err?.message || '').trim();
+        const isStepOutOfBounds = /step[_\s-]?index\s+out\s+of\s+bounds/i.test(rawErrMsg);
+        if (isStepOutOfBounds) {
+          return {
+            ok: false,
+            reverted: false,
+            errorCode: 'step_index_out_of_bounds',
+            softRecallEligible: Boolean(conversationOnly),
+            rawError: rawErrMsg,
+            error: conversationOnly
+              ? '该消息在助手回复前已中断，Antigravity 底层暂不支持删除末尾无回复步骤'
+              : '该消息在助手回复前已中断，Antigravity 底层不支持对该末尾步骤执行文件回滚（原对话与本地代码均未受影响）'
+          };
+        }
+        return {
+          ok: false,
+          reverted: false,
+          error: rawErrMsg || '未能撤回该条消息，原对话记录和本地代码均未受影响'
+        };
+      }
+      await new Promise((r) => setTimeout(r, 120));
+      if (action === 'revert-message') {
+        return { ok: true, reverted: true, conversationId: reqConvId, stepIndex, conversationOnly };
+      }
+      try {
+        const filled = await fillComposerText(nextText, { preserveNewlines: true });
+        if (!filled) {
+          return {
+            ok: false,
+            reverted: true,
+            resendFailed: true,
+            conversationId: reqConvId,
+            stepIndex,
+            error: '旧对话已撤回，但未找到可用输入框，请从草稿重试发送'
+          };
+        }
+        const sent = await submitCurrentComposer({ allowEnterFallback: true, checkBusyOnEnter: false });
+        if (!sent?.ok) {
+          return {
+            ok: false,
+            reverted: true,
+            resendFailed: true,
+            conversationId: reqConvId,
+            stepIndex,
+            error: sent?.error
+              ? `旧对话已撤回，但自动重发失败（${sent.error}），请从输入框/草稿重试发送`
+              : '旧对话已撤回，但自动重发失败，请从输入框/草稿重试发送'
+          };
+        }
+        return { ok: true, reverted: true, resent: true, conversationId: reqConvId, stepIndex, conversationOnly };
+      } catch (err) {
+        return {
+          ok: false,
+          reverted: true,
+          resendFailed: true,
+          conversationId: reqConvId,
+          stepIndex,
+          error: `旧对话已撤回，但自动重发异常（${String(err?.message || err)}），请从输入框/草稿重试发送`
+        };
+      }
     }
 
     if (action === 'toggle-auto-accept') {
@@ -16051,6 +16502,28 @@
       const targetModelId = String(payload?.modelId || '').trim();
       const reqEffortKey = String(payload?.effortKey || '').trim().toLowerCase();
       const isOrchReq = Boolean(payload?.orchestrator === true || payload?.plannerModelId || payload?.plannerLabel);
+      const expectedBgConvId = (payload?._isBackgroundSwitch === true && payload?.conversationId && payload.conversationId !== '__new__')
+        ? String(payload.conversationId).trim()
+        : '';
+      const readBoundConvId = () => (
+        (typeof getModelSelectorConversationId === 'function' ? getModelSelectorConversationId() : '') ||
+        (typeof getSessionIdFromLocation === 'function' ? getSessionIdFromLocation() : '') ||
+        ''
+      );
+      if (expectedBgConvId) {
+        const bindDeadline = Date.now() + 600;
+        let boundCid = readBoundConvId();
+        while (boundCid !== expectedBgConvId && Date.now() < bindDeadline) {
+          await new Promise((r) => setTimeout(r, 25));
+          boundCid = readBoundConvId();
+        }
+        if (boundCid !== expectedBgConvId) {
+          return {
+            ok: false,
+            error: '桌面端尚未切换到目标会话，已取消切换模型以免误改其他对话'
+          };
+        }
+      }
       let modelCtx = getModelSelectorContext();
       if (!modelCtx || typeof modelCtx.setSelectedModel !== 'function') {
         return { ok: false, error: '未找到桌面端模型选择器' };
@@ -16169,13 +16642,28 @@
             error: '桌面端编排基座或目标推理强度切换后校验未生效，请确认客户端状态后重试'
           };
         }
+        const verifiedOrchModel = String(postSnap.model || targetLabel || `Orchestrator · ${pickedPlanner.label}`);
+        const verifiedOrchBaseId = String(postOrch.orchestratorModelId || pickedOrchBase.modelId || '');
+        const verifiedPlannerId = String(postOrch.pickedModelId || pickedPlanner.modelId || '');
+        const verifiedPlannerVal = Number(postOrch.pickedValue || pickedPlanner.value);
+        const boundConvId = expectedBgConvId || readBoundConvId();
+        if (boundConvId && boundConvId !== '__new__' && typeof touchIsolatedSelectedModel === 'function') {
+          touchIsolatedSelectedModel(boundConvId, {
+            model: verifiedOrchModel,
+            selectedModelId: verifiedOrchBaseId,
+            selectedValue: typeof pickedOrchBase.value === 'number' ? pickedOrchBase.value : 0,
+            orchestrator: true,
+            plannerModelId: verifiedPlannerId,
+            plannerValue: verifiedPlannerVal
+          });
+        }
         return {
           ok: true,
-          model: String(postSnap.model || targetLabel || `Orchestrator · ${pickedPlanner.label}`),
-          selectedModelId: String(postOrch.orchestratorModelId || pickedOrchBase.modelId || ''),
+          model: verifiedOrchModel,
+          selectedModelId: verifiedOrchBaseId,
           orchestrator: true,
-          plannerModelId: String(postOrch.pickedModelId || pickedPlanner.modelId || ''),
-          plannerValue: Number(postOrch.pickedValue || pickedPlanner.value),
+          plannerModelId: verifiedPlannerId,
+          plannerValue: verifiedPlannerVal,
           effortKey: reqEffortKey || extractVariantEffKey(pickedPlanner.label, pickedPlanner.modelId),
           source: selectablePool.source,
           verifiedBySnapshot: true
@@ -16227,10 +16715,23 @@
           error: `桌面端未能激活目标模型: ${picked.label || targetLabel || targetModelId}`
         };
       }
+      const verifiedRegModel = String(postSnap?.model || picked.label);
+      const verifiedRegId = String(postSel?.modelId || picked.modelId || '');
+      const boundConvId = expectedBgConvId || readBoundConvId();
+      if (boundConvId && boundConvId !== '__new__' && typeof touchIsolatedSelectedModel === 'function') {
+        touchIsolatedSelectedModel(boundConvId, {
+          model: verifiedRegModel,
+          selectedModelId: verifiedRegId,
+          selectedValue: typeof picked.value === 'number' ? picked.value : 0,
+          orchestrator: false,
+          plannerModelId: '',
+          plannerValue: 0
+        });
+      }
       return {
         ok: true,
-        model: String(postSnap?.model || picked.label),
-        selectedModelId: String(postSel?.modelId || picked.modelId || ''),
+        model: verifiedRegModel,
+        selectedModelId: verifiedRegId,
         orchestrator: false,
         source: selectablePool.source,
         verifiedBySnapshot: true
@@ -16686,7 +17187,7 @@
     const action = String(payload?.action || '').trim();
     if (!action) return { ok: false, error: '缺少 action 参数' };
 
-    const scopedActions = ['send', 'fill', 'stop', 'click-approval', 'respond-prompt', 'select-model', 'select-permission', 'upload-image', 'remove-uploaded-attachment', 'send-queued-dom', 'edit-queued-dom', 'delete-queued-dom'];
+    const scopedActions = ['send', 'fill', 'stop', 'click-approval', 'respond-prompt', 'select-model', 'select-permission', 'upload-image', 'remove-uploaded-attachment', 'send-queued-dom', 'edit-queued-dom', 'delete-queued-dom', 'revert-message', 'edit-sent-message'];
     const reqConvId = String(payload?.conversationId || '').trim();
     const prevConvId = getSessionIdFromLocation() || '';
 
@@ -16710,9 +17211,23 @@
           actionOutcome = navNew || { ok: false, error: '新建对话失败' };
         } else {
           await new Promise((r) => setTimeout(r, 120));
-          const pendingUploads = Array.isArray(payload?.draftPendingUploads) ? payload.draftPendingUploads : [];
+          let draftModelFailedOutcome = null;
+          let appliedDraftModelRes = null;
+          if (payload?.draftModelSelection && typeof payload.draftModelSelection === 'object') {
+            appliedDraftModelRes = await executeMobileActionCore('select-model', payload.draftModelSelection);
+            if (!appliedDraftModelRes?.ok) {
+              draftModelFailedOutcome = {
+                ok: false,
+                confirmedNotExecuted: true,
+                error: appliedDraftModelRes?.error || '新建对话应用所选模型失败，本次发送已取消，请重试'
+              };
+            } else {
+              await new Promise((r) => setTimeout(r, 40));
+            }
+          }
+          const pendingUploads = (!draftModelFailedOutcome && Array.isArray(payload?.draftPendingUploads)) ? payload.draftPendingUploads : [];
           let uploadFailedOutcome = null;
-          if (pendingUploads.length > 0) {
+          if (!draftModelFailedOutcome && pendingUploads.length > 0) {
             for (const att of pendingUploads) {
               const upRes = await executeMobileActionCore('upload-image', att);
               if (!upRes?.ok) {
@@ -16724,7 +17239,9 @@
               await new Promise((r) => setTimeout(r, 60));
             }
           }
-          if (uploadFailedOutcome) {
+          if (draftModelFailedOutcome) {
+            actionOutcome = draftModelFailedOutcome;
+          } else if (uploadFailedOutcome) {
             actionOutcome = uploadFailedOutcome;
           } else {
             const sendRes = await executeMobileActionCore('send', payload);
@@ -16741,6 +17258,15 @@
                   break;
                 }
                 if (pollGap > 0) await new Promise((r) => setTimeout(r, pollGap));
+              }
+              if (createdConversationId && appliedDraftModelRes?.ok) {
+                touchIsolatedSelectedModel(createdConversationId, {
+                  model: String(appliedDraftModelRes.model || ''),
+                  selectedModelId: String(appliedDraftModelRes.selectedModelId || ''),
+                  orchestrator: Boolean(appliedDraftModelRes.orchestrator),
+                  plannerModelId: String(appliedDraftModelRes.plannerModelId || ''),
+                  plannerValue: Number(appliedDraftModelRes.plannerValue || 0)
+                });
               }
               actionOutcome = {
                 ...sendRes,
@@ -16814,13 +17340,14 @@
 
     mobileBgSwitchDepth += 1;
     try {
-      const sw = await switchToConversationInternal(reqConvId, { fastSwitch: true, maxWaitMs: 240 });
+      const swMaxWait = action === 'select-model' ? 450 : 240;
+      const sw = await switchToConversationInternal(reqConvId, { fastSwitch: true, maxWaitMs: swMaxWait });
       if (!sw?.ok) return sw;
       if (action === 'respond-prompt' && typeof waitForVerifiedNavigationState === 'function') {
         await waitForVerifiedNavigationState('switch', reqConvId, 1200).catch(() => {});
         await new Promise((r) => setTimeout(r, 60));
       } else {
-        await waitForComposerReadyAfterSwitch(reqConvId, 240);
+        await waitForComposerReadyAfterSwitch(reqConvId, action === 'select-model' ? 600 : 240);
       }
 
       return await executeMobileActionCore(action, { ...payload, _isBackgroundSwitch: true });
@@ -19256,6 +19783,8 @@
     resolveAuthoritativeContextMetrics,
     getMobileSnapshot,
     getMobileSnapshotAsync,
+    buildModelSelectionSnapshot,
+    resolveConversationModelSnapshot,
     performMobileAction,
     extractExternalUrlFromTarget,
     openExternalUrlInSystemBrowser,

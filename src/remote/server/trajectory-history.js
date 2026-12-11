@@ -2672,11 +2672,16 @@ function extractMessagesFromTrajectorySteps(steps, options = {}) {
       const userText = formatTrajectoryUserInput(step.userInput);
       const attachments = extractTrajectoryUserAttachments(step.userInput);
       if (!userText && !attachments.length) continue;
+      const srcInfo = step.metadata?.sourceTrajectoryStepInfo || {};
+      const parsedSrcIdx = parseValidRawStepIndex(srcInfo.stepIndex);
+      const parsedStepIdx = parsedSrcIdx >= 0 ? parsedSrcIdx : parseValidRawStepIndex(step.stepIndex);
+      const resolvedStepIndex = parsedStepIdx >= 0 ? parsedStepIdx : absIdx;
       flushPendingThoughtsOnly(absIdx);
       messages.push({
         id: `t-u-${absIdx}`,
         role: 'user',
         text: userText,
+        stepIndex: resolvedStepIndex,
         ...(attachments.length ? { attachments } : {})
       });
       continue;
@@ -5984,7 +5989,8 @@ async function performActionInTarget(payload, options = {}) {
       return await fn(${serialized});
     })()`;
     const defaultActionTimeoutMs = (act === 'respond-prompt' || act === 'send') ? 10000 : 6000;
-    const actionTimeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : defaultActionTimeoutMs;
+    const effectiveDefaultTimeoutMs = (act === 'revert-message' || act === 'edit-sent-message') ? 12000 : defaultActionTimeoutMs;
+    const actionTimeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : effectiveDefaultTimeoutMs;
     const { value: actionResult, target } = await evalInPickedTarget(payload?.targetId, expr, actionTimeoutMs, {
       idempotent: false,
       pickTarget: options.pickTarget,
@@ -5999,7 +6005,7 @@ async function performActionInTarget(payload, options = {}) {
     }
     const settleMs = (act === 'switch-conversation' || act === 'new-conversation')
       ? (actionResult?.verifiedState ? 45 : 180)
-      : (act === 'select-model' ? 120 : (act === 'send' ? 30 : 80));
+      : ((act === 'select-model' || act === 'revert-message' || act === 'edit-sent-message') ? 120 : (act === 'send' ? 30 : 80));
     await Promise.all([new Promise((r) => setTimeout(r, settleMs)), warmPromise]);
     const snapConvId = act === 'switch-conversation'
       ? (payload?.id && payload.id !== 'new' && payload.id !== 'follow-desktop' ? String(payload.id) : '')
@@ -6009,9 +6015,10 @@ async function performActionInTarget(payload, options = {}) {
           ? String(actionResult.createdConversationId)
           : (payload?.conversationId ? String(payload.conversationId) : '')));
     const isPromptOrApprovalAct = act === 'respond-prompt' || act === 'click-approval';
+    const isRevertAct = act === 'revert-message' || act === 'edit-sent-message';
     if (act === 'send' && snapConvId && snapConvId !== '__new__') {
       defaultHistoryManager.markSessionStale?.(snapConvId);
-    } else if (isPromptOrApprovalAct && actionResult?.ok && snapConvId && snapConvId !== '__new__') {
+    } else if ((isPromptOrApprovalAct || isRevertAct) && (actionResult?.ok || actionResult?.reverted) && snapConvId && snapConvId !== '__new__') {
       defaultHistoryManager.invalidateSession?.(snapConvId);
     }
     if (act === 'respond-prompt' && actionResult?.ok && snapConvId && snapConvId !== '__new__') {
@@ -6026,9 +6033,9 @@ async function performActionInTarget(payload, options = {}) {
       convLimit: 100,
       conversationId: snapConvId,
       clientId: payload?.clientId ? String(payload.clientId) : '',
-      bypassCache: isPromptOrApprovalAct || act === 'select-model',
-      bypassHistoryCache: act === 'send' || isPromptOrApprovalAct,
-      bypassCatalogCache: act === 'switch-conversation' || act === 'new-conversation' || isPromptOrApprovalAct,
+      bypassCache: isPromptOrApprovalAct || isRevertAct || act === 'select-model',
+      bypassHistoryCache: act === 'send' || isPromptOrApprovalAct || isRevertAct,
+      bypassCatalogCache: act === 'switch-conversation' || act === 'new-conversation' || isPromptOrApprovalAct || isRevertAct,
       ...(act === 'send' ? { softWaitMs: 280, sendFastPath: true } : {})
     }).catch(() => null);
     return {

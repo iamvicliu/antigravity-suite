@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
@@ -9,6 +10,9 @@ const MAX_TERMINAL_HISTORY = 50;
 const CLAIM_STALE_MS = 60000;
 const RETRY_BACKOFF_MS = 5000;
 const MAX_RETRY_COUNT = 2;
+const DISPATCH_VERIFY_WINDOW_MS = 180000;
+const VERIFY_IDLE_GRACE_MS = 12000;
+const MAX_CONFLICT_REQUEUE_COUNT = 20;
 const DLOCK_STALE_MS = 15000;
 const DLOCK_TIMEOUT_MS = 5000;
 const DLOCK_POLL_MS = 15;
@@ -234,13 +238,311 @@ function hasConflictingActiveRelay(items, candidate, nowMs, cfg) {
 function buildAutoResumePrompt(entry = {}) {
   const project = String(entry.project || '当前项目').trim();
   const blockedHint = entry.blockedByTask ? `（前序任务 ${entry.blockedByTask} 已收尾）` : '';
+  const tagHint = entry.dispatchTag ? ` [批次:${String(entry.dispatchTag).trim()}]` : '';
   const titleHint = entry.title ? `\n待续跑任务：${entry.title}` : '';
   const customHint = entry.resumePrompt ? `\n补充说明：${entry.resumePrompt}` : '';
   return (
     `[自动续跑] 项目 ${project} 的执行锁已释放${blockedHint}。` +
     `请先检查当前工作区 git status 与相关文件的最新改动，确认与你之前的方案无冲突后，再重新获取锁并继续执行。` +
-    `${titleHint}${customHint}`
+    `若实际仍检测到仓库锁被占用，请停止改动并保持等待，队列将自动重新排队。` +
+    `${tagHint}${titleHint}${customHint}`
   );
+}
+
+function normalizeProjectToken(raw) {
+  return String(raw || '').trim().toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+function normalizeLocalCandidatePath(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^file:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      if (u.protocol === 'file:') s = decodeURIComponent(u.pathname || '');
+    } catch {}
+  }
+  if (s === '~') s = os.homedir();
+  else if (s.startsWith('~/')) s = path.join(os.homedir(), s.slice(2));
+  if (!path.isAbsolute(s)) return '';
+  try {
+    return path.resolve(s);
+  } catch {
+    return '';
+  }
+}
+
+function resolveGitCommonRepoRoot(repoPath) {
+  let cur = normalizeLocalCandidatePath(repoPath);
+  if (!cur) return '';
+  try {
+    if (fs.existsSync(cur) && fs.statSync(cur).isFile()) {
+      cur = path.dirname(cur);
+    }
+  } catch {}
+  while (cur) {
+    const dotGit = path.join(cur, '.git');
+    try {
+      if (fs.existsSync(dotGit)) {
+        const st = fs.statSync(dotGit);
+        if (st.isDirectory()) return cur;
+        if (st.isFile()) {
+          const content = fs.readFileSync(dotGit, 'utf8');
+          const m = content.match(/^gitdir:\s*(.+)$/im);
+          if (m) {
+            const gitdirAbs = path.resolve(cur, m[1].trim());
+            const commondirFile = path.join(gitdirAbs, 'commondir');
+            if (fs.existsSync(commondirFile)) {
+              const commonRel = fs.readFileSync(commondirFile, 'utf8').trim();
+              if (commonRel) {
+                const commonAbs = path.resolve(gitdirAbs, commonRel);
+                if (path.basename(commonAbs) === '.git') return path.dirname(commonAbs);
+                return commonAbs;
+              }
+            }
+            const wtNorm = gitdirAbs.replace(/\\/g, '/');
+            const wtIdx = wtNorm.lastIndexOf('/.git/worktrees/');
+            if (wtIdx > 0) return gitdirAbs.slice(0, wtIdx);
+            return cur;
+          }
+        }
+      }
+    } catch {}
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return '';
+}
+
+function extractMarkdownFrontmatter(text) {
+  const m = String(text || '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  return m ? m[1] : String(text || '');
+}
+
+function discoverProjectRegistry(locksDir, nowMs = Date.now()) {
+  const byId = new Map();
+  const byPath = new Map();
+  const lockStates = new Map();
+  const cleanLocksDir = String(locksDir || '').trim();
+
+  const registerPathKey = (rawPath, projId) => {
+    const abs = normalizeLocalCandidatePath(rawPath);
+    if (!abs || !projId) return '';
+    if (!byPath.has(abs)) byPath.set(abs, projId);
+    try {
+      const real = fs.realpathSync(abs);
+      if (real && !byPath.has(real)) byPath.set(real, projId);
+    } catch {}
+    return abs;
+  };
+
+  if (cleanLocksDir && fs.existsSync(cleanLocksDir)) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(cleanLocksDir).filter((n) => n.endsWith('.lock') && !n.startsWith('.')).sort();
+    } catch {
+      entries = [];
+    }
+    for (const file of entries) {
+      const projId = file.slice(0, -'.lock'.length);
+      if (!/^[a-z0-9][a-z0-9.-]*$/.test(projId)) continue;
+      let state;
+      try {
+        const content = fs.readFileSync(path.join(cleanLocksDir, file), 'utf8');
+        state = { ...parseProjectLockYaml(content, nowMs), lockExists: true };
+      } catch {
+        state = { project: projId, mode: 'exclusive', holders: [], hasExpiredHolder: false, parseError: 'lock_read_error', lockExists: true };
+      }
+      lockStates.set(projId, state);
+      byId.set(projId, {
+        id: projId,
+        title: '',
+        path: '',
+        lockExists: true,
+        locked: Boolean((Array.isArray(state.holders) && state.holders.length > 0) || state.parseError || state.hasExpiredHolder),
+        mode: state.mode || 'exclusive',
+        holders: Array.isArray(state.holders) ? state.holders : []
+      });
+    }
+
+    const projectsDir = path.join(path.dirname(cleanLocksDir), 'projects');
+    if (fs.existsSync(projectsDir)) {
+      let mdFiles = [];
+      try {
+        mdFiles = fs.readdirSync(projectsDir).filter((n) => n.endsWith('.md') && !n.startsWith('.')).sort();
+      } catch {
+        mdFiles = [];
+      }
+      for (const mdFile of mdFiles) {
+        try {
+          const fm = extractMarkdownFrontmatter(fs.readFileSync(path.join(projectsDir, mdFile), 'utf8'));
+          const rawId = extractTopField(fm, 'id') || mdFile.slice(0, -'.md'.length);
+          const projId = String(rawId || '').trim().toLowerCase();
+          if (!/^[a-z0-9][a-z0-9.-]*$/.test(projId)) continue;
+          const title = extractTopField(fm, 'title');
+          const rawPath = extractTopField(fm, 'path');
+          const absPath = registerPathKey(rawPath, projId);
+          const existing = byId.get(projId);
+          if (existing) {
+            if (title && !existing.title) existing.title = title;
+            if (absPath && !existing.path) existing.path = absPath;
+          } else {
+            const st = lockStates.get(projId) || { project: projId, mode: 'exclusive', holders: [], hasExpiredHolder: false, parseError: null, lockExists: false };
+            byId.set(projId, {
+              id: projId,
+              title: title || '',
+              path: absPath || '',
+              lockExists: Boolean(st.lockExists),
+              locked: Boolean((Array.isArray(st.holders) && st.holders.length > 0) || st.parseError || st.hasExpiredHolder),
+              mode: st.mode || 'exclusive',
+              holders: Array.isArray(st.holders) ? st.holders : []
+            });
+          }
+        } catch {}
+      }
+    }
+  }
+
+  const projects = Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
+  return { projects, byId, byPath, lockStates };
+}
+
+function resolveCanonicalProjectId({ project = '', repo = '', workspacePaths = [], locksDir = '', preferRepo = false } = {}) {
+  const requestedProject = String(project || '').trim();
+  const normRequested = normalizeProjectToken(requestedProject);
+  const registry = discoverProjectRegistry(locksDir);
+
+  const candidatePaths = [];
+  const seenPaths = new Set();
+  let primaryRepo = '';
+  const pushCandidate = (p) => {
+    const abs = normalizeLocalCandidatePath(p);
+    if (!abs) return;
+    if (!primaryRepo) primaryRepo = abs;
+    if (!seenPaths.has(abs)) {
+      seenPaths.add(abs);
+      candidatePaths.push(abs);
+    }
+    try {
+      const real = fs.realpathSync(abs);
+      if (real && !seenPaths.has(real)) {
+        seenPaths.add(real);
+        candidatePaths.push(real);
+      }
+    } catch {}
+  };
+
+  const rawPaths = [repo, ...(Array.isArray(workspacePaths) ? workspacePaths : [])];
+  for (const rp of rawPaths) {
+    pushCandidate(rp);
+    const commonRoot = resolveGitCommonRepoRoot(rp);
+    if (commonRoot) pushCandidate(commonRoot);
+  }
+
+  let resolvedProject = '';
+  let matchedBy = 'fallback';
+
+  if (normRequested && !preferRepo && (registry.lockStates.has(normRequested) || registry.byId.has(normRequested))) {
+    resolvedProject = normRequested;
+    matchedBy = 'explicit';
+  }
+
+  if (!resolvedProject) {
+    for (const cp of candidatePaths) {
+      if (registry.byPath.has(cp)) {
+        resolvedProject = registry.byPath.get(cp);
+        matchedBy = 'registry_path';
+        break;
+      }
+    }
+  }
+
+  if (!resolvedProject) {
+    for (const cp of candidatePaths) {
+      const baseTok = normalizeProjectToken(path.basename(cp));
+      if (baseTok && (registry.lockStates.has(baseTok) || registry.byId.has(baseTok))) {
+        resolvedProject = baseTok;
+        matchedBy = 'repo_basename_lock';
+        break;
+      }
+    }
+  }
+
+  if (!resolvedProject && normRequested) {
+    for (const proj of registry.projects) {
+      const t = String(proj.title || '').trim();
+      if (!t) continue;
+      const leadMatch = t.match(/^([a-zA-Z0-9][a-zA-Z0-9._-]*)/);
+      const leadTok = leadMatch ? normalizeProjectToken(leadMatch[1]) : '';
+      const fullTok = normalizeProjectToken(t);
+      if ((leadTok && leadTok === normRequested) || (fullTok && fullTok === normRequested)) {
+        resolvedProject = proj.id;
+        matchedBy = 'registry_title';
+        break;
+      }
+    }
+  }
+
+  if (!resolvedProject && (preferRepo || !normRequested) && candidatePaths.length > 0) {
+    const commonFromPrimary = primaryRepo ? resolveGitCommonRepoRoot(primaryRepo) : '';
+    const baseSource = commonFromPrimary || primaryRepo || candidatePaths[0];
+    const baseTok = normalizeProjectToken(path.basename(baseSource));
+    if (baseTok && /^[a-z0-9][a-z0-9.-]*$/.test(baseTok)) {
+      resolvedProject = baseTok;
+      matchedBy = 'repo_basename';
+    }
+  }
+
+  if (!resolvedProject) {
+    resolvedProject = validateProjectId(normRequested || requestedProject);
+    matchedBy = 'fallback';
+  }
+
+  const lockState = registry.lockStates.get(resolvedProject) || {
+    project: resolvedProject,
+    mode: 'exclusive',
+    holders: [],
+    hasExpiredHolder: false,
+    parseError: null,
+    lockExists: false
+  };
+
+  return {
+    project: resolvedProject,
+    requestedProject,
+    matchedBy,
+    lockExists: Boolean(lockState.lockExists),
+    lockState,
+    repo: primaryRepo
+  };
+}
+
+function detectLockConflictInReply(text, lockedProjectIds = []) {
+  const raw = String(text || '').trim();
+  if (!raw) return { conflict: false, mentionedProject: '', reason: '' };
+  if (/(?:已完成开发|已完成修改|任务已完成|已释放[^\n。；]{0,12}锁|已提交审核|已运行\s*AT\s*release|状态改为\s*(?:done|review))/i.test(raw)) {
+    return { conflict: false, mentionedProject: '', reason: '' };
+  }
+  const lockTermRe = /(?:独占锁|仓库锁|执行锁|项目锁|锁冲突|项目被锁住|被独占锁定|撞锁|未强行抢锁|无法获取锁|仍被[^\n。；]{0,40}持有|等[^\n。；]{0,30}释放[^\n。；]{0,12}锁|已有进行中的任务|仍在另一对话中|同目录并行改动)/;
+  const stopContextRe = /(?:已先停下|仍未开工|尚未修改|继续停下等待|停下等待|暂停开工|未修改任何文件|无法开工|保持等待|尚未动手|未改动代码|不能并行改动|暂不修改)/;
+  if (!lockTermRe.test(raw) || !stopContextRe.test(raw)) {
+    return { conflict: false, mentionedProject: '', reason: '' };
+  }
+  let mentionedProject = '';
+  const ids = Array.from(new Set((Array.isArray(lockedProjectIds) ? lockedProjectIds : [])
+    .map((x) => String(x || '').trim().toLowerCase())
+    .filter(Boolean)))
+    .sort((a, b) => b.length - a.length);
+  for (const pid of ids) {
+    const escaped = pid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:^|[^a-z0-9-])${escaped}(?:$|[^a-z0-9-])`, 'i');
+    if (re.test(raw)) {
+      mentionedProject = pid;
+      break;
+    }
+  }
+  return { conflict: true, mentionedProject, reason: 'reply_lock_conflict' };
 }
 
 function readWaitQueueFile(filePath) {
@@ -346,7 +648,9 @@ function sanitizeLockWaitQueueConfig(raw = {}, env = process.env) {
     clientId,
     defaultTtlHours: clampNum(src.defaultTtlHours, 0.25, 48, 4),
     pollIntervalMs: Math.round(clampNum(src.pollIntervalMs, 200, 60000, 3000)),
-    dispatchCooldownMs: Math.round(clampNum(src.dispatchCooldownMs, 500, 300000, 45000))
+    dispatchCooldownMs: Math.round(clampNum(src.dispatchCooldownMs, 500, 300000, 45000)),
+    dispatchVerifyWindowMs: Math.round(clampNum(src.dispatchVerifyWindowMs, 5000, 600000, DISPATCH_VERIFY_WINDOW_MS)),
+    verifyIdleGraceMs: Math.round(clampNum(src.verifyIdleGraceMs, 0, 60000, VERIFY_IDLE_GRACE_MS))
   };
 }
 
@@ -773,7 +1077,8 @@ async function withProjectWaitqLockAsync(waitQueueDir, project, fn, opts = {}) {
 function trimAndExpireItems(items, nowMs) {
   let changed = false;
   const active = [];
-  const terminal = [];
+  const protectedDispatched = [];
+  const trimmableTerminal = [];
   for (const item of items) {
     const st = String(item.status || 'waiting');
     if (st === 'waiting') {
@@ -783,7 +1088,7 @@ function trimAndExpireItems(items, nowMs) {
         item.updatedAt = new Date(nowMs).toISOString();
         item.lastError = item.lastError || 'ttl_expired';
         changed = true;
-        terminal.push(item);
+        trimmableTerminal.push(item);
       } else {
         active.push(item);
       }
@@ -797,7 +1102,7 @@ function trimAndExpireItems(items, nowMs) {
           item.status = 'failed';
           item.claimToken = null;
           item.lastError = item.lastError || 'claim_timeout';
-          terminal.push(item);
+          trimmableTerminal.push(item);
         } else {
           item.status = 'waiting';
           item.claimedAt = null;
@@ -810,16 +1115,27 @@ function trimAndExpireItems(items, nowMs) {
       } else {
         active.push(item);
       }
+    } else if (st === 'dispatched' && item.verifyUntil && !item.verifySettled) {
+      const verifyUntilMs = Date.parse(item.verifyUntil);
+      if (Number.isFinite(verifyUntilMs) && verifyUntilMs > nowMs) {
+        protectedDispatched.push(item);
+      } else {
+        trimmableTerminal.push(item);
+      }
     } else {
-      terminal.push(item);
+      trimmableTerminal.push(item);
     }
   }
-  if (terminal.length > MAX_TERMINAL_HISTORY) {
-    terminal.sort(compareWaitItemsByTime);
-    terminal.splice(0, terminal.length - MAX_TERMINAL_HISTORY);
-    changed = true;
+  const totalTerminal = protectedDispatched.length + trimmableTerminal.length;
+  if (totalTerminal > MAX_TERMINAL_HISTORY) {
+    trimmableTerminal.sort(compareWaitItemsByTime);
+    const removeCount = Math.min(trimmableTerminal.length, totalTerminal - MAX_TERMINAL_HISTORY);
+    if (removeCount > 0) {
+      trimmableTerminal.splice(0, removeCount);
+      changed = true;
+    }
   }
-  const combined = [...active, ...terminal];
+  const combined = [...active, ...protectedDispatched, ...trimmableTerminal];
   combined.sort(compareWaitItemsByTime);
   return { items: combined, changed };
 }
@@ -831,6 +1147,12 @@ function createLockWaitQueueController(options = {}) {
   const isConversationBusy = typeof options.isConversationBusy === 'function'
     ? options.isConversationBusy
     : async () => 'unknown';
+  const hasActivePeerConversation = typeof options.hasActivePeerConversation === 'function'
+    ? options.hasActivePeerConversation
+    : async () => false;
+  const inspectDispatchedOutcome = typeof options.inspectDispatchedOutcome === 'function'
+    ? options.inspectDispatchedOutcome
+    : async () => null;
   const resumeConversation = typeof options.resumeConversation === 'function'
     ? options.resumeConversation
     : async () => { throw new Error('resumeConversation not configured'); };
@@ -850,6 +1172,7 @@ function createLockWaitQueueController(options = {}) {
 
   const cooldownUntilByProject = new Map();
   const retryBackoffById = new Map();
+  const peerBlockedByItemId = new Map();
 
   const resolveEffectiveConfig = () => {
     const cfg = getConfigFn();
@@ -861,17 +1184,17 @@ function createLockWaitQueueController(options = {}) {
 
   const readLockForProject = (locksDir, project, nowMs) => {
     if (!locksDir || !fs.existsSync(locksDir)) {
-      return { project, mode: 'exclusive', holders: [], hasExpiredHolder: false, parseError: 'locks_dir_missing' };
+      return { project, mode: 'exclusive', holders: [], hasExpiredHolder: false, parseError: 'locks_dir_missing', lockExists: false };
     }
     const lockPath = path.join(locksDir, `${project}.lock`);
     if (!fs.existsSync(lockPath)) {
-      return { project, mode: 'exclusive', holders: [], hasExpiredHolder: false, parseError: null };
+      return { project, mode: 'exclusive', holders: [], hasExpiredHolder: false, parseError: null, lockExists: false };
     }
     try {
       const content = fs.readFileSync(lockPath, 'utf8');
-      return parseProjectLockYaml(content, nowMs);
+      return { ...parseProjectLockYaml(content, nowMs), lockExists: true };
     } catch {
-      return { project, mode: 'exclusive', holders: [], hasExpiredHolder: false, parseError: 'lock_read_error' };
+      return { project, mode: 'exclusive', holders: [], hasExpiredHolder: false, parseError: 'lock_read_error', lockExists: true };
     }
   };
 
@@ -891,11 +1214,18 @@ function createLockWaitQueueController(options = {}) {
   };
 
   const dispatchClaimedEntry = async (cfg, project, filePath, claimedItem) => {
-    const prompt = buildAutoResumePrompt(claimedItem);
+    const nextDispatchCount = Number(claimedItem.dispatchCount || 0) + 1;
+    const dispatchTag = `${claimedItem.id}#${nextDispatchCount}`;
+    const prompt = buildAutoResumePrompt({ ...claimedItem, dispatchTag });
+    const preLockState = readLockForProject(cfg.locksDir, project, nowFn());
+    const preDispatchHolderTasks = (Array.isArray(preLockState.holders) ? preLockState.holders : [])
+      .map((h) => String(h?.task || '').trim())
+      .filter(Boolean);
     try {
-      await resumeConversation(claimedItem.sessionId, prompt, { ...claimedItem });
+      await resumeConversation(claimedItem.sessionId, prompt, { ...claimedItem, dispatchTag });
       const doneMs = nowFn();
       const doneIso = new Date(doneMs).toISOString();
+      const verifyUntilIso = new Date(doneMs + cfg.dispatchVerifyWindowMs).toISOString();
       const outcome = await withProjectWaitqLockAsync(cfg.waitQueueDir, project, () => {
         const latest = readWaitQueueFile(filePath);
         if (latest.corrupt) {
@@ -916,12 +1246,19 @@ function createLockWaitQueueController(options = {}) {
         target.updatedAt = doneIso;
         target.claimToken = null;
         target.lastError = null;
+        target.dispatchCount = Number(target.dispatchCount || 0) + 1;
+        target.dispatchTag = dispatchTag;
+        target.verifyUntil = verifyUntilIso;
+        target.verifySettled = false;
+        target.verifySawActive = false;
+        target.preDispatchHolderTasks = preDispatchHolderTasks;
         latest.updatedAt = doneIso;
         writeWaitQueueFileAtomic(filePath, latest);
         return { committed: true, item: { ...target } };
       });
       if (!outcome.committed) {
         retryBackoffById.delete(claimedItem.id);
+        peerBlockedByItemId.delete(claimedItem.id);
         return {
           ok: false,
           cancelledDuringDispatch: Boolean(outcome.cancelledDuringDispatch),
@@ -931,6 +1268,7 @@ function createLockWaitQueueController(options = {}) {
       }
       cooldownUntilByProject.set(project, doneMs + cfg.dispatchCooldownMs);
       retryBackoffById.delete(claimedItem.id);
+      peerBlockedByItemId.delete(claimedItem.id);
       if (onDispatched) {
         try {
           await onDispatched({ ...outcome.item }, prompt);
@@ -992,6 +1330,296 @@ function createLockWaitQueueController(options = {}) {
     }
   };
 
+  const verifyDispatchedEntriesForProject = async (cfg, project, filePath, nowMs) => {
+    const pendingVerify = await withProjectWaitqLockAsync(cfg.waitQueueDir, project, () => {
+      const data = readWaitQueueFile(filePath);
+      if (data.corrupt) return [];
+      const activeSessionIds = new Set(
+        data.items
+          .filter((x) => x.status === 'waiting' || x.status === 'claimed')
+          .map((x) => String(x.sessionId || '').trim())
+          .filter(Boolean)
+      );
+      let changed = false;
+      const toVerify = [];
+      const nowIso = new Date(nowMs).toISOString();
+      for (const item of data.items) {
+        if (item.status !== 'dispatched' || !item.verifyUntil || item.verifySettled) continue;
+        const candHost = String(item.host || '').trim();
+        const candClient = String(item.client || '').trim().toLowerCase();
+        if ((candHost && cfg.hostId && candHost !== cfg.hostId) || (candClient && candClient !== cfg.clientId)) {
+          continue;
+        }
+        const verifyUntilMs = Date.parse(item.verifyUntil || '');
+        const expMs = Date.parse(item.expiresAt || '');
+        const sid = String(item.sessionId || '').trim();
+        if (
+          (Number.isFinite(verifyUntilMs) && verifyUntilMs <= nowMs)
+          || (Number.isFinite(expMs) && expMs <= nowMs)
+          || (sid && activeSessionIds.has(sid))
+        ) {
+          item.verifySettled = true;
+          item.updatedAt = nowIso;
+          changed = true;
+          continue;
+        }
+        toVerify.push({ ...item });
+      }
+      if (changed) {
+        data.updatedAt = nowIso;
+        writeWaitQueueFileAtomic(filePath, data);
+      }
+      return toVerify;
+    });
+
+    for (const item of pendingVerify) {
+      const checkMs = nowFn();
+      const checkIso = new Date(checkMs).toISOString();
+      let convState = 'unknown';
+      try {
+        convState = await isConversationBusy(item.sessionId);
+      } catch {
+        convState = 'unknown';
+      }
+      if (convState === 'running' || convState === 'waiting') {
+        if (!item.verifySawActive) {
+          await withProjectWaitqLockAsync(cfg.waitQueueDir, project, () => {
+            const latest = readWaitQueueFile(filePath);
+            if (latest.corrupt) return;
+            const target = latest.items.find((x) => x.id === item.id && x.status === 'dispatched' && !x.verifySettled);
+            if (!target || target.verifySawActive) return;
+            target.verifySawActive = true;
+            target.updatedAt = checkIso;
+            latest.updatedAt = checkIso;
+            writeWaitQueueFileAtomic(filePath, latest);
+          });
+        }
+        continue;
+      }
+      if (convState !== 'idle') {
+        continue;
+      }
+      const dispatchedMs = Date.parse(item.dispatchedAt || '');
+      if (!item.verifySawActive && Number.isFinite(dispatchedMs) && (checkMs - dispatchedMs) < cfg.verifyIdleGraceMs) {
+        continue;
+      }
+
+      const lockState = readLockForProject(cfg.locksDir, project, checkMs);
+      const sameProjLocked = !canAcquireLock(lockState, item.scope || '*', item.client, item.host || cfg.hostId);
+      const preTasks = Array.isArray(item.preDispatchHolderTasks) ? item.preDispatchHolderTasks : [];
+      const itemClient = String(item.client || cfg.clientId || '').trim().toLowerCase();
+      const itemHost = String(item.host || cfg.hostId || '').trim();
+      const deterministicHolder = sameProjLocked
+        ? (Array.isArray(lockState.holders) ? lockState.holders : []).find((h) => {
+            const hTask = String(h?.task || '').trim();
+            if (hTask && preTasks.includes(hTask)) return true;
+            if (item.blockedByTask && hTask === String(item.blockedByTask).trim()) return true;
+            const sinceMs = Date.parse(h?.since || '');
+            if (Number.isFinite(sinceMs) && Number.isFinite(dispatchedMs) && sinceMs < dispatchedMs - 2000) return true;
+            const hAgent = String(h?.agent || '').trim().toLowerCase();
+            if (itemClient && hAgent && hAgent !== itemClient) return true;
+            const hHost = String(h?.host || '').trim();
+            if (itemHost && hHost && hHost !== itemHost) return true;
+            return false;
+          })
+        : null;
+
+      let conflict = false;
+      let evidencePending = false;
+      let targetProject = project;
+      let blockerTask = '';
+
+      if (deterministicHolder) {
+        conflict = true;
+        targetProject = project;
+        blockerTask = String(deterministicHolder.task || item.blockedByTask || '').trim();
+      } else {
+        const registry = discoverProjectRegistry(cfg.locksDir, checkMs);
+        const lockedProjectIds = registry.projects.filter((p) => p.locked).map((p) => p.id);
+        let outcome = null;
+        try {
+          outcome = await inspectDispatchedOutcome(item, {
+            project,
+            dispatchedAt: item.dispatchedAt,
+            dispatchTag: item.dispatchTag || '',
+            lockedProjectIds
+          });
+        } catch {
+          outcome = { conflict: false, pending: true, reason: 'inspect_error' };
+        }
+        if (outcome && outcome.pending) {
+          evidencePending = true;
+        } else if (outcome && outcome.conflict) {
+          const mentioned = String(outcome.mentionedProject || '').trim().toLowerCase();
+          if (mentioned && mentioned !== project) {
+            const mentionedLock = readLockForProject(cfg.locksDir, mentioned, checkMs);
+            if (mentionedLock.lockExists) {
+              conflict = true;
+              targetProject = mentioned;
+              blockerTask = String(mentionedLock.holders?.[0]?.task || '').trim();
+            }
+          } else if (sameProjLocked) {
+            conflict = true;
+            targetProject = project;
+            blockerTask = String(lockState.holders?.[0]?.task || item.blockedByTask || '').trim();
+          }
+        }
+      }
+
+      const curRequeued = Number(item.requeuedCount || 0);
+      if (!conflict && evidencePending && curRequeued < MAX_CONFLICT_REQUEUE_COUNT) {
+        continue;
+      }
+      if (!conflict || curRequeued >= MAX_CONFLICT_REQUEUE_COUNT) {
+        await withProjectWaitqLockAsync(cfg.waitQueueDir, project, () => {
+          const latest = readWaitQueueFile(filePath);
+          if (latest.corrupt) return;
+          const target = latest.items.find((x) => x.id === item.id && x.status === 'dispatched' && !x.verifySettled);
+          if (!target) return;
+          target.verifySettled = true;
+          target.updatedAt = checkIso;
+          latest.updatedAt = checkIso;
+          writeWaitQueueFileAtomic(filePath, latest);
+        });
+        continue;
+      }
+
+      const requeueSourceInPlace = async (errCode) => {
+        const requeued = await withProjectWaitqLockAsync(cfg.waitQueueDir, project, () => {
+          const latest = readWaitQueueFile(filePath);
+          if (latest.corrupt) return null;
+          const target = latest.items.find((x) => x.id === item.id && x.status === 'dispatched' && !x.verifySettled);
+          if (!target) return null;
+          const hasDupActive = latest.items.some(
+            (x) => x.id !== target.id
+              && (x.status === 'waiting' || x.status === 'claimed')
+              && String(x.sessionId || '') === String(target.sessionId || '')
+          );
+          if (hasDupActive) {
+            target.verifySettled = true;
+            target.updatedAt = checkIso;
+            latest.updatedAt = checkIso;
+            writeWaitQueueFileAtomic(filePath, latest);
+            return null;
+          }
+          target.status = 'waiting';
+          target.claimedAt = null;
+          target.claimedBy = null;
+          target.claimToken = null;
+          target.dispatchTag = null;
+          target.verifySettled = false;
+          target.verifySawActive = false;
+          target.verifyUntil = null;
+          target.preDispatchHolderTasks = [];
+          target.requeuedCount = curRequeued + 1;
+          target.lastRequeuedAt = checkIso;
+          target.lastError = errCode;
+          if (blockerTask) target.blockedByTask = blockerTask;
+          target.updatedAt = checkIso;
+          latest.updatedAt = checkIso;
+          writeWaitQueueFileAtomic(filePath, latest);
+          return { ...target };
+        });
+        if (requeued) {
+          retryBackoffById.set(requeued.id, checkMs + RETRY_BACKOFF_MS);
+          cooldownUntilByProject.delete(project);
+        }
+      };
+
+      if (targetProject === project) {
+        await requeueSourceInPlace('lock_conflict_requeued');
+      } else {
+        const targetFilePath = path.join(cfg.waitQueueDir, `${targetProject}.waitq.json`);
+        let targetRes = { migrated: false, id: '', reason: 'target_migrate_failed' };
+        try {
+          targetRes = await withProjectWaitqLockAsync(cfg.waitQueueDir, targetProject, () => {
+            const recheckTargetLock = readLockForProject(cfg.locksDir, targetProject, checkMs);
+            if (!recheckTargetLock.lockExists) {
+              return { migrated: false, id: '', reason: 'target_lock_missing' };
+            }
+            const tData = readWaitQueueFile(targetFilePath);
+            if (tData.corrupt) {
+              return { migrated: false, id: '', reason: 'target_queue_corrupt' };
+            }
+            const tTrimmed = trimAndExpireItems(tData.items, checkMs);
+            tData.items = tTrimmed.items;
+            tData.project = targetProject;
+            const sid = String(item.sessionId || '');
+            const cli = String(item.client || cfg.clientId || 'antigravity').trim().toLowerCase();
+            const existing = tData.items.find(
+              (x) => (x.status === 'waiting' || x.status === 'claimed')
+                && String(x.client || '').toLowerCase() === cli
+                && String(x.sessionId || '') === sid
+            );
+            if (existing) {
+              if (blockerTask) existing.blockedByTask = blockerTask;
+              existing.requeuedCount = Math.max(Number(existing.requeuedCount || 0), curRequeued + 1);
+              existing.lastRequeuedAt = checkIso;
+              existing.lastError = 'lock_conflict_requeued';
+              existing.updatedAt = checkIso;
+              tData.updatedAt = checkIso;
+              writeWaitQueueFileAtomic(targetFilePath, tData);
+              return { migrated: true, id: existing.id, reason: 'existing_updated' };
+            }
+            const usedIds = new Set(tData.items.map((x) => x.id));
+            let wid = createWaitId(checkMs);
+            while (usedIds.has(wid)) wid = createWaitId(checkMs);
+            const entry = {
+              id: wid,
+              project: targetProject,
+              scope: item.scope || '*',
+              host: item.host || cfg.hostId || '',
+              client: cli,
+              sessionId: sid,
+              repo: String(item.repo || ''),
+              title: String(item.title || ''),
+              blockedByTask: blockerTask || '',
+              resumePrompt: String(item.resumePrompt || ''),
+              status: 'waiting',
+              createdAt: checkIso,
+              updatedAt: checkIso,
+              expiresAt: item.expiresAt || new Date(checkMs + cfg.defaultTtlHours * 3600 * 1000).toISOString(),
+              claimedAt: null,
+              claimedBy: null,
+              claimToken: null,
+              dispatchedAt: null,
+              dispatchCount: Number(item.dispatchCount || 0),
+              dispatchTag: null,
+              retryCount: 0,
+              requeuedCount: curRequeued + 1,
+              lastRequeuedAt: checkIso,
+              lastError: 'lock_conflict_requeued'
+            };
+            tData.items.push(entry);
+            tData.updatedAt = checkIso;
+            writeWaitQueueFileAtomic(targetFilePath, tData);
+            return { migrated: true, id: wid, reason: 'migrated' };
+          });
+        } catch {
+          targetRes = { migrated: false, id: '', reason: 'target_write_error' };
+        }
+
+        if (targetRes && targetRes.migrated && targetRes.id) {
+          retryBackoffById.set(targetRes.id, checkMs + RETRY_BACKOFF_MS);
+          cooldownUntilByProject.delete(targetProject);
+          await withProjectWaitqLockAsync(cfg.waitQueueDir, project, () => {
+            const latest = readWaitQueueFile(filePath);
+            if (latest.corrupt) return;
+            const target = latest.items.find((x) => x.id === item.id && x.status === 'dispatched' && !x.verifySettled);
+            if (!target) return;
+            target.verifySettled = true;
+            target.lastError = `requeued_to_${targetProject}`;
+            target.updatedAt = checkIso;
+            latest.updatedAt = checkIso;
+            writeWaitQueueFileAtomic(filePath, latest);
+          });
+        } else {
+          await requeueSourceInPlace('target_migrate_failed_requeued');
+        }
+      }
+    }
+  };
+
   const runTickInternal = async () => {
     const cfg = resolveEffectiveConfig();
     if (!cfg.enabled || cfg.paused || !isWaitQueueConfigured(cfg)) {
@@ -1000,6 +1628,7 @@ function createLockWaitQueueController(options = {}) {
     const files = listQueueFiles(cfg.waitQueueDir);
     const dispatched = [];
     for (const { project, filePath } of files) {
+      await verifyDispatchedEntriesForProject(cfg, project, filePath, nowFn());
       while (true) {
         const nowMs = nowFn();
         const cooldownUntil = cooldownUntilByProject.get(project) || 0;
@@ -1078,12 +1707,35 @@ function createLockWaitQueueController(options = {}) {
             latest.updatedAt = cancelIso;
             writeWaitQueueFileAtomic(filePath, latest);
           });
+          peerBlockedByItemId.delete(candidate.id);
           continue;
         }
         // Only auto-resume when conversation state is explicitly confirmed idle.
         if (convState !== 'idle') {
           break;
         }
+
+        let candScopeNorm = '*';
+        try {
+          candScopeNorm = normalizeScopeStr(candidate.scope || '*');
+        } catch {}
+        if (candScopeNorm === '*') {
+          let peerRes = null;
+          try {
+            peerRes = await hasActivePeerConversation({ ...candidate });
+          } catch {
+            peerRes = null;
+          }
+          const isPeerBusy = Boolean(peerRes && (peerRes === true || peerRes.busy));
+          if (isPeerBusy) {
+            const hint = (typeof peerRes === 'object' && peerRes)
+              ? String(peerRes.peerTitle || peerRes.peerId || '同仓活跃对话').trim()
+              : '同仓活跃对话';
+            peerBlockedByItemId.set(candidate.id, hint);
+            break;
+          }
+        }
+        peerBlockedByItemId.delete(candidate.id);
 
         const claimed = await withProjectWaitqLockAsync(cfg.waitQueueDir, project, () => {
           const checkMs = nowFn();
@@ -1228,6 +1880,7 @@ function createLockWaitQueueController(options = {}) {
     const nowMs = nowFn();
     const items = [];
     const locks = {};
+    const registry = cfg.locksDir ? discoverProjectRegistry(cfg.locksDir, nowMs) : { projects: [] };
 
     if (configured) {
       for (const { project, filePath } of listQueueFiles(cfg.waitQueueDir)) {
@@ -1249,6 +1902,9 @@ function createLockWaitQueueController(options = {}) {
           if (!includeHistory && it.status !== 'waiting' && it.status !== 'claimed') continue;
           items.push({
             ...it,
+            lockExists: Boolean(lockState.lockExists),
+            requeuedCount: Number(it.requeuedCount || 0),
+            peerBlockedTitle: peerBlockedByItemId.get(it.id) || '',
             lockHolders: lockState.holders.map((h) => ({
               agent: h.agent,
               host: h.host,
@@ -1273,7 +1929,8 @@ function createLockWaitQueueController(options = {}) {
       defaultTtlHours: cfg.defaultTtlHours,
       waitingCount,
       items,
-      locks
+      locks,
+      knownProjects: registry.projects
     };
   };
 
@@ -1282,7 +1939,14 @@ function createLockWaitQueueController(options = {}) {
     if (!isWaitQueueConfigured(cfg)) {
       throw Object.assign(new Error('外部锁等待队列尚未配置目录'), { status: 400 });
     }
-    const project = validateProjectId(payload.project);
+    const resolved = resolveCanonicalProjectId({
+      project: payload.project,
+      repo: payload.repo,
+      workspacePaths: payload.workspacePaths,
+      locksDir: cfg.locksDir,
+      preferRepo: payload.projectSource === 'auto'
+    });
+    const project = resolved.project;
     const sessionId = String(payload.conversationId || payload.sessionId || '').trim();
     if (!sessionId) {
       throw Object.assign(new Error('conversationId 不能为空'), { status: 400 });
@@ -1299,12 +1963,20 @@ function createLockWaitQueueController(options = {}) {
     const nowMs = nowFn();
     const nowIso = new Date(nowMs).toISOString();
     const expIso = new Date(nowMs + ttlHours * 3600 * 1000).toISOString();
+    const effectiveRepo = String(payload.repo || resolved.repo || '').trim();
     const filePath = path.join(cfg.waitQueueDir, `${project}.waitq.json`);
     return withProjectWaitqLockSync(cfg.waitQueueDir, project, () => {
       const data = readWaitQueueFile(filePath);
       const trimmed = trimAndExpireItems(data.items, nowMs);
       data.items = trimmed.items;
       data.project = project;
+
+      for (const oldItem of data.items) {
+        if (oldItem.status === 'dispatched' && !oldItem.verifySettled && String(oldItem.sessionId || '') === sessionId) {
+          oldItem.verifySettled = true;
+          oldItem.updatedAt = nowIso;
+        }
+      }
 
       const existing = data.items.find(
         (x) => x.status === 'waiting'
@@ -1314,7 +1986,7 @@ function createLockWaitQueueController(options = {}) {
       if (existing) {
         existing.scope = scope;
         if (host) existing.host = host;
-        if (payload.repo) existing.repo = String(payload.repo);
+        if (effectiveRepo) existing.repo = effectiveRepo;
         if (payload.title) existing.title = String(payload.title);
         if (payload.blockedByTask) existing.blockedByTask = String(payload.blockedByTask);
         if (payload.resumePrompt !== undefined) existing.resumePrompt = String(payload.resumePrompt || '');
@@ -1322,7 +1994,15 @@ function createLockWaitQueueController(options = {}) {
         existing.updatedAt = nowIso;
         data.updatedAt = nowIso;
         writeWaitQueueFileAtomic(filePath, data);
-        return { ok: true, created: false, item: { ...existing } };
+        return {
+          ok: true,
+          created: false,
+          item: { ...existing },
+          resolvedProject: project,
+          requestedProject: resolved.requestedProject,
+          matchedBy: resolved.matchedBy,
+          lockExists: resolved.lockExists
+        };
       }
 
       const usedIds = new Set(data.items.map((x) => x.id));
@@ -1336,7 +2016,7 @@ function createLockWaitQueueController(options = {}) {
         host,
         client,
         sessionId,
-        repo: String(payload.repo || ''),
+        repo: effectiveRepo,
         title: String(payload.title || ''),
         blockedByTask: String(payload.blockedByTask || ''),
         resumePrompt: String(payload.resumePrompt || ''),
@@ -1354,7 +2034,15 @@ function createLockWaitQueueController(options = {}) {
       data.items.push(entry);
       data.updatedAt = nowIso;
       writeWaitQueueFileAtomic(filePath, data);
-      return { ok: true, created: true, item: { ...entry } };
+      return {
+        ok: true,
+        created: true,
+        item: { ...entry },
+        resolvedProject: project,
+        requestedProject: resolved.requestedProject,
+        matchedBy: resolved.matchedBy,
+        lockExists: resolved.lockExists
+      };
     });
   };
 
@@ -1469,6 +2157,10 @@ module.exports = {
   itemsConflictForRelay,
   hasConflictingActiveRelay,
   buildAutoResumePrompt,
+  resolveGitCommonRepoRoot,
+  discoverProjectRegistry,
+  resolveCanonicalProjectId,
+  detectLockConflictInReply,
   readWaitQueueFile,
   writeWaitQueueFileAtomic,
   sanitizeLockWaitQueueConfig,

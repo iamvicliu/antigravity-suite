@@ -59,15 +59,75 @@
       return Math.max(44, Math.min(148, budget));
     }
 
-    function syncComposerTextareaHeight() {
+    function syncComposerTextareaHeight(opts = {}) {
       const inputEl = typeof $ === 'function' ? $('input') : null;
       if (!inputEl) return;
+      const st = syncComposerTextareaHeight._state || (syncComposerTextareaHeight._state = { layoutKey: '', maxH: null, appliedH: '' });
       const maxH = computeComposerTextareaMaxHeight();
+      if (maxH !== st.maxH) {
+        try {
+          document.documentElement?.style?.setProperty?.('--composer-ta-max-h', maxH + 'px');
+        } catch {}
+        st.maxH = maxH;
+      }
+      const kbFlag = appEl?.classList?.contains?.('kb-open') ? 1 : 0;
+      const desktopFlag = isDesktopLayout() ? 1 : 0;
+      const inputW = Math.round(Number(inputEl.clientWidth || inputEl.offsetWidth || 0));
+      const layoutKey = [String(inputEl.value || ''), inputW, maxH, kbFlag, desktopFlag].join('\u0001');
+      if (!opts?.force && layoutKey === st.layoutKey && st.appliedH && inputEl.style.height === st.appliedH) {
+        return;
+      }
+
+      const prevInputH = parseFloat(inputEl.style.height) || Number(inputEl.offsetHeight) || 28;
+      const dockEl = inputEl.closest?.('.composer-dock') || document.querySelector?.('.composer-dock') || null;
+      const readBoxH = (el) => {
+        if (!el) return 0;
+        const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+        return r && Number.isFinite(r.height) && r.height > 0 ? Number(r.height) : (Number(el.offsetHeight) || 0);
+      };
+      const prevDockH = readBoxH(dockEl);
+      const prevDockMinH = dockEl ? (dockEl.style.minHeight || '') : '';
+      const hasMsgEl = Boolean(typeof msgEl !== 'undefined' && msgEl);
+      const prevMsgScrollTop = hasMsgEl ? (Number(msgEl.scrollTop) || 0) : 0;
+      const prevMsgClientH = hasMsgEl ? (Number(msgEl.clientHeight) || 0) : 0;
+      const prevMsgScrollH = hasMsgEl ? (Number(msgEl.scrollHeight) || 0) : 0;
+      const prevMsgMaxScroll = Math.max(0, prevMsgScrollH - prevMsgClientH);
+      const prevStickBottom = typeof stickBottom !== 'undefined' ? Boolean(stickBottom) : false;
+      const wasAtBottom = hasMsgEl && prevMsgScrollH > 0 && (prevStickBottom || (prevMsgMaxScroll - prevMsgScrollTop) <= 2);
+
+      let measuredH = prevInputH;
       try {
-        document.documentElement?.style?.setProperty?.('--composer-ta-max-h', maxH + 'px');
-      } catch {}
-      inputEl.style.height = 'auto';
-      inputEl.style.height = Math.min(maxH, Math.max(28, inputEl.scrollHeight || 28)) + 'px';
+        if (dockEl && prevDockH > 0) {
+          dockEl.style.minHeight = Math.ceil(prevDockH) + 'px';
+        }
+        inputEl.style.height = 'auto';
+        measuredH = Math.min(maxH, Math.max(28, inputEl.scrollHeight || 28));
+        inputEl.style.height = measuredH + 'px';
+        st.layoutKey = layoutKey;
+        st.appliedH = measuredH + 'px';
+      } finally {
+        if (dockEl && prevDockH > 0) {
+          dockEl.style.minHeight = prevDockMinH;
+        }
+      }
+
+      if (hasMsgEl) {
+        const curScrollTop = Number(msgEl.scrollTop) || 0;
+        const restoreTop = (topVal) => {
+          if (typeof setMsgScrollTop === 'function') setMsgScrollTop(topVal);
+          else msgEl.scrollTop = topVal;
+        };
+        if (wasAtBottom && (measuredH > prevInputH || curScrollTop < prevMsgScrollTop)) {
+          if (prevStickBottom && typeof stickBottom !== 'undefined') stickBottom = true;
+          restoreTop(msgEl.scrollHeight);
+        } else if (measuredH >= prevInputH && curScrollTop < prevMsgScrollTop) {
+          restoreTop(prevMsgScrollTop);
+        }
+      }
+      if (measuredH !== prevInputH) {
+        const railNode = typeof $ === 'function' ? $('msg-rail') : null;
+        if (railNode && typeof railNode._refreshOnResize === 'function') railNode._refreshOnResize();
+      }
     }
 
     const autoGrow = () => {
@@ -1506,7 +1566,8 @@
         enabled: Boolean(nextSum.enabled),
         paused: Boolean(nextSum.paused),
         waitingCount: Math.max(0, Number(nextSum.waitingCount || 0)),
-        items: Array.isArray(nextSum.items) ? nextSum.items : (Array.isArray(waitqSummaryState?.items) ? waitqSummaryState.items : [])
+        items: Array.isArray(nextSum.items) ? nextSum.items : (Array.isArray(waitqSummaryState?.items) ? waitqSummaryState.items : []),
+        knownProjects: Array.isArray(nextSum.knownProjects) ? nextSum.knownProjects : (Array.isArray(waitqSummaryState?.knownProjects) ? waitqSummaryState.knownProjects : [])
       };
       waitqSummaryState = merged;
       waitqSummaryHydrated = true;
@@ -1556,6 +1617,44 @@
       return null;
     }
 
+    function resolveWaitqWorkspacePathsForConv(convId, snap) {
+      const targetId = String(convId || '').trim();
+      if (!targetId || targetId === '__new__') return [];
+      const out = [];
+      const pushPath = (raw) => {
+        let s = String(raw || '').trim();
+        if (!s) return;
+        if (/^file:\/\//i.test(s)) {
+          try {
+            const u = new URL(s);
+            if (u.protocol === 'file:') s = decodeURIComponent(u.pathname || '');
+          } catch {}
+        }
+        s = s.replace(/[\/]+$/, '');
+        if (s && !out.includes(s)) out.push(s);
+      };
+      const projects = Array.isArray(snap?.projects) ? snap.projects : [];
+      const convRec = resolveWaitqConvRecord(targetId, snap);
+      if (convRec) {
+        if (Array.isArray(convRec.workspacePaths)) convRec.workspacePaths.forEach(pushPath);
+        if (convRec.repo) pushPath(convRec.repo);
+        const rawPid = String(convRec.projectId || '').trim();
+        if (rawPid) {
+          const matchedProj = projects.find((p) => p && String(p.id || '').trim() === rawPid);
+          if (matchedProj) {
+            if (Array.isArray(matchedProj.workspacePaths)) matchedProj.workspacePaths.forEach(pushPath);
+            if (matchedProj.path) pushPath(matchedProj.path);
+            if (matchedProj.workspacePath) pushPath(matchedProj.workspacePath);
+          }
+        }
+      }
+      if (snap && String(snap.sessionId || '').trim() === targetId) {
+        if (Array.isArray(snap.currentWorkspacePaths)) snap.currentWorkspacePaths.forEach(pushPath);
+        if (snap.currentProjectPath) pushPath(snap.currentProjectPath);
+      }
+      return out;
+    }
+
     function resolveWaitqDefaultProjectForConv(convId, snap) {
       const targetId = String(convId || '').trim();
       if (!targetId || targetId === '__new__') return '';
@@ -1576,47 +1675,115 @@
         const parts = clean.split(/[\/]/);
         return parts[parts.length - 1] || '';
       };
+
+      const knownProjects = Array.isArray(waitqSummaryState?.knownProjects) ? waitqSummaryState.knownProjects : [];
+      const wsPaths = resolveWaitqWorkspacePathsForConv(targetId, snap);
+
+      // 1. 工作区路径精确匹配后端已知项目（projects/*.md / locksDir）
+      for (const wp of wsPaths) {
+        const cleanWp = String(wp || '').trim().replace(/[\/]+$/, '');
+        if (!cleanWp) continue;
+        const hit = knownProjects.find((kp) => {
+          const kpPath = String(kp?.path || '').trim().replace(/[\/]+$/, '');
+          return kpPath && (cleanWp === kpPath || cleanWp.startsWith(kpPath + '/'));
+        });
+        if (hit?.id) return hit.id;
+      }
+
+      // 2. 工作区目录 basename 优先于显示项目名（避免显示名与仓库名不一致导致虚名锁错配）
+      for (const wp of wsPaths) {
+        const normBase = normalizeWaitqProjectId(basenameFromPath(wp));
+        if (normBase) {
+          const hitByBase = knownProjects.find((kp) => kp && kp.id === normBase);
+          return hitByBase ? hitByBase.id : normBase;
+        }
+      }
+
+      // 3. 回退到显示项目名与已知项目标题/ID映射
       const projects = Array.isArray(snap?.projects) ? snap.projects : [];
       const convRec = resolveWaitqConvRecord(targetId, snap);
+      const displayCandidates = [];
       if (convRec) {
         const rawPName = String(convRec.projectName || convRec.project || '').trim();
-        if (!isPlaceholderLabel(rawPName)) {
-          const normName = normalizeWaitqProjectId(rawPName);
-          if (normName) return normName;
-        }
+        if (!isPlaceholderLabel(rawPName)) displayCandidates.push(rawPName);
         const rawPid = String(convRec.projectId || '').trim();
         if (rawPid) {
           const matchedProj = projects.find((p) => p && String(p.id || '').trim() === rawPid);
-          if (matchedProj) {
-            const pName = String(matchedProj.name || '').trim();
-            if (!isPlaceholderLabel(pName)) {
-              const normProjName = normalizeWaitqProjectId(pName);
-              if (normProjName) return normProjName;
-            }
-            const pathBase = basenameFromPath(matchedProj.path || (Array.isArray(matchedProj.workspacePaths) ? matchedProj.workspacePaths[0] : ''));
-            const normBase = normalizeWaitqProjectId(pathBase);
-            if (normBase) return normBase;
+          if (matchedProj && !isPlaceholderLabel(matchedProj.name)) {
+            displayCandidates.push(String(matchedProj.name || '').trim());
           }
         }
-        if (snap && String(snap.sessionId || '').trim() === targetId) {
-          const snapProjName = normalizeWaitqProjectId(resolveConversationProjectName(snap));
-          if (snapProjName) return snapProjName;
-          const wsBase = normalizeWaitqProjectId(basenameFromPath(Array.isArray(snap.currentWorkspacePaths) ? snap.currentWorkspacePaths[0] : ''));
-          if (wsBase) return wsBase;
-        }
-        if (!isSyntheticOrUuidPid(rawPid)) {
-          const normPid = normalizeWaitqProjectId(rawPid);
-          if (normPid) return normPid;
-        }
-        return '';
       }
       if (snap && String(snap.sessionId || '').trim() === targetId) {
-        const snapProjName = normalizeWaitqProjectId(resolveConversationProjectName(snap));
-        if (snapProjName) return snapProjName;
-        const wsBase = normalizeWaitqProjectId(basenameFromPath(Array.isArray(snap.currentWorkspacePaths) ? snap.currentWorkspacePaths[0] : ''));
-        if (wsBase) return wsBase;
+        const snapName = resolveConversationProjectName(snap);
+        if (!isPlaceholderLabel(snapName)) displayCandidates.push(snapName);
+      }
+
+      for (const cand of displayCandidates) {
+        const normCand = normalizeWaitqProjectId(cand);
+        if (!normCand) continue;
+        const matchedKnown = knownProjects.find((kp) => {
+          if (!kp) return false;
+          if (kp.id === normCand) return true;
+          const t = String(kp.title || '').trim();
+          const m = t.match(/^([a-zA-Z0-9][a-zA-Z0-9._-]*)/);
+          const leadTok = m ? normalizeWaitqProjectId(m[1]) : '';
+          return Boolean(leadTok && leadTok === normCand);
+        });
+        if (matchedKnown?.id) return matchedKnown.id;
+        return normCand;
+      }
+
+      const rawPid = String(convRec?.projectId || '').trim();
+      if (rawPid && !isSyntheticOrUuidPid(rawPid)) {
+        const normPid = normalizeWaitqProjectId(rawPid);
+        if (normPid) return normPid;
       }
       return '';
+    }
+
+    function renderWaitqKnownProjectsAndHint() {
+      const datalist = $('waitq-known-projects');
+      const hintEl = $('waitq-input-hint');
+      const projInput = $('waitq-project-input');
+      const known = Array.isArray(waitqSummaryState?.knownProjects) ? waitqSummaryState.knownProjects : [];
+      if (datalist) {
+        datalist.innerHTML = known.map((kp) => {
+          const id = String(kp?.id || '').trim();
+          if (!id) return '';
+          const label = kp?.title ? (id + ' · ' + kp.title) : id;
+          return '<option value="' + esc(id) + '" label="' + esc(label) + '"></option>';
+        }).join('');
+      }
+      if (!hintEl || !projInput) return;
+      const projVal = normalizeWaitqProjectId(projInput.value || '');
+      if (!projVal) {
+        hintEl.hidden = true;
+        hintEl.textContent = '';
+        hintEl.className = 'waitq-input-hint';
+        return;
+      }
+      const kp = known.find((x) => x && x.id === projVal) || null;
+      const lockObj = waitqSummaryState?.locks?.[projVal] || null;
+      const holders = (Array.isArray(kp?.holders) && kp.holders.length) ? kp.holders : (Array.isArray(lockObj?.holders) ? lockObj.holders : []);
+      if (holders.length > 0 || kp?.locked) {
+        const h = holders[0];
+        hintEl.textContent = '当前锁被 ' + (h?.task || h?.agent || '其他任务') + ' 持有 · 入队后将保持等待直到释锁';
+        hintEl.className = 'waitq-input-hint is-locked';
+        hintEl.hidden = false;
+      } else if (kp?.lockExists || lockObj?.lockExists) {
+        hintEl.textContent = '已匹配项目锁 ' + projVal + '（当前空闲 · 将自动检测同仓活跃对话）';
+        hintEl.className = 'waitq-input-hint';
+        hintEl.hidden = false;
+      } else if (known.length > 0) {
+        hintEl.textContent = '未检测到 ' + projVal + '.lock，请确认是否与真实仓库锁 ID 一致';
+        hintEl.className = 'waitq-input-hint is-warn';
+        hintEl.hidden = false;
+      } else {
+        hintEl.hidden = true;
+        hintEl.textContent = '';
+        hintEl.className = 'waitq-input-hint';
+      }
     }
 
     function syncWaitqProjectInputForCurrentConv(forceRebind, snapOverride) {
@@ -1690,6 +1857,7 @@
       if (canEnqueueCurrent) {
         syncWaitqProjectInputForCurrentConv(false);
       }
+      renderWaitqKnownProjectsAndHint();
 
       const items = Array.isArray(waitqSummaryState?.items) ? waitqSummaryState.items : [];
       if (!items.length) {
@@ -1697,9 +1865,18 @@
         return;
       }
       body.innerHTML = items.map((it) => {
-        const stLabel = it.status === 'claimed' ? '续跑中' : '等待锁释放';
+        const requeuedN = Number(it.requeuedCount || 0);
+        const stLabel = it.status === 'claimed'
+          ? '续跑中'
+          : (requeuedN > 0 ? ('撞锁已重排(' + requeuedN + ') · 等待锁释放') : '等待锁释放');
         const holder = Array.isArray(it.lockHolders) && it.lockHolders.length ? it.lockHolders[0] : null;
-        const holderHint = holder ? ('当前持锁: ' + esc(holder.task || holder.agent)) : (it.blockedByTask ? ('阻塞任务: ' + esc(it.blockedByTask)) : '等待放行');
+        const holderHint = holder
+          ? ('当前持锁: ' + esc(holder.task || holder.agent))
+          : (it.peerBlockedTitle
+              ? ('同仓活跃对话: ' + esc(it.peerBlockedTitle))
+              : (it.lockExists === false
+                  ? '未检测到锁文件'
+                  : (it.blockedByTask ? ('阻塞任务: ' + esc(it.blockedByTask)) : '等待放行')));
         const remText = formatWaitqRemaining(it.expiresAt);
         const canAct = it.status === 'waiting';
         return '<div class="waitq-card ' + (canAct ? 'is-waiting' : '') + '">'
@@ -1801,12 +1978,15 @@
     }
 
     function syncWaitqStateFromSnapshot(snap) {
-      syncWaitqProjectInputForCurrentConv(false, snap);
       const wSum = snap?.waitQueueSummary;
-      if (!wSum || typeof wSum !== 'object') return;
-      if (waitqToggleInflight) return;
-      applyLatestWaitqSummary(wSum, { renderPanel: false });
+      if (wSum && typeof wSum === 'object' && !waitqToggleInflight) {
+        applyLatestWaitqSummary(wSum, { renderPanel: false });
+      }
+      syncWaitqProjectInputForCurrentConv(false, snap);
       if (waitqPanelOpen) {
+        if (wSum && typeof wSum === 'object' && !waitqToggleInflight) {
+          renderWaitqKnownProjectsAndHint();
+        }
         void refreshWaitqPanel({ quiet: true });
       }
     }
@@ -1826,6 +2006,7 @@
       if (!curSid || curSid === '__new__') return;
       waitqBoundConvId = curSid;
       waitqProjectInputByConv.set(curSid, String(e?.target?.value ?? ''));
+      renderWaitqKnownProjectsAndHint();
     });
     $('waitq-project-input')?.addEventListener('blur', () => {
       const curSid = String(selectedConversationId || latestSnap?.sessionId || '').trim();
@@ -1835,6 +2016,7 @@
         waitqProjectInputByConv.delete(curSid);
         syncWaitqProjectInputForCurrentConv(true);
       }
+      renderWaitqKnownProjectsAndHint();
     });
     $('waitq-toggle-btn')?.addEventListener('click', async () => {
       const nextPaused = Boolean(waitqSummaryState?.enabled && !waitqSummaryState?.paused);
@@ -1844,12 +2026,14 @@
       syncWaitqProjectInputForCurrentConv(false);
       const curSid = String(selectedConversationId || latestSnap?.sessionId || '').trim();
       const proj = String($('waitq-project-input')?.value || '').trim();
-      if (!curSid || curSid === '__new__' || !proj) {
+      if (!curSid || curSid === '__new__' || (!proj && !resolveWaitqWorkspacePathsForConv(curSid, latestSnap).length)) {
         showToast('请先打开具体对话并填写项目 ID');
         return;
       }
       const convRec = resolveWaitqConvRecord(curSid, latestSnap);
       const convTitle = String(convRec?.title || (latestSnap?.sessionId === curSid ? latestSnap?.title : '') || '').trim();
+      const wsPaths = resolveWaitqWorkspacePathsForConv(curSid, latestSnap);
+      const projectSource = (curSid && waitqProjectInputByConv.has(curSid)) ? 'manual' : 'auto';
       try {
         const res = await fetchWithTimeout((apiBase || '') + '/api/waitq/enqueue', {
           method: 'POST',
@@ -1857,7 +2041,11 @@
           body: JSON.stringify({
             project: proj,
             conversationId: curSid,
-            title: convTitle
+            title: convTitle,
+            repo: wsPaths[0] || '',
+            workspacePaths: wsPaths,
+            projectId: String(convRec?.projectId || '').trim(),
+            projectSource
           })
         }, 6000);
         const data = await res.json().catch(() => null);
@@ -1865,7 +2053,18 @@
           showToast(humanizeRemoteError(data?.error, '加入等锁队列失败'));
           return;
         }
-        showToast('已加入等锁续跑队列');
+        const resolvedProj = String(data?.resolvedProject || data?.item?.project || proj).trim();
+        if (resolvedProj && resolvedProj !== proj) {
+          const inp = $('waitq-project-input');
+          if (inp) inp.value = resolvedProj;
+          if (curSid && curSid !== '__new__') {
+            waitqBoundConvId = curSid;
+            waitqProjectInputByConv.set(curSid, resolvedProj);
+          }
+          showToast('已按仓库自动映射为 ' + resolvedProj + ' 并加入等锁队列');
+        } else {
+          showToast('已加入等锁续跑队列');
+        }
         await refreshWaitqPanel({ quiet: true });
       } catch (err) {
         showToast(humanizeRemoteError(err?.message, '加入等锁队列失败'));
@@ -1924,7 +2123,8 @@
           const inputUnchanged = mainInputEditRev === origMainInputRev && ta.value === origRawValue;
           if (sameConv && inputUnchanged) {
             ta.value = '';
-            ta.style.height = 'auto';
+            if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight({ force: true });
+            else ta.style.height = 'auto';
             syncSendButtonUI();
           }
           if (getDraftRevForConv(origDraftConvId) === origDraftRev && loadDraftForConv(origDraftConvId) === origRawValue && (!sameConv || inputUnchanged)) {
@@ -2023,6 +2223,7 @@
           sentMainInputRev
         });
         if (r?.ok) {
+          if (typeof clearRecalledMessageNotice === 'function') clearRecalledMessageNotice(sendConvId);
           bumpConvAttachEpoch(sendConvKey);
           attachmentsByConv.delete(sendConvKey);
           if (sentQuoteSnapshot) {
@@ -2055,9 +2256,13 @@
             renderAttachHintStrip();
             if (inputUnchanged) {
               ta.value = '';
-              ta.style.height = 'auto';
-              const maxH = isDesktopLayout() ? 180 : 112;
-              ta.style.height = Math.min(maxH, Math.max(28, ta.scrollHeight)) + 'px';
+              if (typeof syncComposerTextareaHeight === 'function') {
+                syncComposerTextareaHeight({ force: true });
+              } else {
+                ta.style.height = 'auto';
+                const maxH = isDesktopLayout() ? 180 : 112;
+                ta.style.height = Math.min(maxH, Math.max(28, ta.scrollHeight)) + 'px';
+              }
             }
           }
           const stripClientMediaSuffix = (s) => {

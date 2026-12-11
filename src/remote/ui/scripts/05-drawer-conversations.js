@@ -1068,9 +1068,23 @@
       snapshotInflight = true;
       const mySeq = ++snapshotSeq;
       const fetchStartEpoch = ++clientSyncEpoch;
+      const reqConvIdAtFetch = selectedConversationId;
+      const reqNavSeqAtFetch = typeof lastNavActionSeq === 'number' ? lastNavActionSeq : 0;
       const qs = [];
       if (currentTargetId) qs.push('targetId=' + encodeURIComponent(currentTargetId));
-      if (selectedConversationId) qs.push('conversationId=' + encodeURIComponent(selectedConversationId));
+      if (reqConvIdAtFetch) qs.push('conversationId=' + encodeURIComponent(reqConvIdAtFetch));
+      if (reqNavSeqAtFetch > 0) qs.push('clientNavSeq=' + encodeURIComponent(String(reqNavSeqAtFetch)));
+      if (reqConvIdAtFetch === '__new__') {
+        const dMeta = typeof loadNewDraftMeta === 'function' ? loadNewDraftMeta() : null;
+        const dPid = String(dMeta?.projectId || (typeof selectedProjectId === 'string' ? selectedProjectId : '') || '').trim();
+        const dName = String(dMeta?.projectName || (typeof selectedProjectFallbackName === 'string' ? selectedProjectFallbackName : '') || '').trim();
+        if (dPid) {
+          qs.push('draftProjectId=' + encodeURIComponent(dPid));
+        } else if (dMeta?.blankWorkspace || selectedProjectId === '') {
+          qs.push('draftBlank=1');
+        }
+        if (dName) qs.push('draftProjectName=' + encodeURIComponent(dName));
+      }
       const q = qs.length ? '?' + qs.join('&') : '';
       const doFetch = () => {
         if (activeSnapAbort) { try { activeSnapAbort.abort(); } catch {} }
@@ -1087,7 +1101,7 @@
         if (mySeq === snapshotSeq) {
           snapshotFailStreak = 0;
           pendingFastRetryMs = 0;
-          renderSnapshot(data, { reqStartEpoch: fetchStartEpoch });
+          renderSnapshot(data, { reqStartEpoch: fetchStartEpoch, requestedConvId: reqConvIdAtFetch });
         }
       } catch (err) {
         if (mySeq !== snapshotSeq) return;
@@ -1142,7 +1156,7 @@
               if (mySeq === snapshotSeq) {
                 snapshotFailStreak = 0;
                 pendingFastRetryMs = 0;
-                renderSnapshot(retryData, { reqStartEpoch: fetchStartEpoch });
+                renderSnapshot(retryData, { reqStartEpoch: fetchStartEpoch, requestedConvId: reqConvIdAtFetch });
               }
               return;
             } catch {}
@@ -1602,8 +1616,13 @@
           const selId = String(r.actionResult?.selectedModelId || opt.modelId || '').trim();
           const pId = String(r.actionResult?.plannerModelId || opt.plannerModelId || '').trim();
           const pVal = Number(r.actionResult?.plannerValue || opt.plannerValue || 0);
+          const activeModelLockConvId = String(
+            (typeof selectedConversationId === 'string' ? selectedConversationId : '') ||
+            (latestSnap?.isNewConversation ? '__new__' : (latestSnap?.activeConversationId || latestSnap?.sessionId || ''))
+          );
           recentModelSwitchLock = nextModelTitle
             ? {
+                conversationId: activeModelLockConvId,
                 model: nextModelTitle,
                 selectedModelId: selId,
                 orchestrator: Boolean(opt.orchestrator),

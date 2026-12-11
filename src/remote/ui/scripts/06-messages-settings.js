@@ -5,6 +5,234 @@
     const openThoughtIdxSet = new Set();
     const foldStateMap = new Map();
     const clientConvSnapCache = new Map();
+    let activeInlineEditState = null;
+    let msgRevertSubmitting = false;
+    const INLINE_EDIT_RECOVERY_KEY = 'ag_remote_inline_edit_recovery';
+    const SOFT_RECALLED_MSGS_KEY = 'ag_remote_soft_recalled_msgs_v1';
+    const recalledNoticeByConv = new Map();
+    const EDIT_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
+    const RECALL_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7v6h6"></path><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path></svg>';
+
+    function readSoftRecalledMap() {
+      try {
+        const raw = localStorage.getItem(SOFT_RECALLED_MSGS_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function writeSoftRecalledMap(mapObj) {
+      try {
+        const keys = Object.keys(mapObj || {});
+        if (!keys.length) {
+          localStorage.removeItem(SOFT_RECALLED_MSGS_KEY);
+          return;
+        }
+        const trimmed = {};
+        const keepKeys = keys.slice(-32);
+        for (const k of keepKeys) {
+          if (Array.isArray(mapObj[k]) && mapObj[k].length) {
+            trimmed[k] = mapObj[k].slice(-20);
+          }
+        }
+        if (Object.keys(trimmed).length) {
+          localStorage.setItem(SOFT_RECALLED_MSGS_KEY, JSON.stringify(trimmed));
+        } else {
+          localStorage.removeItem(SOFT_RECALLED_MSGS_KEY);
+        }
+      } catch {}
+    }
+
+    function recordSoftRecalledMessage(convId, stepIndex, origText) {
+      const cid = String(convId || '').trim();
+      const sIdx = parseNonNegativeInt(stepIndex);
+      if (!cid || cid === '__new__' || sIdx === null) return;
+      const cleanText = String(origText || '');
+      const mapObj = readSoftRecalledMap();
+      const list = Array.isArray(mapObj[cid]) ? mapObj[cid] : [];
+      const prefix = cleanText.slice(0, 80);
+      const filtered = list.filter((it) => !(it && parseNonNegativeInt(it.stepIndex) === sIdx && String(it.textPrefix || '') === prefix));
+      filtered.push({
+        stepIndex: sIdx,
+        textPrefix: prefix,
+        textLen: cleanText.length,
+        hiddenAt: Date.now()
+      });
+      mapObj[cid] = filtered.slice(-20);
+      writeSoftRecalledMap(mapObj);
+    }
+
+    function pruneSoftRecalledFromStep(convId, fromStepIndex) {
+      const cid = String(convId || '').trim();
+      const fromIdx = parseNonNegativeInt(fromStepIndex);
+      if (!cid || fromIdx === null) return;
+      const mapObj = readSoftRecalledMap();
+      const list = Array.isArray(mapObj[cid]) ? mapObj[cid] : null;
+      if (!list || !list.length) return;
+      const kept = list.filter((it) => {
+        const si = parseNonNegativeInt(it?.stepIndex);
+        return si !== null && si < fromIdx;
+      });
+      if (kept.length) mapObj[cid] = kept;
+      else delete mapObj[cid];
+      writeSoftRecalledMap(mapObj);
+    }
+
+    function isMessageSoftRecalled(convId, m) {
+      if (!m || m.role !== 'user') return false;
+      const cid = String(convId || activeMsgSessionId || '').trim();
+      if (!cid || cid === '__new__') return false;
+      const sIdx = parseNonNegativeInt(m.stepIndex);
+      if (sIdx === null) return false;
+      const mapObj = readSoftRecalledMap();
+      const list = Array.isArray(mapObj[cid]) ? mapObj[cid] : null;
+      if (!list || !list.length) return false;
+      const msgText = resolveCopyableMessageText(m);
+      return list.some((rec) => {
+        if (!rec || parseNonNegativeInt(rec.stepIndex) !== sIdx) return false;
+        const recLen = Number(rec.textLen || 0);
+        if (recLen > 0) {
+          return msgText.length === recLen && msgText.slice(0, 80) === String(rec.textPrefix || '');
+        }
+        return msgText.length === 0;
+      });
+    }
+
+    function isTailIsolatedUserMessage(convId, msgIdx, stepIdx) {
+      const cid = String(convId || activeMsgSessionId || '').trim();
+      const ordered = getOrderedSessionMessages().filter((x) => !isMessageSoftRecalled(cid, x));
+      if (!ordered.length) return false;
+      let targetPos = -1;
+      for (let i = ordered.length - 1; i >= 0; i--) {
+        const cur = ordered[i];
+        if (!cur || cur.role !== 'user') continue;
+        if (
+          (msgIdx !== null && Number(cur.msgIndex) === Number(msgIdx)) ||
+          (stepIdx !== null && parseNonNegativeInt(cur.stepIndex) === Number(stepIdx))
+        ) {
+          targetPos = i;
+          break;
+        }
+      }
+      if (targetPos < 0) return false;
+      for (let j = targetPos + 1; j < ordered.length; j++) {
+        const after = ordered[j];
+        if (after && (after.role === 'assistant' || after.role === 'user')) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function setRecalledMessageNotice(convId, info) {
+      const cid = String(convId || activeMsgSessionId || '').trim();
+      if (!cid || cid === '__new__' || !info || typeof info !== 'object') return;
+      const visibleAfter = getOrderedSessionMessages().filter((m) => !isMessageSoftRecalled(cid, m));
+      recalledNoticeByConv.set(cid, {
+        convId: cid,
+        stepIdx: parseNonNegativeInt(info.stepIdx),
+        origText: String(info.origText || ''),
+        mode: info.mode === 'soft' ? 'soft' : 'real',
+        overwriteArmed: false,
+        msgCountAfter: visibleAfter.length,
+        at: Date.now()
+      });
+    }
+
+    function clearRecalledMessageNotice(convId, opts = {}) {
+      const cid = String(convId || activeMsgSessionId || selectedConversationId || '').trim();
+      if (cid) recalledNoticeByConv.delete(cid);
+      if (opts.rerender && latestSnap && typeof renderMessagesView === 'function') {
+        renderMessagesView(latestSnap, { preserveAnchor: true });
+      }
+    }
+
+    function handleRecalledNoticeReedit(convId) {
+      const cid = String(convId || activeMsgSessionId || selectedConversationId || '').trim();
+      const notice = cid ? recalledNoticeByConv.get(cid) : null;
+      if (!notice || !notice.origText) {
+        clearRecalledMessageNotice(cid, { rerender: true });
+        return;
+      }
+      const curSid = String(selectedConversationId || activeMsgSessionId || '').trim();
+      if (curSid && curSid !== cid) return;
+      if (typeof ta === 'undefined' || !ta) return;
+      const curVal = String(ta.value || '').trim();
+      if (curVal && curVal !== notice.origText.trim() && !notice.overwriteArmed) {
+        notice.overwriteArmed = true;
+        if (latestSnap && typeof renderMessagesView === 'function') {
+          renderMessagesView(latestSnap, { preserveAnchor: true });
+        }
+        showToast('输入框已有草稿，再点一次「确认替换草稿」将替换为撤回内容');
+        return;
+      }
+      ta.value = notice.origText;
+      if (typeof saveDraftForConv === 'function') saveDraftForConv(cid, notice.origText);
+      if (typeof autoGrow === 'function') autoGrow();
+      if (typeof syncSendButtonUI === 'function') syncSendButtonUI();
+      try {
+        ta.focus();
+        const len = ta.value.length;
+        ta.setSelectionRange?.(len, len);
+      } catch {}
+      recalledNoticeByConv.delete(cid);
+      if (latestSnap && typeof renderMessagesView === 'function') {
+        renderMessagesView(latestSnap, { preserveAnchor: true });
+      }
+      showToast('已将撤回内容放回输入框');
+    }
+
+    function renderRecalledNoticeHtml(convId) {
+      const cid = String(convId || activeMsgSessionId || '').trim();
+      const notice = cid ? recalledNoticeByConv.get(cid) : null;
+      if (!notice) return '';
+      const isSoft = notice.mode === 'soft';
+      const hasOrig = Boolean(notice.origText && notice.origText.trim());
+      const tagHtml = isSoft
+        ? '<span class="msg-recalled-tag" title="Antigravity 底层暂不支持删除末尾无回复中断步，已在当前视图隐藏">本地隐藏</span>'
+        : '';
+      const reeditLabel = notice.overwriteArmed ? '确认替换草稿' : '重新编辑';
+      const reeditHtml = hasOrig
+        ? '<button type="button" class="msg-recalled-reedit-btn' + (notice.overwriteArmed ? ' is-armed' : '') + '" data-recalled-conv="' + esc(cid) + '">' + esc(reeditLabel) + '</button>'
+        : '';
+      return '<div class="msg-recalled-notice' + (isSoft ? ' is-soft' : '') + '" data-recalled-conv="' + esc(cid) + '" role="status">' +
+        '<span class="msg-recalled-text">已撤回一条消息</span>' +
+        tagHtml +
+        reeditHtml +
+        '<button type="button" class="msg-recalled-dismiss-btn" data-recalled-conv="' + esc(cid) + '" aria-label="忽略撤回提示" title="关闭">✕</button>' +
+      '</div>';
+    }
+
+    function isCurrentConvArchivedForActions(snap) {
+      const s = snap || latestSnap;
+      if (!s || s.isNewConversation) return true;
+      if (s.isArchived || s.archived || s.isArchivedConversation) return true;
+      const sid = String(s.sessionId || s.activeConversationId || activeMsgSessionId || '').trim();
+      if (!sid || sid === '__new__') return true;
+      if (typeof archivedConvsCache !== 'undefined' && Array.isArray(archivedConvsCache) && archivedConvsCache.some((x) => x && x.id === sid)) return true;
+      const conv = Array.isArray(s.conversations) ? s.conversations.find((c) => c && c.id === sid) : null;
+      return Boolean(conv && conv.archived === true);
+    }
+
+    function resetMessageCacheAfterRevert(convId, fromStepIndex) {
+      const cid = String(convId || activeMsgSessionId || '').trim();
+      if (cid) {
+        clientConvSnapCache.delete(cid);
+        if (fromStepIndex !== undefined && fromStepIndex !== null) {
+          pruneSoftRecalledFromStep(cid, fromStepIndex);
+        }
+      }
+      msgCacheEpoch += 1;
+      sessionMsgsByIndex.clear();
+      openThoughtIdxSet.clear();
+      foldStateMap.clear();
+      loadingEarlierMsgs = false;
+      backfillingMsgGaps = false;
+      if (msgEl) msgEl.dataset.lastHtml = '';
+    }
     const MAX_CLIENT_CONV_SNAP_CACHE = 10;
     const GLOBAL_LIVE_SNAP_KEYS = [
       'serverBootId', 'serverBootAt', 'snapSeq', 'currentTargetId', 'windows',
@@ -480,7 +708,61 @@
           btn._copyResetTimer = null;
         }
       });
-      msgEl.querySelectorAll('.msg-actions, .code-copy-bar').forEach((el) => el.remove());
+      msgEl.querySelectorAll('.msg-actions, .code-copy-bar, .msg-inline-edit-box').forEach((el) => el.remove());
+    }
+
+    function buildUserMsgActionBar(idx, m, copyTxt, archivedConv) {
+      const stepIdx = parseNonNegativeInt(m?.stepIndex);
+      const curSessId = typeof activeMsgSessionId !== 'undefined' ? activeMsgSessionId : '';
+      const canEditOrRecall = Boolean(
+        idx !== null &&
+        stepIdx !== null &&
+        !archivedConv &&
+        curSessId &&
+        curSessId !== '__new__'
+      );
+      if (!copyTxt && !canEditOrRecall) return null;
+      const bar = document.createElement('div');
+      bar.className = 'msg-actions is-user';
+      if (copyTxt) {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'msg-copy-btn';
+        if (idx !== null) {
+          copyBtn.dataset.msgCopyIdx = String(idx);
+          copyBtn.setAttribute('data-msg-copy-idx', String(idx));
+        }
+        copyBtn.setAttribute('aria-label', '复制消息');
+        copyBtn.innerHTML = COPY_ICON_SVG + '<span>复制</span>';
+        bar.appendChild(copyBtn);
+      }
+      if (canEditOrRecall) {
+        if (copyTxt) {
+          const editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'msg-edit-btn';
+          editBtn.dataset.msgEditIdx = String(idx);
+          editBtn.dataset.stepIdx = String(stepIdx);
+          editBtn.setAttribute('data-msg-edit-idx', String(idx));
+          editBtn.setAttribute('data-step-idx', String(stepIdx));
+          editBtn.setAttribute('aria-label', '编辑重发');
+          editBtn.title = '编辑并重发（默认仅撤回对话，保留本地代码改动）';
+          editBtn.innerHTML = EDIT_ICON_SVG + '<span>编辑重发</span>';
+          bar.appendChild(editBtn);
+        }
+        const recallBtn = document.createElement('button');
+        recallBtn.type = 'button';
+        recallBtn.className = 'msg-recall-btn';
+        recallBtn.dataset.msgRecallIdx = String(idx);
+        recallBtn.dataset.stepIdx = String(stepIdx);
+        recallBtn.setAttribute('data-msg-recall-idx', String(idx));
+        recallBtn.setAttribute('data-step-idx', String(stepIdx));
+        recallBtn.setAttribute('aria-label', '撤回消息');
+        recallBtn.title = '撤回此条消息及后续对话记录（默认保留本地代码改动）';
+        recallBtn.innerHTML = RECALL_ICON_SVG + '<span>撤回</span>';
+        bar.appendChild(recallBtn);
+      }
+      return bar;
     }
 
     function attachMobileCopyActions() {
@@ -522,30 +804,699 @@
         aEl.appendChild(bar);
       });
 
+      const snapRef = typeof latestSnap !== 'undefined' ? latestSnap : null;
+      const archivedConv = typeof isCurrentConvArchivedForActions === 'function'
+        ? isCurrentConvArchivedForActions(snapRef)
+        : Boolean(snapRef && (snapRef.isNewConversation || snapRef.isArchived || snapRef.archived));
       msgEl.querySelectorAll('.msg.user').forEach((uEl) => {
         if (!uEl.classList?.contains('user')) return;
         const group = uEl.closest?.('.msg-user-group');
         const idx = parseNonNegativeInt(uEl.dataset?.msgIdx ?? uEl.getAttribute?.('data-msg-idx') ?? group?.dataset?.msgIdx ?? group?.getAttribute?.('data-msg-idx'));
         const m = idx !== null ? sessionMsgsByIndex.get(idx) : null;
         const copyTxt = m ? resolveCopyableMessageText(m) : String(uEl.textContent || '').trim();
-        if (!copyTxt) return;
+        const bar = buildUserMsgActionBar(idx, m, copyTxt, archivedConv);
+        if (!bar) return;
         const nextEl = uEl.nextElementSibling;
         const anchor = (nextEl && nextEl.classList?.contains('fold-bar')) ? nextEl : uEl;
         if (!anchor.parentElement) return;
-        const bar = document.createElement('div');
-        bar.className = 'msg-actions is-user';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'msg-copy-btn';
-        if (idx !== null) {
-          btn.dataset.msgCopyIdx = String(idx);
-          btn.setAttribute('data-msg-copy-idx', String(idx));
-        }
-        btn.setAttribute('aria-label', '复制消息');
-        btn.innerHTML = COPY_ICON_SVG + '<span>复制</span>';
-        bar.appendChild(btn);
         anchor.parentElement.insertBefore(bar, anchor.nextSibling || null);
       });
+
+      msgEl.querySelectorAll('.msg-user-group').forEach((group) => {
+        if (group.querySelector('.msg.user') || group.querySelector('.msg-actions.is-user')) return;
+        const idx = parseNonNegativeInt(group.dataset?.msgIdx ?? group.getAttribute?.('data-msg-idx'));
+        const m = idx !== null ? sessionMsgsByIndex.get(idx) : null;
+        const copyTxt = m ? resolveCopyableMessageText(m) : '';
+        const bar = buildUserMsgActionBar(idx, m, copyTxt, archivedConv);
+        if (bar) group.appendChild(bar);
+      });
+    }
+
+    function closeInlineMsgEditBox(force = false) {
+      if (msgRevertSubmitting && !force) return;
+      activeInlineEditState = null;
+      msgEl?.querySelectorAll?.('.msg-inline-edit-box')?.forEach?.((el) => el.remove());
+    }
+
+    function readInlineEditRecovery() {
+      try {
+        const raw = sessionStorage?.getItem?.(INLINE_EDIT_RECOVERY_KEY);
+        if (!raw) return null;
+        const trimmed = String(raw).trim();
+        if (!trimmed) return null;
+        if (trimmed.startsWith('{')) {
+          const parsed = JSON.parse(trimmed);
+          const text = String(parsed?.text || '').trim();
+          const convId = String(parsed?.convId || '').trim();
+          return text ? { convId, text } : null;
+        }
+        return { convId: '', text: String(raw) };
+      } catch {
+        return null;
+      }
+    }
+
+    function saveInlineEditRecovery(convId, text) {
+      try {
+        if (!text) return;
+        sessionStorage?.setItem?.(INLINE_EDIT_RECOVERY_KEY, JSON.stringify({
+          convId: String(convId || '').trim(),
+          text: String(text),
+          at: Date.now()
+        }));
+      } catch {}
+    }
+
+    function clearInlineEditRecovery() {
+      try { sessionStorage?.removeItem?.(INLINE_EDIT_RECOVERY_KEY); } catch {}
+    }
+
+    function hideInlineEditRecoveryBanner() {
+      const existing = typeof $ === 'function'
+        ? $('msg-edit-recovery-banner')
+        : document.getElementById?.('msg-edit-recovery-banner');
+      const hadClass = Boolean(document.body?.classList?.contains?.('has-recovery-banner'));
+      if (!existing && !hadClass) return;
+      if (existing && typeof existing.remove === 'function') existing.remove();
+      document.body?.classList?.remove?.('has-recovery-banner');
+      if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight();
+    }
+
+    function showInlineEditRecoveryBanner(text, convId) {
+      const recoveryText = String(text || '');
+      if (!recoveryText.trim()) return;
+      hideInlineEditRecoveryBanner();
+      const dock = document.querySelector?.('.composer-dock') || msgEl?.parentElement || document.body;
+      if (!dock) return;
+      document.body?.classList?.add?.('has-recovery-banner');
+      const banner = document.createElement('div');
+      banner.id = 'msg-edit-recovery-banner';
+      banner.className = 'msg-edit-recovery-banner';
+      banner.setAttribute('role', 'region');
+      banner.setAttribute('aria-label', '编辑草稿恢复提示');
+      banner.dataset.recoveryConvId = String(convId || '');
+
+      const head = document.createElement('div');
+      head.className = 'msg-edit-recovery-head';
+      head.textContent = '旧对话已撤回，但自动重发失败。请填入输入框或复制保存内容以免丢失：';
+
+      const preview = document.createElement('div');
+      preview.className = 'msg-edit-recovery-preview';
+      preview.textContent = recoveryText;
+
+      const acts = document.createElement('div');
+      acts.className = 'msg-edit-recovery-acts';
+
+      const fillBtn = document.createElement('button');
+      fillBtn.type = 'button';
+      fillBtn.className = 'conv-btn-primary msg-edit-recovery-fill';
+      fillBtn.textContent = '填入输入框';
+      fillBtn.addEventListener('click', () => {
+        if (typeof ta !== 'undefined' && ta) {
+          const cur = String(ta.value || '');
+          ta.value = cur.trim() ? (cur.trimEnd() + '\n\n' + recoveryText) : recoveryText;
+          if (typeof autoGrow === 'function') autoGrow();
+          try { ta.focus(); } catch {}
+        }
+        clearInlineEditRecovery();
+        hideInlineEditRecoveryBanner();
+        showToast('已将编辑内容填入输入框');
+      });
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'conv-btn-ghost msg-edit-recovery-copy';
+      copyBtn.textContent = '复制内容';
+      copyBtn.addEventListener('click', async () => {
+        const ok = typeof copyTextToClipboard === 'function' ? await copyTextToClipboard(recoveryText) : false;
+        if (ok) {
+          clearInlineEditRecovery();
+          hideInlineEditRecoveryBanner();
+          showToast('已复制到剪贴板');
+        } else {
+          showToast('复制受限，请直接点击「填入输入框」或手动复制上方内容');
+        }
+      });
+
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'conv-btn-ghost msg-edit-recovery-dismiss';
+      dismissBtn.textContent = '关闭';
+      dismissBtn.addEventListener('click', () => {
+        clearInlineEditRecovery();
+        hideInlineEditRecoveryBanner();
+      });
+
+      acts.appendChild(fillBtn);
+      acts.appendChild(copyBtn);
+      acts.appendChild(dismissBtn);
+      banner.appendChild(head);
+      banner.appendChild(preview);
+      banner.appendChild(acts);
+
+      const quoteBar = typeof $ === 'function' ? $('quote-bar') : document.getElementById?.('quote-bar');
+      if (quoteBar && quoteBar.parentElement === dock && typeof dock.insertBefore === 'function') {
+        dock.insertBefore(banner, quoteBar);
+      } else {
+        dock.appendChild(banner);
+      }
+      if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight();
+      if (msgEl && stickBottom) {
+        msgEl.scrollTop = msgEl.scrollHeight;
+        programmaticScrollTop = msgEl.scrollTop;
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            if (!msgEl || !stickBottom) return;
+            msgEl.scrollTop = msgEl.scrollHeight;
+            programmaticScrollTop = msgEl.scrollTop;
+          });
+        }
+      }
+    }
+
+    function syncInlineEditRecoveryFromStorage() {
+      if (msgRevertSubmitting) return;
+      const rec = readInlineEditRecovery();
+      if (!rec) {
+        hideInlineEditRecoveryBanner();
+        return;
+      }
+      const curSid = String(activeMsgSessionId || selectedConversationId || '').trim();
+      if (rec.convId && (!curSid || curSid === '__new__' || rec.convId !== curSid)) {
+        hideInlineEditRecoveryBanner();
+        return;
+      }
+      const existing = typeof $ === 'function'
+        ? $('msg-edit-recovery-banner')
+        : document.getElementById?.('msg-edit-recovery-banner');
+      if (existing && existing.querySelector?.('.msg-edit-recovery-preview')?.textContent === rec.text) {
+        return;
+      }
+      showInlineEditRecoveryBanner(rec.text, rec.convId);
+    }
+
+    async function submitInlineMsgEdit() {
+      const st = activeInlineEditState;
+      if (!st || msgRevertSubmitting) return;
+      const nextText = String(st.draftText || '').trim();
+      if (!nextText) {
+        st.errorText = '消息内容不能为空';
+        syncActiveInlineEditMount(true);
+        return;
+      }
+      if (latestSnap?.busy) {
+        st.errorText = '智能体正在生成中，请先停止生成或等当前回复结束后再编辑重发';
+        syncActiveInlineEditMount(false);
+        return;
+      }
+      const curSid = String(selectedConversationId || activeMsgSessionId || '').trim();
+      if (st.convId && curSid && curSid !== st.convId) {
+        st.errorText = '当前已切换到其他会话，为防止误撤回已中止操作';
+        syncActiveInlineEditMount(false);
+        return;
+      }
+      if (!st.conversationOnly && !st.dangerArmed) {
+        st.dangerArmed = true;
+        st.errorText = '警告：已取消「仅撤回对话」，确认后将连同此轮之后的本地文件修改一并回滚！请再次点击确认。';
+        syncActiveInlineEditMount(false);
+        return;
+      }
+      msgRevertSubmitting = true;
+      st.submitting = true;
+      st.errorText = '';
+      syncActiveInlineEditMount(false);
+      try {
+        saveInlineEditRecovery(st.convId, nextText);
+        const res = await apiAction({
+          action: 'edit-sent-message',
+          conversationId: st.convId,
+          stepIndex: st.stepIdx,
+          text: nextText,
+          conversationOnly: st.conversationOnly !== false,
+          confirmFileRollback: st.conversationOnly === false
+        }, { skipAutoRender: true });
+        if (res?.ok) {
+          clearInlineEditRecovery();
+          hideInlineEditRecoveryBanner();
+          activeInlineEditState = null;
+          resetMessageCacheAfterRevert(st.convId);
+          if (res.snapshot) {
+            renderSnapshot(res.snapshot, { advanceFloorOnApply: true });
+            invalidateInflightSnapshotPolls();
+          } else if (typeof fetchSnapshot === 'function') {
+            void fetchSnapshot({ manualRetry: true });
+          }
+          showToast('已撤回并重新发送');
+        } else if (res?.reverted) {
+          activeInlineEditState = null;
+          resetMessageCacheAfterRevert(st.convId);
+          if (res.snapshot) {
+            renderSnapshot(res.snapshot, { advanceFloorOnApply: true });
+            invalidateInflightSnapshotPolls();
+          } else if (typeof fetchSnapshot === 'function') {
+            void fetchSnapshot({ manualRetry: true });
+          }
+          const sameConv = String(selectedConversationId || activeMsgSessionId || '').trim() === st.convId;
+          if (sameConv && typeof ta !== 'undefined' && ta && !String(ta.value || '').trim()) {
+            ta.value = nextText;
+            if (typeof autoGrow === 'function') autoGrow();
+            try { ta.focus(); } catch {}
+            clearInlineEditRecovery();
+            hideInlineEditRecoveryBanner();
+            showToast(res?.error || '旧对话已撤回，但自动重发失败；修改内容已放回输入框');
+          } else {
+            const copied = typeof copyTextToClipboard === 'function' ? await copyTextToClipboard(nextText) : false;
+            if (copied) {
+              clearInlineEditRecovery();
+              hideInlineEditRecoveryBanner();
+              showToast('旧对话已撤回，但自动重发失败；修改内容已复制到剪贴板');
+            } else {
+              saveInlineEditRecovery(st.convId, nextText);
+              showInlineEditRecoveryBanner(nextText, st.convId);
+              showToast(res?.error || '旧对话已撤回，但自动重发失败；请通过下方恢复条取回修改内容');
+            }
+          }
+        } else {
+          clearInlineEditRecovery();
+          st.submitting = false;
+          st.errorText = String(res?.error || res?.actionResult?.error || '未能撤回该条消息，原对话记录和本地代码均未受影响，请稍后重试');
+          syncActiveInlineEditMount(false);
+        }
+      } catch (err) {
+        if (activeInlineEditState === st) {
+          st.submitting = false;
+          st.errorText = humanizeRemoteError(err?.message, '编辑重发请求失败，请检查电脑端连接后重试');
+          syncActiveInlineEditMount(false);
+        }
+      } finally {
+        msgRevertSubmitting = false;
+        if (activeInlineEditState === st) {
+          st.submitting = false;
+          syncActiveInlineEditMount(false);
+        }
+      }
+    }
+
+    function syncActiveInlineEditMount(restoreFocus) {
+      if (!msgEl || typeof msgEl.querySelectorAll !== 'function') return;
+      const st = activeInlineEditState;
+      if (!st) {
+        msgEl.querySelectorAll('.msg-inline-edit-box').forEach((el) => el.remove());
+        return;
+      }
+      const curSid = String(activeMsgSessionId || selectedConversationId || '').trim();
+      if (!curSid || curSid === '__new__' || curSid !== st.convId || isCurrentConvArchivedForActions(latestSnap)) {
+        msgEl.querySelectorAll('.msg-inline-edit-box').forEach((el) => el.remove());
+        if (!st.submitting) activeInlineEditState = null;
+        return;
+      }
+      const existingBox = msgEl.querySelector('.msg-inline-edit-box');
+      if (
+        existingBox &&
+        String(existingBox.dataset?.msgIdx ?? '') === String(st.msgIdx) &&
+        String(existingBox.dataset?.stepIdx ?? '') === String(st.stepIdx) &&
+        typeof existingBox._syncInlineEditUi === 'function'
+      ) {
+        existingBox._syncInlineEditUi();
+        return;
+      }
+      msgEl.querySelectorAll('.msg-inline-edit-box').forEach((el) => el.remove());
+      const targetEl = msgEl.querySelector('[data-msg-idx="' + st.msgIdx + '"]');
+      if (!targetEl) return;
+      let anchor = null;
+      if (targetEl.classList?.contains('msg-user-group')) {
+        anchor = targetEl.querySelector('.msg-actions.is-user') || targetEl.lastElementChild || targetEl;
+      } else {
+        let cur = targetEl.nextElementSibling;
+        while (cur && cur.classList?.contains('fold-bar')) cur = cur.nextElementSibling;
+        anchor = (cur && cur.classList?.contains('msg-actions') && cur.classList?.contains('is-user')) ? cur : targetEl;
+      }
+      if (!anchor || !anchor.parentElement) return;
+
+      const box = document.createElement('div');
+      box.className = 'msg-inline-edit-box';
+      box.dataset.msgIdx = String(st.msgIdx);
+      box.dataset.stepIdx = String(st.stepIdx);
+
+      const tip = document.createElement('div');
+      tip.className = 'msg-inline-edit-tip';
+      tip.textContent = '重发会撤回此条之后的全部对话记录，再按新内容重新生成（默认保留本地代码改动）';
+
+      const taEdit = document.createElement('textarea');
+      taEdit.className = 'msg-inline-edit-ta';
+      taEdit.rows = 3;
+      taEdit.setAttribute('aria-label', '编辑已发消息内容');
+      taEdit.value = st.draftText;
+      taEdit.disabled = Boolean(st.submitting);
+
+      const errEl = document.createElement('div');
+      errEl.className = 'msg-inline-edit-err' + (st.dangerArmed ? ' is-danger-warn' : '');
+      errEl.hidden = !st.errorText;
+      errEl.textContent = st.errorText || '';
+
+      const bar = document.createElement('div');
+      bar.className = 'msg-inline-edit-bar';
+
+      const optLbl = document.createElement('label');
+      optLbl.className = 'msg-inline-edit-opt';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'msg-inline-edit-chk';
+      chk.checked = st.conversationOnly !== false;
+      chk.disabled = Boolean(st.submitting);
+      const optSpan = document.createElement('span');
+      optSpan.textContent = '仅撤回对话记录，保留本地代码改动（取消勾选将同时回滚文件）';
+      optLbl.appendChild(chk);
+      optLbl.appendChild(optSpan);
+
+      const btns = document.createElement('div');
+      btns.className = 'msg-inline-edit-btns';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'conv-btn-ghost msg-inline-edit-cancel';
+      cancelBtn.textContent = '取消';
+      cancelBtn.disabled = Boolean(st.submitting);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'button';
+      submitBtn.className = (st.dangerArmed ? 'conv-btn-danger' : 'conv-btn-primary') + ' msg-inline-edit-submit';
+      submitBtn.textContent = st.submitting
+        ? '重发中…'
+        : (st.dangerArmed ? '确认同时回滚本地代码并重发' : '保存并重发');
+      submitBtn.disabled = Boolean(st.submitting);
+
+      const syncDangerUi = () => {
+        taEdit.disabled = Boolean(st.submitting);
+        chk.checked = st.conversationOnly !== false;
+        chk.disabled = Boolean(st.submitting);
+        cancelBtn.disabled = Boolean(st.submitting);
+        submitBtn.disabled = Boolean(st.submitting);
+        submitBtn.className = (st.dangerArmed ? 'conv-btn-danger' : 'conv-btn-primary') + ' msg-inline-edit-submit';
+        submitBtn.textContent = st.submitting
+          ? '重发中…'
+          : (st.dangerArmed ? '确认同时回滚本地代码并重发' : '保存并重发');
+        errEl.className = 'msg-inline-edit-err' + (st.dangerArmed ? ' is-danger-warn' : '');
+        errEl.hidden = !st.errorText;
+        errEl.textContent = st.errorText || '';
+      };
+      box._syncInlineEditUi = syncDangerUi;
+
+      taEdit.addEventListener('input', () => {
+        st.draftText = taEdit.value;
+        if (st.dangerArmed) {
+          st.dangerArmed = false;
+          if (st.errorText.includes('警告：')) st.errorText = '';
+          syncDangerUi();
+        } else if (st.errorText && !st.dangerArmed) {
+          st.errorText = '';
+          syncDangerUi();
+        }
+      });
+      taEdit.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeInlineMsgEditBox();
+        } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          void submitInlineMsgEdit();
+        }
+      });
+      chk.addEventListener('change', () => {
+        st.conversationOnly = Boolean(chk.checked);
+        if (st.conversationOnly && st.dangerArmed) {
+          st.dangerArmed = false;
+          if (st.errorText.includes('警告：')) st.errorText = '';
+          syncDangerUi();
+        }
+      });
+      cancelBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeInlineMsgEditBox();
+      });
+      submitBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void submitInlineMsgEdit();
+      });
+
+      btns.appendChild(cancelBtn);
+      btns.appendChild(submitBtn);
+      bar.appendChild(optLbl);
+      bar.appendChild(btns);
+      box.appendChild(tip);
+      box.appendChild(taEdit);
+      box.appendChild(errEl);
+      box.appendChild(bar);
+      anchor.parentElement.insertBefore(box, anchor.nextSibling || null);
+
+      if (restoreFocus) {
+        setTimeout(() => {
+          try {
+            taEdit.focus();
+            const len = taEdit.value.length;
+            const sPos = Number.isInteger(st.selStart) ? Math.min(len, st.selStart) : len;
+            const ePos = Number.isInteger(st.selEnd) ? Math.min(len, st.selEnd) : len;
+            taEdit.setSelectionRange(sPos, ePos);
+          } catch {}
+        }, 0);
+      }
+    }
+
+    function openInlineMsgEdit(msgIdx, stepIdxHint) {
+      if (latestSnap?.busy) {
+        showToast('智能体正在生成中，请先停止生成或等当前回复结束后再编辑重发');
+        return;
+      }
+      if (msgRevertSubmitting) {
+        showToast('正在处理上一条操作，请稍候…');
+        return;
+      }
+      if (isCurrentConvArchivedForActions(latestSnap)) {
+        showToast('已归档对话不支持编辑重发，请先恢复对话');
+        return;
+      }
+      const m = sessionMsgsByIndex.get(msgIdx);
+      const stepIdx = stepIdxHint !== null && stepIdxHint !== undefined ? stepIdxHint : parseNonNegativeInt(m?.stepIndex);
+      if (!m || stepIdx === null) {
+        showToast('该消息缺少步骤索引，暂不支持编辑重发');
+        return;
+      }
+      const convId = String(activeMsgSessionId || selectedConversationId || '').trim();
+      if (!convId || convId === '__new__') {
+        showToast('请先选择有效对话后再编辑重发');
+        return;
+      }
+      const origText = resolveCopyableMessageText(m);
+      activeInlineEditState = {
+        convId,
+        msgIdx,
+        stepIdx,
+        origText,
+        draftText: origText,
+        conversationOnly: true,
+        dangerArmed: false,
+        submitting: false,
+        errorText: '',
+        selStart: origText.length,
+        selEnd: origText.length
+      };
+      syncActiveInlineEditMount(true);
+      try {
+        msgEl.querySelector('.msg-inline-edit-box')?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      } catch {}
+    }
+
+    function openRecallMsgDialog(msgIdx, stepIdxHint) {
+      if (msgRevertSubmitting) {
+        showToast('正在处理上一条操作，请稍候…');
+        return;
+      }
+      if (isCurrentConvArchivedForActions(latestSnap)) {
+        showToast('已归档对话不支持撤回，请先恢复对话');
+        return;
+      }
+      const m = sessionMsgsByIndex.get(msgIdx);
+      const stepIdx = stepIdxHint !== null && stepIdxHint !== undefined ? stepIdxHint : parseNonNegativeInt(m?.stepIndex);
+      if (!m || stepIdx === null) {
+        showToast('该消息缺少步骤索引，暂不支持撤回');
+        return;
+      }
+      const convId = String(activeMsgSessionId || selectedConversationId || '').trim();
+      if (!convId || convId === '__new__') {
+        showToast('请先选择有效对话后再撤回');
+        return;
+      }
+      const isBusyNow = Boolean(latestSnap?.busy);
+      const origText = resolveCopyableMessageText(m);
+      const previewText = origText
+        ? (origText.length > 120 ? (origText.slice(0, 120) + '…') : origText)
+        : '（附件消息）';
+      const opened = typeof openConvDialogBackdrop === 'function' ? openConvDialogBackdrop('dialog') : null;
+      if (!opened) return;
+      const { bd, token } = opened;
+      bd.classList.remove('is-sheet-bottom');
+      const busyNoteHtml = isBusyNow
+        ? '<div class="conv-dialog-busy-note">当前对话正在生成中，确认撤回将先自动停止当前生成，再执行撤回。</div>'
+        : '';
+      const defaultConfirmLabel = isBusyNow ? '停止并撤回' : '确认撤回';
+      bd.innerHTML =
+        '<div class="conv-dialog-card" role="dialog" aria-modal="true" aria-label="撤回已发消息">' +
+          '<div class="conv-dialog-head">' +
+            '<div class="conv-dialog-title-row">' +
+              '<span class="conv-dialog-icon">' + RECALL_ICON_SVG + '</span>' +
+              '<h3 class="conv-dialog-title">撤回已发消息</h3>' +
+            '</div>' +
+            '<button class="conv-dialog-close" type="button" data-conv-dialog-close="1" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div class="conv-dialog-target">' +
+            '<div class="conv-dialog-target-title">' + esc(previewText) + '</div>' +
+            '<div class="conv-dialog-target-meta">步骤 #' + stepIdx + '</div>' +
+          '</div>' +
+          busyNoteHtml +
+          '<p class="conv-dialog-desc">撤回后将移除此条消息及之后的全部对话记录，并在底部保留「重新编辑」入口（不会自动覆盖输入框）。</p>' +
+          '<label class="conv-dialog-check">' +
+            '<input id="recall-conv-only-chk" type="checkbox" checked />' +
+            '<span>仅撤回对话记录，保留本地代码改动（取消勾选将同时回滚文件）</span>' +
+          '</label>' +
+          '<div id="recall-dialog-err" class="msg-inline-edit-err" hidden></div>' +
+          '<div class="conv-dialog-actions">' +
+            '<button class="conv-btn-ghost" type="button" data-conv-dialog-close="1">取消</button>' +
+            '<button id="recall-confirm-btn" class="conv-btn-primary" type="button">' + defaultConfirmLabel + '</button>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+
+      const card = bd.querySelector('.conv-dialog-card');
+      const chk = bd.querySelector('#recall-conv-only-chk');
+      const errEl = bd.querySelector('#recall-dialog-err');
+      const confirmBtn = bd.querySelector('#recall-confirm-btn');
+      const cancelBtn = bd.querySelector('.conv-dialog-actions .conv-btn-ghost');
+      const closeBtn = bd.querySelector('.conv-dialog-close');
+      let dangerArmed = false;
+
+      const resetDanger = () => {
+        dangerArmed = false;
+        card?.classList?.remove?.('is-danger');
+        if (confirmBtn) {
+          confirmBtn.className = 'conv-btn-primary';
+          confirmBtn.textContent = defaultConfirmLabel;
+        }
+        if (errEl) {
+          errEl.hidden = true;
+          errEl.classList.remove('is-danger-warn');
+          errEl.textContent = '';
+        }
+      };
+      chk?.addEventListener('change', () => {
+        if (chk.checked) resetDanger();
+      });
+
+      const submitRecall = async () => {
+        if (msgRevertSubmitting) return;
+        const conversationOnly = chk ? Boolean(chk.checked) : true;
+        if (!conversationOnly && !dangerArmed) {
+          dangerArmed = true;
+          card?.classList?.add?.('is-danger');
+          if (confirmBtn) {
+            confirmBtn.className = 'conv-btn-danger';
+            confirmBtn.textContent = isBusyNow ? '确认停止并同时回滚本地代码' : '确认同时回滚本地代码并撤回';
+          }
+          if (errEl) {
+            errEl.classList.add('is-danger-warn');
+            errEl.textContent = '警告：已取消「仅撤回对话」，确认后将连同此轮之后的本地文件修改一并回滚！请再次点击确认。';
+            errEl.hidden = false;
+          }
+          return;
+        }
+        const shouldStopFirst = Boolean(isBusyNow || latestSnap?.busy);
+        msgRevertSubmitting = true;
+        if (chk) chk.disabled = true;
+        if (cancelBtn) cancelBtn.disabled = true;
+        if (closeBtn) closeBtn.disabled = true;
+        if (confirmBtn) {
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = shouldStopFirst ? '停止并撤回中…' : '撤回中…';
+        }
+        if (errEl) errEl.hidden = true;
+        try {
+          const res = await apiAction({
+            action: 'revert-message',
+            conversationId: convId,
+            stepIndex: stepIdx,
+            conversationOnly,
+            confirmFileRollback: !conversationOnly,
+            ...(shouldStopFirst ? { stopBeforeRevert: true } : {})
+          }, { skipAutoRender: true });
+          if (res?.ok) {
+            if (typeof closeConvDialog === 'function') closeConvDialog(token);
+            if (activeInlineEditState && activeInlineEditState.convId === convId) {
+              activeInlineEditState = null;
+            }
+            resetMessageCacheAfterRevert(convId, stepIdx);
+            if (res.snapshot) {
+              renderSnapshot(res.snapshot, { advanceFloorOnApply: true });
+              invalidateInflightSnapshotPolls();
+            } else if (typeof fetchSnapshot === 'function') {
+              void fetchSnapshot({ manualRetry: true });
+            }
+            setRecalledMessageNotice(convId, { stepIdx, origText, mode: 'real' });
+            if (latestSnap && typeof renderMessagesView === 'function') {
+              renderMessagesView(latestSnap);
+            }
+            showToast(origText ? '已撤回一条消息，可点击底部「重新编辑」取回原文' : '已撤回此条及后续对话记录');
+          } else {
+            const rawErr = String(res?.error || res?.actionResult?.error || '未能撤回该条消息，原对话记录和本地代码均未受影响，请稍后重试');
+            const isStepOob = Boolean(
+              res?.errorCode === 'step_index_out_of_bounds' ||
+              res?.softRecallEligible === true ||
+              /step[_\s-]?index\s+out\s+of\s+bounds/i.test(rawErr)
+            );
+            if (conversationOnly && isStepOob && isTailIsolatedUserMessage(convId, msgIdx, stepIdx)) {
+              recordSoftRecalledMessage(convId, stepIdx, origText);
+              if (typeof closeConvDialog === 'function') closeConvDialog(token);
+              if (activeInlineEditState && activeInlineEditState.convId === convId) {
+                activeInlineEditState = null;
+              }
+              if (res?.snapshot) {
+                renderSnapshot(res.snapshot, { advanceFloorOnApply: true });
+                invalidateInflightSnapshotPolls();
+              } else if (latestSnap && shouldStopFirst) {
+                latestSnap = Object.assign({}, latestSnap, { busy: false });
+              }
+              setRecalledMessageNotice(convId, { stepIdx, origText, mode: 'soft' });
+              if (latestSnap && typeof renderMessagesView === 'function') {
+                renderMessagesView(latestSnap);
+              }
+              showToast(origText ? '已撤回并隐藏该中断消息，可点底部「重新编辑」取回原文' : '已撤回并隐藏该中断消息');
+              return;
+            }
+            if (errEl) {
+              errEl.classList.remove('is-danger-warn');
+              errEl.textContent = rawErr;
+              errEl.hidden = false;
+            }
+            if (confirmBtn) confirmBtn.textContent = dangerArmed ? (isBusyNow ? '确认停止并同时回滚本地代码' : '确认同时回滚本地代码并撤回') : defaultConfirmLabel;
+          }
+        } catch (err) {
+          const msg = humanizeRemoteError(err?.message, '撤回请求失败，请检查电脑端连接后重试');
+          if (errEl) {
+            errEl.classList.remove('is-danger-warn');
+            errEl.textContent = msg;
+            errEl.hidden = false;
+          }
+          if (confirmBtn) confirmBtn.textContent = dangerArmed ? (isBusyNow ? '确认停止并同时回滚本地代码' : '确认同时回滚本地代码并撤回') : defaultConfirmLabel;
+        } finally {
+          msgRevertSubmitting = false;
+          if (chk) chk.disabled = false;
+          if (cancelBtn) cancelBtn.disabled = false;
+          if (closeBtn) closeBtn.disabled = false;
+          if (confirmBtn) confirmBtn.disabled = false;
+        }
+      };
+
+      if (confirmBtn) confirmBtn.onclick = submitRecall;
+      setTimeout(() => { try { confirmBtn?.focus?.(); } catch {} }, 10);
     }
 
     function clearMobileLongFolds() {
@@ -670,11 +1621,14 @@
     function showRailTip(entry, anchorClientY, sticky) {
       if (!msgRailTipEl || !entry) return;
       msgRailTipEl.textContent = entry.label || '';
-      const appRect = msgRailEl?.parentElement?.getBoundingClientRect?.();
-      if (appRect && appRect.height > 140 && Number.isFinite(anchorClientY)) {
-        const relY = anchorClientY - appRect.top;
-        const clamped = Math.max(68, Math.min(appRect.height - 110, relY));
+      const stageRect = msgRailEl?.parentElement?.getBoundingClientRect?.();
+      if (stageRect && stageRect.height > 44 && Number.isFinite(anchorClientY)) {
+        const relY = anchorClientY - stageRect.top;
+        const pad = Math.min(20, Math.max(12, Math.floor(stageRect.height * 0.14)));
+        const clamped = Math.max(pad, Math.min(stageRect.height - pad, relY));
         msgRailTipEl.style.top = Math.round(clamped) + 'px';
+      } else {
+        msgRailTipEl.style.top = '';
       }
       msgRailTipEl.hidden = false;
       clearTimeout(railTipTimer);
@@ -775,7 +1729,15 @@
         hideMessageRail();
         return;
       }
-      const maxDots = isDesktopLayout() ? 32 : 24;
+      const baseMaxDots = isDesktopLayout() ? 32 : 24;
+      const stageH = Number(msgRailEl.parentElement?.clientHeight || msgEl.clientHeight || 0);
+      if (stageH > 0 && stageH < 52) {
+        hideMessageRail();
+        return;
+      }
+      const maxDots = stageH > 0
+        ? Math.max(3, Math.min(baseMaxDots, Math.floor((stageH - 12) / 10)))
+        : baseMaxDots;
       const pickedIndices = [];
       if (rawNodes.length <= maxDots) {
         for (let i = 0; i < rawNodes.length; i++) pickedIndices.push(i);
@@ -824,6 +1786,7 @@
     }
 
     if (msgRailEl) {
+      msgRailEl._refreshOnResize = renderMessageRail;
       const resolveRailPosByClientY = (clientY) => {
         if (!railEntries.length) return -1;
         const rect = msgRailEl.getBoundingClientRect?.();
@@ -886,7 +1849,19 @@
     }
 
     function renderMessagesView(snap, opts = {}) {
-      const msgs = getOrderedSessionMessages();
+      const curRenderConvId = String(activeMsgSessionId || snap?.activeConversationId || snap?.sessionId || '').trim();
+      const rawMsgs = getOrderedSessionMessages();
+      const msgs = curRenderConvId && curRenderConvId !== '__new__'
+        ? rawMsgs.filter((m) => !isMessageSoftRecalled(curRenderConvId, m))
+        : rawMsgs;
+      const activeRecalledNotice = curRenderConvId ? recalledNoticeByConv.get(curRenderConvId) : null;
+      if (activeRecalledNotice) {
+        const noticeAgeMs = Date.now() - Number(activeRecalledNotice.at || 0);
+        if (msgs.length > Number(activeRecalledNotice.msgCountAfter || 0) || (snap?.busy && noticeAgeMs > 3500)) {
+          recalledNoticeByConv.delete(curRenderConvId);
+        }
+      }
+      const recalledNoticeHtml = curRenderConvId ? renderRecalledNoticeHtml(curRenderConvId) : '';
       if (!msgs.length && !snap?.busy) {
         const isNewProj = Boolean(snap?.isNewConversation && snap?.currentProjectName);
         const canOpenDrawer = !isLeftSidebarDocked() || document.body.classList.contains('sidebar-collapsed');
@@ -898,7 +1873,7 @@
             : ('在下方输入消息即可开始' + (isLeftSidebarDocked() ? '，或在左侧列表切换历史会话' : '，或右滑切换历史会话')),
           actionId: (!isNewProj && canOpenDrawer) ? 'empty-open-drawer-btn' : '',
           actionLabel: (!isNewProj && canOpenDrawer) ? '浏览历史会话' : ''
-        });
+        }) + recalledNoticeHtml;
         if (msgEl.dataset.lastHtml !== emptyHtml) {
           setMessagesInnerHtmlPreservingPrompt(emptyHtml);
           msgEl.dataset.lastHtml = emptyHtml;
@@ -1060,8 +2035,21 @@
           html += '<div class="compact-done-pill">✓ 上下文已完成压缩</div>';
         }
       }
+      if (recalledNoticeHtml) {
+        html += recalledNoticeHtml;
+      }
 
+      if (activeInlineEditState && activeInlineEditState.convId !== String(activeMsgSessionId || selectedConversationId || '').trim() && !activeInlineEditState.submitting) {
+        activeInlineEditState = null;
+      }
       if (msgEl.dataset.lastHtml !== html) {
+        const curEditTa = msgEl.querySelector('.msg-inline-edit-ta');
+        const wasEditFocused = Boolean(curEditTa && document.activeElement === curEditTa);
+        if (activeInlineEditState && curEditTa) {
+          activeInlineEditState.draftText = curEditTa.value;
+          if (typeof curEditTa.selectionStart === 'number') activeInlineEditState.selStart = curEditTa.selectionStart;
+          if (typeof curEditTa.selectionEnd === 'number') activeInlineEditState.selEnd = curEditTa.selectionEnd;
+        }
         const shouldPreserve = !stickBottom || Boolean(opts.preserveAnchor);
         const anchor = shouldPreserve ? captureReadingAnchor() : null;
         setMessagesInnerHtmlPreservingPrompt(html);
@@ -1071,13 +2059,27 @@
         }
         applyMobileLongFolds(snap);
         attachMobileCopyActions();
+        if (activeInlineEditState) {
+          syncActiveInlineEditMount(wasEditFocused);
+        }
+        syncInlineEditRecoveryFromStorage();
         if (!shouldPreserve) {
-          programmaticScrollTop = msgEl.scrollHeight;
-          msgEl.scrollTop = msgEl.scrollHeight;
+          setMsgScrollTop(msgEl.scrollHeight);
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+              if (!msgEl || !stickBottom) return;
+              setMsgScrollTop(msgEl.scrollHeight);
+            });
+          }
         } else if (anchor) {
           restoreReadingAnchor(anchor);
         }
         renderMessageRail();
+      } else {
+        if (activeInlineEditState && !msgEl.querySelector('.msg-inline-edit-box')) {
+          syncActiveInlineEditMount(false);
+        }
+        syncInlineEditRecoveryFromStorage();
       }
       if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
     }
@@ -1292,6 +2294,25 @@
       try { return normalizeThemePref(localStorage.getItem(THEME_STORAGE_KEY)); } catch { return 'system'; }
     }
     let activeThemePref = readStoredThemePref();
+    let lastAppliedThemeEffective = '';
+    function pokeAppleTopBarColorSampler(bgHex) {
+      try {
+        if (!(isAppleStandalonePwa || isStandalonePwa)) return;
+        if (!document.body || typeof requestAnimationFrame !== 'function') return;
+        const prevProbe = $('ag-pwa-sampler-probe');
+        if (prevProbe) prevProbe.remove();
+        const probe = document.createElement('div');
+        probe.id = 'ag-pwa-sampler-probe';
+        probe.setAttribute('aria-hidden', 'true');
+        probe.style.cssText = 'position:fixed;top:0;left:0;right:0;width:100%;height:12px;z-index:2147483647;pointer-events:none;background-color:' + bgHex + ';';
+        document.body.appendChild(probe);
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            try { probe.remove(); } catch {}
+          });
+        });
+      } catch {}
+    }
     function resolveEffectiveTheme(pref) {
       if (pref === 'light' || pref === 'dark') return pref;
       return lightSchemeMq && lightSchemeMq.matches ? 'light' : 'dark';
@@ -1303,12 +2324,21 @@
         try { localStorage.setItem(THEME_STORAGE_KEY, pref); } catch {}
       }
       const effective = resolveEffectiveTheme(pref);
+      const bgHex = effective === 'light' ? '#f8fafc' : '#09090b';
       const docEl = document.documentElement;
       docEl.setAttribute('data-theme', effective);
       docEl.setAttribute('data-theme-pref', pref);
       docEl.style.colorScheme = effective;
       const metaColor = $('meta-theme-color');
-      if (metaColor) metaColor.setAttribute('content', effective === 'light' ? '#f8fafc' : '#09090b');
+      if (metaColor) metaColor.setAttribute('content', bgHex);
+      const bootBgStyle = $('ag-boot-bg-style');
+      if (bootBgStyle) {
+        bootBgStyle.textContent = 'html,body,.pwa-top-cap{background-color:' + bgHex + ';}';
+      }
+      if (lastAppliedThemeEffective && lastAppliedThemeEffective !== effective) {
+        pokeAppleTopBarColorSampler(bgHex);
+      }
+      lastAppliedThemeEffective = effective;
 
       const seg = $('theme-seg');
       if (seg) {

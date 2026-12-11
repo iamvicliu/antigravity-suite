@@ -14,6 +14,10 @@ const {
   parseProjectLockYaml,
   canAcquireLock,
   buildAutoResumePrompt,
+  resolveGitCommonRepoRoot,
+  discoverProjectRegistry,
+  resolveCanonicalProjectId,
+  detectLockConflictInReply,
   readWaitQueueFile,
   writeWaitQueueFileAtomic,
   sanitizeLockWaitQueueConfig,
@@ -510,11 +514,18 @@ test('mobile-remote UI: 等锁排队面板标记存在且严格遵守紫色主�
   assert.ok(html.includes('id="btn-waitq-panel"'));
   assert.ok(html.includes('id="waitq-panel"'));
   assert.ok(html.includes('id="waitq-top-count"'));
+  assert.ok(html.includes('id="waitq-known-projects"'));
+  assert.ok(html.includes('id="waitq-input-hint"'));
+  assert.ok(html.includes('resolveWaitqWorkspacePathsForConv'));
+
+  const wsStepIdx = html.indexOf('2. 工作区目录 basename 优先于显示项目名');
+  const dispStepIdx = html.indexOf('3. 回退到显示项目名与已知项目标题/ID映射');
+  assert.ok(wsStepIdx > 0 && dispStepIdx > wsStepIdx);
 
   const waitqCssStart = html.indexOf('.waitq-top-count{');
   const waitqCssEnd = html.indexOf('.waitq-enq-btn{');
   assert.ok(waitqCssStart > 0 && waitqCssEnd > waitqCssStart);
-  const waitqCssSlice = html.slice(waitqCssStart, waitqCssEnd + 200);
+  const waitqCssSlice = html.slice(waitqCssStart, waitqCssEnd + 360);
   const forbiddenColors = /#10b981|#34d399|#059669|rgba\(\s*16\s*,\s*185\s*,\s*129|#38bdf8|#7dd3fc|rgba\(\s*56\s*,\s*189\s*,\s*248/i;
   assert.equal(forbiddenColors.test(waitqCssSlice), false);
 });
@@ -1160,6 +1171,732 @@ test('lock-waitq: 两个独立调度器并发 tickNow 接力互斥与跨实例�
   } finally {
     try { ctrl1?.stop?.(); } catch {}
     try { ctrl2?.stop?.(); } catch {}
+    if (dirs?.root) {
+      try { fs.rmSync(dirs.root, { recursive: true, force: true }); } catch {}
+    }
+  }
+});
+
+test('lock-waitq: 项目 ID 规范化（路径注册表、worktree、标题别名与 HTTP /api/waitq/enqueue 映射）', async () => {
+  let dirs = null;
+  let srv = null;
+  let handler = null;
+  try {
+    dirs = makeTempDirs();
+    const { root, locksDir, waitqDir } = dirs;
+    const projectsDir = path.join(root, 'projects');
+    fs.mkdirSync(projectsDir, { recursive: true });
+
+    const repoA = path.join(root, 'workspaces', 'proj-repo-a');
+    const repoB = path.join(root, 'workspaces', 'proj-repo-b');
+    const wtA = path.join(root, 'worktrees', 'wt-a');
+    fs.mkdirSync(path.join(repoA, '.git', 'worktrees', 'wt-a'), { recursive: true });
+    fs.mkdirSync(repoB, { recursive: true });
+    fs.mkdirSync(wtA, { recursive: true });
+    fs.writeFileSync(path.join(repoA, '.git', 'worktrees', 'wt-a', 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(wtA, '.git'), `gitdir: ${path.join(repoA, '.git', 'worktrees', 'wt-a')}\n`);
+
+    fs.writeFileSync(
+      path.join(locksDir, 'proj-repo-a.lock'),
+      makeLockYaml({
+        project: 'proj-repo-a',
+        mode: 'exclusive',
+        holders: [{ agent: 'antigravity', host: 'host-a', task: 'T-260101-1111', scope: '*' }]
+      })
+    );
+    fs.writeFileSync(
+      path.join(locksDir, 'proj-repo-b.lock'),
+      makeLockYaml({ project: 'proj-repo-b', mode: 'exclusive', holders: [] })
+    );
+    fs.writeFileSync(
+      path.join(projectsDir, 'proj-repo-a.md'),
+      `---\nid: proj-repo-a\ntitle: Display App A (Demo)\npath: ${repoA}\n---\n`
+    );
+
+    // 1) Pure registry + worktree resolution
+    assert.equal(resolveGitCommonRepoRoot(wtA), fs.realpathSync(repoA).startsWith('/private') ? path.resolve(repoA) : path.resolve(repoA));
+    const reg = discoverProjectRegistry(locksDir);
+    assert.equal(reg.byId.has('proj-repo-a'), true);
+    assert.equal(reg.byId.get('proj-repo-a').locked, true);
+
+    const byPathRes = resolveCanonicalProjectId({
+      project: 'Display App A',
+      repo: repoA,
+      locksDir
+    });
+    assert.equal(byPathRes.project, 'proj-repo-a');
+    assert.equal(byPathRes.matchedBy, 'registry_path');
+    assert.equal(byPathRes.lockExists, true);
+
+    const byWorktreeRes = resolveCanonicalProjectId({
+      project: 'display-app-a',
+      workspacePaths: [wtA],
+      locksDir
+    });
+    assert.equal(byWorktreeRes.project, 'proj-repo-a');
+    assert.equal(byWorktreeRes.matchedBy, 'registry_path');
+
+    const byBasenameLock = resolveCanonicalProjectId({
+      project: 'Display App B',
+      repo: repoB,
+      locksDir
+    });
+    assert.equal(byBasenameLock.project, 'proj-repo-b');
+    assert.equal(byBasenameLock.matchedBy, 'repo_basename_lock');
+
+    const byTitleAlias = resolveCanonicalProjectId({
+      project: 'Display',
+      locksDir
+    });
+    assert.equal(byTitleAlias.project, 'proj-repo-a');
+    assert.equal(byTitleAlias.matchedBy, 'registry_title');
+
+    // 2) HTTP /api/waitq/enqueue resolves canonical project & writes to real queue
+    const token = 'test-token-canon-1234567890abcdef';
+    handler = createRemoteHttpHandler(
+      {
+        port: 0,
+        token,
+        tunnelEnabled: false,
+        enabledChannels: { lan: true, tailscale: false, bonjour: false, tunnel: false }
+      },
+      {
+        lockWaitQueueConfig: {
+          enabled: true,
+          paused: false,
+          locksDir,
+          waitQueueDir: waitqDir,
+          hostId: 'host-a',
+          clientId: 'antigravity'
+        },
+        fetchSnapshot: async () => ({ ok: true, sessionId: 'conv-canon-1', conversations: [], messages: [] })
+      }
+    );
+    srv = http.createServer(handler);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const enqRes = await requestJson(
+      baseUrl,
+      'POST',
+      '/api/waitq/enqueue',
+      {
+        project: 'Display App A',
+        conversationId: '11111111-1111-4111-8111-222222222222',
+        repo: repoA,
+        title: 'Canon Mapping Task'
+      },
+      { 'X-AG-Remote-Token': token }
+    );
+    assert.equal(enqRes.status, 200);
+    assert.equal(enqRes.json.resolvedProject, 'proj-repo-a');
+    assert.equal(enqRes.json.item.project, 'proj-repo-a');
+    assert.equal(enqRes.json.lockExists, true);
+    assert.equal(fs.existsSync(path.join(waitqDir, 'proj-repo-a.waitq.json')), true);
+    assert.equal(fs.existsSync(path.join(waitqDir, 'Display App A.waitq.json')), false);
+  } finally {
+    try { handler?.stopPushWatcher?.(); } catch {}
+    try { handler?.stopLockWaitQueueWatcher?.(); } catch {}
+    try { srv?.closeAllConnections?.(); } catch {}
+    try { srv?.close?.(); } catch {}
+    if (dirs?.root) {
+      try { fs.rmSync(dirs.root, { recursive: true, force: true }); } catch {}
+    }
+  }
+});
+
+test('lock-waitq: 撞锁后自动重排闭环（确定性旧锁回队、零误判与跨项目纠偏）', async () => {
+  let dirs = null;
+  let ctrl = null;
+  try {
+    dirs = makeTempDirs();
+    const { locksDir, waitqDir } = dirs;
+    const lockPathA = path.join(locksDir, 'proj-a.lock');
+    const lockPathReal = path.join(locksDir, 'proj-real.lock');
+
+    // Scenario A: Deterministic pre-existing holder -> resumeItemNow while locked -> running -> idle -> auto-requeue -> unlock -> auto-dispatch
+    fs.writeFileSync(
+      lockPathA,
+      makeLockYaml({
+        project: 'proj-a',
+        mode: 'exclusive',
+        holders: [{ agent: 'antigravity', host: 'host-a', task: 'T-260101-old1', scope: '*' }]
+      })
+    );
+
+    let fakeNow = Date.parse('2026-12-03T12:00:00Z');
+    let convState = 'idle';
+    let replyMode = 'none';
+    const resumedCalls = [];
+    let onNewLockAcquire = false;
+
+    ctrl = createLockWaitQueueController({
+      now: () => fakeNow,
+      getConfig: () => ({
+        enabled: true,
+        paused: false,
+        locksDir,
+        waitQueueDir: waitqDir,
+        hostId: 'host-a',
+        clientId: 'antigravity',
+        dispatchCooldownMs: 1000,
+        dispatchVerifyWindowMs: 120000,
+        verifyIdleGraceMs: 5000
+      }),
+      isConversationBusy: async () => convState,
+      inspectDispatchedOutcome: async (_item, ctx) => {
+        if (replyMode === 'conflict-same') {
+          return detectLockConflictInReply('已检查当前仓库状态，仍未开工、未修改任何文件。原因：独占锁仍被其他任务持有，继续停下等待。', ctx.lockedProjectIds);
+        }
+        if (replyMode === 'conflict-cross') {
+          return detectLockConflictInReply('仍未开工，因为当前代码仓库 proj-real 的独占锁仍被持有，已继续停下等待。', ctx.lockedProjectIds);
+        }
+        return { conflict: false, mentionedProject: '', reason: '' };
+      },
+      resumeConversation: async (sid, prompt, entry) => {
+        resumedCalls.push({ sid, project: entry.project, id: entry.id, prompt });
+        if (onNewLockAcquire) {
+          fs.writeFileSync(
+            lockPathA,
+            makeLockYaml({
+              project: 'proj-a',
+              mode: 'exclusive',
+              holders: [{
+                agent: 'antigravity',
+                host: 'host-a',
+                task: 'T-260101-self',
+                scope: '*',
+                since: new Date(fakeNow + 1000).toISOString(),
+                expires: '2099-01-01T00:00:00Z'
+              }]
+            })
+          );
+        }
+        return { ok: true };
+      }
+    });
+
+    const enqA = ctrl.enqueueItem({ project: 'proj-a', conversationId: 'conv-requeue-1', title: 'Task A' });
+    const qPathA = path.join(waitqDir, 'proj-a.waitq.json');
+    await ctrl.resumeItemNow('proj-a', enqA.item.id);
+    assert.equal(resumedCalls.length, 1);
+
+    // Agent wakes up (running) then stops (idle) due to lock conflict
+    convState = 'running';
+    fakeNow += 1000;
+    await ctrl.tickNow();
+    convState = 'idle';
+    fakeNow += 1000;
+    await ctrl.tickNow();
+
+    let afterA = readWaitQueueFile(qPathA).items.find((x) => x.id === enqA.item.id);
+    assert.equal(afterA.status, 'waiting');
+    assert.equal(afterA.requeuedCount, 1);
+    assert.equal(afterA.lastError, 'lock_conflict_requeued');
+    assert.equal(afterA.blockedByTask, 'T-260101-old1');
+
+    // While lock still held, must remain waiting and not re-dispatch
+    fakeNow += 10000;
+    await ctrl.tickNow();
+    assert.equal(resumedCalls.length, 1);
+
+    // Lock released -> auto-dispatches again
+    fs.writeFileSync(lockPathA, makeLockYaml({ project: 'proj-a', holders: [] }));
+    fakeNow += 6000;
+    await ctrl.tickNow();
+    assert.equal(resumedCalls.length, 2);
+
+    // Scenario B: Agent acquires its OWN fresh lock -> finishes -> must NOT falsely requeue
+    onNewLockAcquire = true;
+    const enqB = ctrl.enqueueItem({ project: 'proj-a', conversationId: 'conv-self-2', title: 'Task B' });
+    fakeNow += 2000;
+    await ctrl.tickNow();
+    assert.equal(resumedCalls.length, 3);
+    convState = 'running';
+    fakeNow += 1000;
+    await ctrl.tickNow();
+    convState = 'idle';
+    fakeNow += 1000;
+    await ctrl.tickNow();
+    const afterB = readWaitQueueFile(qPathA).items.find((x) => x.id === enqB.item.id);
+    assert.equal(afterB.status, 'dispatched');
+    assert.equal(afterB.verifySettled, true);
+    assert.equal(Number(afterB.requeuedCount || 0), 0);
+
+    // Scenario C: Cross-project reply conflict migration (alias-proj -> proj-real)
+    onNewLockAcquire = false;
+    fs.writeFileSync(lockPathA, makeLockYaml({ project: 'proj-a', holders: [] }));
+    fs.writeFileSync(path.join(locksDir, 'alias-proj.lock'), makeLockYaml({ project: 'alias-proj', holders: [] }));
+    fs.writeFileSync(
+      lockPathReal,
+      makeLockYaml({
+        project: 'proj-real',
+        mode: 'exclusive',
+        holders: [{ agent: 'antigravity', host: 'host-a', task: 'T-260101-real', scope: '*' }]
+      })
+    );
+    const enqC = ctrl.enqueueItem({ project: 'alias-proj', conversationId: 'conv-cross-3', title: 'Task C' });
+    replyMode = 'conflict-cross';
+    fakeNow += 2000;
+    await ctrl.tickNow();
+    assert.equal(resumedCalls.length, 4);
+    assert.equal(resumedCalls[3].project, 'alias-proj');
+
+    // Beyond verifyIdleGraceMs=5000, inspectDispatchedOutcome detects proj-real conflict and migrates
+    fakeNow += 7000;
+    await ctrl.tickNow();
+    const aliasItem = readWaitQueueFile(path.join(waitqDir, 'alias-proj.waitq.json')).items.find((x) => x.id === enqC.item.id);
+    assert.equal(aliasItem.verifySettled, true);
+    assert.equal(aliasItem.lastError, 'requeued_to_proj-real');
+
+    const realQueue = readWaitQueueFile(path.join(waitqDir, 'proj-real.waitq.json')).items;
+    assert.equal(realQueue.length, 1);
+    assert.equal(realQueue[0].status, 'waiting');
+    assert.equal(realQueue[0].sessionId, 'conv-cross-3');
+    assert.equal(realQueue[0].blockedByTask, 'T-260101-real');
+
+    // Release proj-real.lock and pass backoff -> dispatches from proj-real!
+    fs.writeFileSync(lockPathReal, makeLockYaml({ project: 'proj-real', holders: [] }));
+    replyMode = 'none';
+    fakeNow += 6000;
+    await ctrl.tickNow();
+    assert.equal(resumedCalls.length, 5);
+    assert.equal(resumedCalls[4].project, 'proj-real');
+    assert.equal(resumedCalls[4].sid, 'conv-cross-3');
+  } finally {
+    try { ctrl?.stop?.(); } catch {}
+    if (dirs?.root) {
+      try { fs.rmSync(dirs.root, { recursive: true, force: true }); } catch {}
+    }
+  }
+});
+
+test('lock-waitq: 全仓 scope(*) 避让同仓活跃对话，非 * scope 不受阻', async () => {
+  let dirs = null;
+  let ctrl = null;
+  try {
+    dirs = makeTempDirs();
+    const { locksDir, waitqDir } = dirs;
+    fs.writeFileSync(path.join(locksDir, 'proj-a.lock'), makeLockYaml({ project: 'proj-a', holders: [] }));
+
+    let fakeNow = Date.parse('2026-12-03T12:00:00Z');
+    let peerBusy = true;
+    const resumed = [];
+    ctrl = createLockWaitQueueController({
+      now: () => fakeNow,
+      getConfig: () => ({
+        enabled: true,
+        paused: false,
+        locksDir,
+        waitQueueDir: waitqDir,
+        hostId: 'host-a',
+        clientId: 'antigravity',
+        dispatchCooldownMs: 1000
+      }),
+      isConversationBusy: async () => 'idle',
+      hasActivePeerConversation: async () => (peerBusy ? { busy: true, peerId: 'conv-peer-1', peerTitle: 'Peer Task' } : false),
+      resumeConversation: async (sid) => {
+        resumed.push(sid);
+        return { ok: true };
+      }
+    });
+
+    ctrl.enqueueItem({ project: 'proj-a', conversationId: 'conv-star-1', title: 'Star Task', scope: '*' });
+    await ctrl.tickNow();
+    assert.deepEqual(resumed, []);
+    const sumBlocked = ctrl.getSummary();
+    assert.equal(sumBlocked.items[0].status, 'waiting');
+    assert.equal(sumBlocked.items[0].peerBlockedTitle, 'Peer Task');
+
+    // Non-* scope does not get blocked by peer check
+    const enqDocs = ctrl.enqueueItem({ project: 'proj-a', conversationId: 'conv-docs-2', title: 'Docs Task', scope: 'docs' });
+    ctrl.cancelItem('proj-a', sumBlocked.items[0].id);
+    await ctrl.tickNow();
+    assert.deepEqual(resumed, ['conv-docs-2']);
+    assert.equal(enqDocs.item.scope, 'docs');
+
+    // Re-test * item unblocked when peer becomes idle and cooldown elapses
+    ctrl.enqueueItem({ project: 'proj-a', conversationId: 'conv-star-3', title: 'Star Task 2', scope: '*' });
+    peerBusy = false;
+    fakeNow += 1500;
+    await ctrl.tickNow();
+    assert.deepEqual(resumed, ['conv-docs-2', 'conv-star-3']);
+  } finally {
+    try { ctrl?.stop?.(); } catch {}
+    if (dirs?.root) {
+      try { fs.rmSync(dirs.root, { recursive: true, force: true }); } catch {}
+    }
+  }
+});
+
+test('lock-waitq HTTP 集成: 默认同仓活跃对话避让与回复撞锁检测', async () => {
+  let dirs = null;
+  let handler = null;
+  try {
+    dirs = makeTempDirs();
+    const { root, locksDir, waitqDir } = dirs;
+    const repoA = path.join(root, 'workspaces', 'proj-a');
+    fs.mkdirSync(repoA, { recursive: true });
+    const lockPath = path.join(locksDir, 'proj-a.lock');
+    fs.writeFileSync(lockPath, makeLockYaml({ project: 'proj-a', holders: [] }));
+
+    let peerStatus = 'running';
+    let replyLocked = true;
+    const rpcCalls = [];
+    handler = createRemoteHttpHandler(
+      {
+        port: 0,
+        token: 'test-token-http-int-1234567890ab',
+        tunnelEnabled: false,
+        enabledChannels: { lan: true, tailscale: false, bonjour: false, tunnel: false }
+      },
+      {
+        lockWaitQueueConfig: {
+          enabled: true,
+          paused: false,
+          locksDir,
+          waitQueueDir: waitqDir,
+          hostId: 'host-a',
+          clientId: 'antigravity',
+          verifyIdleGraceMs: 0,
+          dispatchCooldownMs: 500
+        },
+        callLanguageServer: async (method, body) => {
+          rpcCalls.push({ method, body });
+          return { ok: true };
+        },
+        fetchSnapshot: async () => ({
+          ok: true,
+          sessionId: 'conv-wait-http',
+          conversations: [
+            { id: 'conv-wait-http', status: 'idle', title: 'Wait Task', projectId: 'p-a', workspacePaths: [repoA] },
+            { id: 'conv-peer-http', status: peerStatus, title: 'Peer Running Task', projectId: 'p-a', workspacePaths: [repoA] }
+          ],
+          projects: [{ id: 'p-a', name: 'Proj A', path: repoA, workspacePaths: [repoA] }],
+          messages: []
+        }),
+        historyManager: {
+          invalidateSession: () => {},
+          getMessagesPage: async () => {
+            const lastSent = rpcCalls.length ? String(rpcCalls[rpcCalls.length - 1]?.body?.items?.[0]?.text || '') : '[自动续跑]';
+            return {
+              ok: true,
+              messages: replyLocked
+                ? [
+                    { role: 'user', text: lastSent },
+                    { role: 'assistant', text: '已检查当前仓库状态，仍未开工、未修改任何文件。原因：仓库锁仍被持有，继续停下等待。' }
+                  ]
+                : [{ role: 'user', text: 'hello' }]
+            };
+          }
+        }
+      }
+    );
+
+    const ctrl = handler.lockWaitQueueController;
+    const enq = ctrl.enqueueItem({ project: 'proj-a', conversationId: 'conv-wait-http', repo: repoA, title: 'Wait Task' });
+
+    // 1) Peer is running -> blocked before dispatch
+    await ctrl.tickNow();
+    assert.equal(rpcCalls.length, 0);
+    assert.equal(ctrl.getSummary().items[0].peerBlockedTitle, 'Peer Running Task');
+
+    // 2) Peer becomes idle, but suppose lock got held right as resume-now was triggered -> reply conflict requeues
+    peerStatus = 'idle';
+    fs.writeFileSync(
+      lockPath,
+      makeLockYaml({
+        project: 'proj-a',
+        mode: 'exclusive',
+        holders: [{
+          agent: 'antigravity',
+          host: 'host-a',
+          task: 'T-260101-race',
+          scope: '*',
+          since: new Date(Date.now() + 5000).toISOString(),
+          expires: '2099-01-01T00:00:00Z'
+        }]
+      })
+    );
+    await ctrl.resumeItemNow('proj-a', enq.item.id);
+    assert.equal(rpcCalls.length, 1);
+
+    await ctrl.tickNow();
+    const afterRequeue = readWaitQueueFile(path.join(waitqDir, 'proj-a.waitq.json')).items[0];
+    assert.equal(afterRequeue.status, 'waiting');
+    assert.equal(afterRequeue.requeuedCount, 1);
+    assert.equal(afterRequeue.lastError, 'lock_conflict_requeued');
+  } finally {
+    try { handler?.stopPushWatcher?.(); } catch {}
+    try { handler?.stopLockWaitQueueWatcher?.(); } catch {}
+    if (dirs?.root) {
+      try { fs.rmSync(dirs.root, { recursive: true, force: true }); } catch {}
+    }
+  }
+});
+
+test('lock-waitq: 跨项目迁移在目标锁刚释放或目标队列损坏时绝不丢失待续跑条目', async () => {
+  let dirs = null;
+  let ctrl = null;
+  try {
+    dirs = makeTempDirs();
+    const { locksDir, waitqDir } = dirs;
+    fs.writeFileSync(path.join(locksDir, 'alias-proj.lock'), makeLockYaml({ project: 'alias-proj', holders: [] }));
+    const lockRealPath = path.join(locksDir, 'proj-real.lock');
+    fs.writeFileSync(
+      lockRealPath,
+      makeLockYaml({
+        project: 'proj-real',
+        mode: 'exclusive',
+        holders: [{ agent: 'antigravity', host: 'host-a', task: 'T-260101-real', scope: '*' }]
+      })
+    );
+
+    let fakeNow = Date.parse('2026-12-03T12:00:00Z');
+    const resumed = [];
+    let inspectCount = 0;
+
+    ctrl = createLockWaitQueueController({
+      now: () => fakeNow,
+      getConfig: () => ({
+        enabled: true,
+        paused: false,
+        locksDir,
+        waitQueueDir: waitqDir,
+        hostId: 'host-a',
+        clientId: 'antigravity',
+        dispatchCooldownMs: 500,
+        dispatchVerifyWindowMs: 120000,
+        verifyIdleGraceMs: 0
+      }),
+      isConversationBusy: async () => 'idle',
+      inspectDispatchedOutcome: async (_item, ctx) => {
+        inspectCount += 1;
+        if (inspectCount === 1) {
+          // Simulate target lock releasing right after conflict detection, before target enqueue commits
+          const res = detectLockConflictInReply('仍未开工，proj-real 的独占锁仍被持有，停下等待。', ctx.lockedProjectIds);
+          fs.writeFileSync(lockRealPath, makeLockYaml({ project: 'proj-real', holders: [] }));
+          return res;
+        }
+        return { conflict: false, pending: false, mentionedProject: '', reason: 'done' };
+      },
+      resumeConversation: async (sid, _prompt, entry) => {
+        resumed.push({ sid, project: entry.project });
+        return { ok: true };
+      }
+    });
+
+    // Case 1: Target lock released mid-migration -> still enqueued in proj-real, source settled, next tick dispatches
+    const enq1 = ctrl.enqueueItem({ project: 'alias-proj', conversationId: 'conv-mig-1', title: 'Mig 1' });
+    await ctrl.tickNow();
+    assert.equal(resumed.length, 1);
+
+    await ctrl.tickNow();
+    const srcAfter1 = readWaitQueueFile(path.join(waitqDir, 'alias-proj.waitq.json')).items.find((x) => x.id === enq1.item.id);
+    const dstQueue1 = readWaitQueueFile(path.join(waitqDir, 'proj-real.waitq.json')).items;
+    assert.equal(srcAfter1.verifySettled, true);
+    assert.equal(srcAfter1.lastError, 'requeued_to_proj-real');
+    assert.equal(dstQueue1.length, 1);
+    assert.equal(dstQueue1[0].status, 'waiting');
+
+    fakeNow += 6000;
+    await ctrl.tickNow();
+    assert.equal(resumed.length, 2);
+    assert.equal(resumed[1].project, 'proj-real');
+
+    // Case 2: Target waitq file is corrupt -> migration fails -> source item requeues to waiting (NOT lost!)
+    fs.writeFileSync(
+      lockRealPath,
+      makeLockYaml({
+        project: 'proj-real',
+        mode: 'exclusive',
+        holders: [{ agent: 'antigravity', host: 'host-a', task: 'T-260101-real2', scope: '*' }]
+      })
+    );
+    fs.writeFileSync(path.join(waitqDir, 'proj-real.waitq.json'), '{not-valid-json');
+    inspectCount = 0;
+    const enq2 = ctrl.enqueueItem({ project: 'alias-proj', conversationId: 'conv-mig-2', title: 'Mig 2' });
+    fakeNow += 2000;
+    await ctrl.tickNow();
+    assert.equal(resumed.length, 3);
+
+    await ctrl.tickNow();
+    const srcAfter2 = readWaitQueueFile(path.join(waitqDir, 'alias-proj.waitq.json')).items.find((x) => x.id === enq2.item.id);
+    assert.equal(srcAfter2.status, 'waiting');
+    assert.equal(srcAfter2.lastError, 'target_migrate_failed_requeued');
+    assert.equal(srcAfter2.requeuedCount, 1);
+  } finally {
+    try { ctrl?.stop?.(); } catch {}
+    if (dirs?.root) {
+      try { fs.rmSync(dirs.root, { recursive: true, force: true }); } catch {}
+    }
+  }
+});
+
+test('lock-waitq HTTP 集成: 旧回复残留忽略、回复延迟不误结算与正常持锁不误回队', async () => {
+  let dirs = null;
+  let handler = null;
+  try {
+    dirs = makeTempDirs();
+    const { root, locksDir, waitqDir } = dirs;
+    const repoA = path.join(root, 'workspaces', 'proj-a');
+    fs.mkdirSync(repoA, { recursive: true });
+    const lockPath = path.join(locksDir, 'proj-a.lock');
+
+    let fakeNow = Date.parse('2026-12-03T12:00:00Z');
+    const rpcCalls = [];
+    let messagesScenario = 'stale-only';
+
+    handler = createRemoteHttpHandler(
+      {
+        port: 0,
+        token: 'test-token-http-edge-1234567890a',
+        tunnelEnabled: false,
+        enabledChannels: { lan: true, tailscale: false, bonjour: false, tunnel: false }
+      },
+      {
+        lockWaitQueueConfig: {
+          enabled: true,
+          paused: false,
+          locksDir,
+          waitQueueDir: waitqDir,
+          hostId: 'host-a',
+          clientId: 'antigravity',
+          verifyIdleGraceMs: 0,
+          dispatchCooldownMs: 500
+        },
+        callLanguageServer: async (method, body) => {
+          rpcCalls.push({ method, body });
+          if (messagesScenario === 'normal-self-lock') {
+            fs.writeFileSync(
+              lockPath,
+              makeLockYaml({
+                project: 'proj-a',
+                mode: 'exclusive',
+                holders: [{
+                  agent: 'antigravity',
+                  host: 'host-a',
+                  task: 'T-260101-self',
+                  scope: '*',
+                  since: new Date(Date.now() + 5000).toISOString(),
+                  expires: '2099-01-01T00:00:00Z'
+                }]
+              })
+            );
+          } else {
+            fs.writeFileSync(
+              lockPath,
+              makeLockYaml({
+                project: 'proj-a',
+                mode: 'exclusive',
+                holders: [{
+                  agent: 'antigravity',
+                  host: 'host-a',
+                  task: 'T-260101-race',
+                  scope: '*',
+                  since: new Date(Date.now() + 5000).toISOString(),
+                  expires: '2099-01-01T00:00:00Z'
+                }]
+              })
+            );
+          }
+          return { ok: true };
+        },
+        fetchSnapshot: async () => ({
+          ok: true,
+          sessionId: 'conv-edge-1',
+          conversations: [{ id: 'conv-edge-1', status: 'idle', title: 'Edge Task', projectId: 'p-a', workspacePaths: [repoA] }],
+          projects: [{ id: 'p-a', name: 'Proj A', path: repoA, workspacePaths: [repoA] }],
+          messages: []
+        }),
+        historyManager: {
+          invalidateSession: () => {},
+          getMessagesPage: async () => {
+            const latestPrompt = rpcCalls.length ? String(rpcCalls[rpcCalls.length - 1]?.body?.items?.[0]?.text || '') : '';
+            if (messagesScenario === 'stale-only') {
+              return {
+                ok: true,
+                messages: [
+                  { role: 'user', text: '[自动续跑] 项目 proj-a 的执行锁已释放。 [批次:W-old#0]', timestamp: fakeNow - 120000 },
+                  { role: 'assistant', text: '已检查当前仓库状态，仍未开工、未修改任何文件。独占锁仍被持有，停下等待。', timestamp: fakeNow - 115000 }
+                ]
+              };
+            }
+            if (messagesScenario === 'delayed-empty') {
+              return {
+                ok: true,
+                messages: [
+                  { role: 'user', text: '[自动续跑] 项目 proj-a 的执行锁已释放。 [批次:W-old#0]', timestamp: fakeNow - 120000 },
+                  { role: 'assistant', text: '仍未开工，独占锁仍被持有。', timestamp: fakeNow - 115000 },
+                  { role: 'user', text: latestPrompt }
+                ]
+              };
+            }
+            if (messagesScenario === 'delayed-conflict') {
+              return {
+                ok: true,
+                messages: [
+                  { role: 'user', text: latestPrompt },
+                  { role: 'assistant', text: '已检查当前仓库状态，仍未开工、未修改任何文件。独占锁仍被持有，继续停下等待。' }
+                ]
+              };
+            }
+            return {
+              ok: true,
+              messages: [
+                { role: 'user', text: latestPrompt },
+                { role: 'assistant', text: '已完成全部修改并提交审核。' }
+              ]
+            };
+          }
+        }
+      }
+    );
+
+    const ctrl = handler.lockWaitQueueController;
+    const qPath = path.join(waitqDir, 'proj-a.waitq.json');
+
+    // 1) Stale old conflict reply must NOT trigger false requeue AND must NOT prematurely settle!
+    fs.writeFileSync(lockPath, makeLockYaml({ project: 'proj-a', holders: [] }));
+    const enq1 = ctrl.enqueueItem({ project: 'proj-a', conversationId: 'conv-edge-1', repo: repoA, title: 'Edge 1' });
+    await ctrl.resumeItemNow('proj-a', enq1.item.id);
+    assert.equal(rpcCalls.length, 1);
+
+    await ctrl.tickNow();
+    let item1 = readWaitQueueFile(qPath).items.find((x) => x.id === enq1.item.id);
+    assert.equal(item1.status, 'dispatched');
+    assert.equal(item1.verifySettled, false);
+    assert.equal(Number(item1.requeuedCount || 0), 0);
+
+    // 2) Delayed reply: prompt appears without assistant text -> stays pending (not settled!)
+    messagesScenario = 'delayed-empty';
+    await ctrl.tickNow();
+    item1 = readWaitQueueFile(qPath).items.find((x) => x.id === enq1.item.id);
+    assert.equal(item1.status, 'dispatched');
+    assert.equal(item1.verifySettled, false);
+
+    // 3) Delayed conflict reply finally arrives -> requeues back to waiting!
+    messagesScenario = 'delayed-conflict';
+    await ctrl.tickNow();
+    item1 = readWaitQueueFile(qPath).items.find((x) => x.id === enq1.item.id);
+    assert.equal(item1.status, 'waiting');
+    assert.equal(item1.requeuedCount, 1);
+
+    // 4) Lock clears, item settles/cancels and test normal self-lock + non-conflict reply -> settles without requeue
+    ctrl.cancelItem('proj-a', enq1.item.id);
+    fs.writeFileSync(lockPath, makeLockYaml({ project: 'proj-a', holders: [] }));
+    messagesScenario = 'normal-self-lock';
+    const enq2 = ctrl.enqueueItem({ project: 'proj-a', conversationId: 'conv-edge-1', repo: repoA, title: 'Edge 2' });
+    await ctrl.tickNow();
+    assert.equal(rpcCalls.length, 2);
+
+    await ctrl.tickNow();
+    const item2 = readWaitQueueFile(qPath).items.find((x) => x.id === enq2.item.id);
+    assert.equal(item2.status, 'dispatched');
+    assert.equal(item2.verifySettled, true);
+    assert.equal(Number(item2.requeuedCount || 0), 0);
+  } finally {
+    try { handler?.stopPushWatcher?.(); } catch {}
+    try { handler?.stopLockWaitQueueWatcher?.(); } catch {}
     if (dirs?.root) {
       try { fs.rmSync(dirs.root, { recursive: true, force: true }); } catch {}
     }

@@ -6606,6 +6606,8 @@ test('PR #5 / 远程需求 24: 远程面板支持多项目分组浏览、按项�
     assert.equal(dispatchedActions[dispatchedActions.length - 1]?.projectId, undefined);
 
     // Case 3: 旧实例导航在途 -> 新实例快照已渲染 -> 旧实例导航回包迟到 + 晚起飞旧实例非导航回包 + 未见过更老实例回包，均不得污染视图或选中态
+    convListEl.querySelector('button[data-cid="conv-root-001"]').click();
+    await new Promise((r) => setTimeout(r, 40));
     const baseBootAt = Math.max(Number(currentUiSnap.serverBootAt) || 0, Date.now() * 1000);
     const oldProjectsC3 = [
       { id: 'proj-a', name: 'Alpha App', conversationCount: 120 },
@@ -15453,14 +15455,21 @@ test('去除 iOS 独立 PWA 顶部毛玻璃遮挡：实色 --topbar-bg、无 bac
   assert.ok(topbarCssMatch[0].includes('position:sticky;top:0;z-index:20;'), '.topbar 应设 position:sticky;top:0;z-index:20');
   assert.ok(!topbarCssMatch[0].includes('backdrop-filter'), '.topbar 不得使用 backdrop-filter');
 
-  // 3. 真实 DOM .pwa-top-cap 仅在移动 standalone 下渲染，桌面端隐藏，层级低于 .topbar (z-index:15 < 20)
+  // 3. 真实 DOM .pwa-top-cap 仅在 standalone 下渲染且不得在停靠/宽屏/精细指针下强制隐藏，停靠侧栏置于 z-index:16 盖过顶帽 (15) 并低于 .topbar (20)
   assert.ok(html.includes('.pwa-top-cap{display:none}'), '.pwa-top-cap 默认应隐藏');
   assert.ok(
-    html.includes('.pwa-top-cap{display:block;position:fixed;top:0;left:0;right:0;height:max(env(safe-area-inset-top,0px),12px);background:var(--topbar-bg);z-index:15;pointer-events:none}'),
+    html.includes('.pwa-top-cap{display:block;position:fixed;top:0;left:0;right:0;width:100%;height:max(env(safe-area-inset-top,0px),12px);background-color:var(--topbar-bg);z-index:15;pointer-events:none}'),
     'standalone 模式下 .pwa-top-cap 应作为顶部 fixed 实色锚点存在'
   );
-  assert.ok(html.includes('body.is-standalone .pwa-top-cap{display:block;position:fixed;top:0;left:0;right:0;height:max(env(safe-area-inset-top,0px),12px);background:var(--topbar-bg);z-index:15;pointer-events:none}'));
-  assert.ok(html.includes('.pwa-top-cap{display:none!important}'), '桌面双栏媒体查询下应强制隐藏 .pwa-top-cap');
+  assert.ok(html.includes('html.is-standalone .pwa-top-cap,html.apple-standalone .pwa-top-cap,body.is-standalone .pwa-top-cap{display:block;position:fixed;top:0;left:0;right:0;width:100%;height:max(env(safe-area-inset-top,0px),12px);background-color:var(--topbar-bg);z-index:15;pointer-events:none}'));
+  assert.ok(
+    !/\.pwa-top-cap\s*\{[^}]*display\s*:\s*none\s*!important/i.test(html),
+    '不得在停靠侧栏或宽屏/精细指针媒体查询中强制隐藏 .pwa-top-cap，否则 iPad 独立 PWA 会重新触发顶边半透明蒙版'
+  );
+  assert.ok(
+    html.includes('body.left-sidebar-docked .drawer-backdrop{') && /body\.left-sidebar-docked\s+\.drawer-backdrop\{[^}]*z-index:16/.test(html),
+    '停靠态侧边栏应置于 z-index:16，高于 .pwa-top-cap (15) 且低于 .topbar (20)'
+  );
   assert.ok(html.includes('<body>\n  <div id="pwa-top-cap" class="pwa-top-cap" aria-hidden="true"></div>\n  <div class="app">'), '#pwa-top-cap 应挂载于 <body> 内 <div class="app"> 之前');
 
   // 4. 全量 <script> 语法校验

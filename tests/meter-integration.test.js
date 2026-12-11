@@ -403,3 +403,103 @@ test('性能优化回归 2: collect 非 force 轻量元数据未变时跳过全�
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('macOS 更新重启自启回归: 排除 AntigravityDockOverlay 与干扰命令，精准匹配 Antigravity 主进程', () => {
+  const { execFileSync } = require('node:child_process');
+  const { inspectAntigravityHostProcess } = require('../asar-engine');
+
+  const dockOverlayLine =
+    '10001 02:54:09 /Users/demo/Library/Application Support/AntigravityContextMeter/bin/AntigravityDockOverlay.app/Contents/MacOS/AntigravityDockOverlay --socket /tmp/demo-dock.sock';
+  const helperLine =
+    '10002 00:05 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper --type=gpu-process';
+  const grepLine = '10003 00:01 grep /Contents/MacOS/Antigravity';
+  const freshBareHostLine = '20002 00:05 /Applications/Antigravity.app/Contents/MacOS/Antigravity';
+  const debugHostLine = '20003 00:08 /Applications/Antigravity.app/Contents/MacOS/Antigravity --remote-debugging-port=0';
+
+  const onlyNoisePs = [dockOverlayLine, helperLine, grepLine].join('\n');
+  const coexistingBarePs = [dockOverlayLine, helperLine, grepLine, freshBareHostLine].join('\n');
+  const coexistingDebugPs = [dockOverlayLine, helperLine, grepLine, debugHostLine].join('\n');
+
+  const noiseRes = inspectAntigravityHostProcess({ psOutput: onlyNoisePs });
+  assert.equal(noiseRes.running, false, '仅有 DockOverlay/Helper/grep 时不得误判为主进程运行');
+
+  const bareRes = inspectAntigravityHostProcess({ psOutput: coexistingBarePs });
+  assert.equal(bareRes.running, true);
+  assert.equal(bareRes.pid, 20002, '小 PID 旧 DockOverlay 在前时仍应命中大 PID 新裸启主进程');
+  assert.equal(bareRes.hasDebugSwitch, false);
+  assert.equal(bareRes.elapsedSec, 5);
+
+  const debugRes = inspectAntigravityHostProcess({ psOutput: coexistingDebugPs });
+  assert.equal(debugRes.running, true);
+  assert.equal(debugRes.pid, 20003);
+  assert.equal(debugRes.hasDebugSwitch, true);
+
+  if (process.platform === 'win32') return;
+
+  const scriptPath = path.resolve(__dirname, '../bin/ag-context-meter');
+  const scriptSrc = fs.readFileSync(scriptPath, 'utf8');
+  assert.ok(
+    scriptSrc.includes('pgrep -f "/Antigravity\\\\.app/Contents/MacOS/Antigravity([[:space:]]|\\\\$)"'),
+    'macOS 增强启动器 pgrep 规则应包含词尾边界防止前缀误匹配'
+  );
+
+  // 直接验证 bin/ag-context-meter 中的 get_host_ps_line() 过滤规则
+  const fnMatch = scriptSrc.match(/get_host_ps_line\(\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'bin/ag-context-meter 应包含 get_host_ps_line() 定义');
+  const runGetHostPsLine = (mockPs) =>
+    execFileSync('bash', ['-c', `${fnMatch[0]}\nget_host_ps_line`], {
+      encoding: 'utf8',
+      env: { ...process.env, AG_MOCK_PS_OUTPUT: mockPs }
+    }).trim();
+
+  assert.equal(runGetHostPsLine(onlyNoisePs), '', 'get_host_ps_line 必须忽略 AntigravityDockOverlay/Helper/grep');
+  assert.equal(
+    runGetHostPsLine(coexistingBarePs),
+    freshBareHostLine,
+    'get_host_ps_line 必须在旧 DockOverlay 与新裸启主进程并存时命中新主进程'
+  );
+  assert.equal(
+    runGetHostPsLine(coexistingDebugPs),
+    debugHostLine,
+    'get_host_ps_line 必须在带 --remote-debugging-port=0 时精确命中主进程'
+  );
+
+  // 端到端验证 _auto-trigger 不再把 AntigravityDockOverlay 误写入 skip 锁
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-auto-trigger-test-'));
+  try {
+    const lockNoise = path.join(tmpDir, 'noise.lock');
+    execFileSync('bash', [scriptPath, '_auto-trigger'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: tmpDir,
+        TMPDIR: tmpDir,
+        AG_RELAUNCH_LOCK_FILE: lockNoise,
+        AG_MOCK_SHIPIT_RUNNING: '0',
+        AG_MOCK_PS_OUTPUT: onlyNoisePs
+      }
+    });
+    assert.equal(fs.existsSync(lockNoise), false, '仅运行 AntigravityDockOverlay 时 _auto-trigger 不得写入 skip 锁');
+
+    const lockCoexist = path.join(tmpDir, 'coexist.lock');
+    const oldBareHostLine = '20009 05:00 /Applications/Antigravity.app/Contents/MacOS/Antigravity';
+    execFileSync('bash', [scriptPath, '_auto-trigger'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: tmpDir,
+        TMPDIR: tmpDir,
+        AG_RELAUNCH_LOCK_FILE: lockCoexist,
+        AG_MOCK_SHIPIT_RUNNING: '0',
+        AG_MOCK_PS_OUTPUT: [dockOverlayLine, helperLine, oldBareHostLine].join('\n')
+      }
+    });
+    assert.equal(
+      fs.readFileSync(lockCoexist, 'utf8').trim(),
+      '0 skip:20009',
+      '_auto-trigger 应仅对真实主进程 PID (20009) 决策，绝不能误判 DockOverlay PID (10001)'
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

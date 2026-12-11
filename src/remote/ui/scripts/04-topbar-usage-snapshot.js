@@ -106,6 +106,9 @@
         }
       }
       selectedConversationId = nextId || '';
+      if (selectedConversationId && selectedConversationId !== '__new__' && typeof clearNewDraftMeta === 'function') {
+        clearNewDraftMeta();
+      }
       try {
         if (selectedConversationId) sessionStorage.setItem(CONV_ID_SESSION_KEY, selectedConversationId);
         else sessionStorage.removeItem(CONV_ID_SESSION_KEY);
@@ -116,6 +119,7 @@
         }
       } catch {}
       if (oldId !== selectedConversationId) {
+        recentModelSwitchLock = null;
         if (typeof closeComposerAcMenu === 'function') closeComposerAcMenu();
         if (typeof attachmentsByConv !== 'undefined') {
           const nextRec = attachmentsByConv.get(getConvAttachKey(selectedConversationId));
@@ -1207,10 +1211,49 @@
           lastRenderedServerSnapSeq = snapSeqNum;
         }
       }
+      if (
+        !isClientCacheRestore &&
+        selectedConversationId === '__new__' &&
+        !snap.isNewConversation &&
+        snap.draftPromoted !== true &&
+        opts?.allowNewPromotion !== true &&
+        opts?.requestedConvId === '__new__'
+      ) {
+        const dMeta = typeof loadNewDraftMeta === 'function' ? loadNewDraftMeta() : null;
+        const keepPid = dMeta?.blankWorkspace
+          ? ''
+          : String(dMeta?.projectId || (typeof selectedProjectId === 'string' ? selectedProjectId : '') || '').trim();
+        const keepPname = dMeta?.blankWorkspace
+          ? ''
+          : String(dMeta?.projectName || (typeof selectedProjectFallbackName === 'string' ? selectedProjectFallbackName : '') || '').trim();
+        snap = Object.assign({}, snap, {
+          isolated: true,
+          isNewConversation: true,
+          sessionId: '__new__',
+          activeConversationId: '',
+          title: '新对话',
+          currentProjectId: keepPid,
+          currentProjectName: keepPname,
+          contextBadge: '--%',
+          contextPanel: null,
+          pulseText: '',
+          suggestions: [],
+          messages: [],
+          totalMessages: 0,
+          hasEarlierMessages: false,
+          pendingApprovals: [],
+          pendingPrompts: [],
+          queuedMessages: [],
+          busy: false
+        });
+      }
       if (!isClientCacheRestore && recentModelSwitchLock && typeof snap === 'object') {
-        if (Date.now() >= recentModelSwitchLock.until || (snap.model && snap.model === recentModelSwitchLock.model)) {
+        const snapConvId = snap.isNewConversation ? '__new__' : String(snap.activeConversationId || snap.sessionId || '');
+        const lockConvId = String(recentModelSwitchLock.conversationId || '');
+        const lockMatchesConv = !lockConvId || !snapConvId || snapConvId === lockConvId;
+        if (Date.now() >= recentModelSwitchLock.until || (lockMatchesConv && snap.model && snap.model === recentModelSwitchLock.model)) {
           recentModelSwitchLock = null;
-        } else {
+        } else if (lockMatchesConv) {
           snap = applyModelSwitchLockToSnap(snap, recentModelSwitchLock);
         }
       }
@@ -1343,7 +1386,9 @@
           }
         } else if (!snap.isolatedError) {
           if (selectedConversationId === '__new__' && snap.sessionId && snap.sessionId !== '__new__') {
-            applySelectedConversation(resolvedSnapId);
+            if (snap.draftPromoted === true || opts?.allowNewPromotion === true) {
+              applySelectedConversation(resolvedSnapId);
+            }
           } else if (!selectedConversationId && isPersistableConversationId(resolvedSnapId)) {
             applySelectedConversation(resolvedSnapId);
           }
@@ -2511,9 +2556,13 @@
                     if (fillVal && !alreadyRestoredText) {
                       ta.value = ta.value.trim() ? (ta.value.trimEnd() + '\n' + fillVal) : fillVal;
                       saveDraftForConv(editOriginConvId || selectedConversationId, ta.value);
-                      ta.style.height = 'auto';
-                      const maxH = isDesktopLayout() ? 180 : 112;
-                      ta.style.height = Math.min(maxH, Math.max(28, ta.scrollHeight)) + 'px';
+                      if (typeof syncComposerTextareaHeight === 'function') {
+                        syncComposerTextareaHeight({ force: true });
+                      } else {
+                        ta.style.height = 'auto';
+                        const maxH = isDesktopLayout() ? 180 : 112;
+                        ta.style.height = Math.min(maxH, Math.max(28, ta.scrollHeight)) + 'px';
+                      }
                       ta.focus();
                       if (textRestoreKey && !res?.ok && (res?.attachmentsPreserved || res?.textPreserved)) {
                         restoredQueueEditTextKeys.add(textRestoreKey);
@@ -2609,7 +2658,16 @@
         document.body?.classList?.toggle?.('has-approval-dock', apVisible);
         document.body?.classList?.toggle?.('has-upper-dock', apVisible || qVisible);
       } catch {}
-      if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight();
+      const readDockH = (el, visible) => {
+        if (!visible || !el) return 0;
+        const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+        return Math.round((r && Number.isFinite(r.height) && r.height > 0) ? r.height : (Number(el.offsetHeight) || 0));
+      };
+      const nextSig = [apVisible ? 1 : 0, readDockH(apEl, apVisible), qVisible ? 1 : 0, readDockH(qEl, qVisible)].join(':');
+      if (nextSig !== syncUpperDockStackState._lastSig) {
+        syncUpperDockStackState._lastSig = nextSig;
+        if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight();
+      }
       if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
     }
 
