@@ -2447,18 +2447,19 @@ test('需求 10: 功能显示开关实时隐藏/显示顶栏入口与对话区�
   // 1. 默认开启全部 6 项功能
   assert.ok(shadow.getElementById('settings-card-features'), '设置面板首页应包含功能显示开关卡片');
   const toggleIds = [
-    ['set-feat-tokens', 'showTopbarTokens'],
-    ['set-feat-cli', 'showTopbarCli'],
-    ['set-feat-quota', 'showTopbarQuota'],
-    ['set-feat-remote', 'showTopbarRemote'],
-    ['set-feat-quickbar', 'showQuickBar'],
-    ['set-feat-chatnav', 'showChatNav'],
-    ['set-feat-folders', 'showSidebarFolders']
+    ['set-feat-tokens', 'showTopbarTokens', true],
+    ['set-feat-cli', 'showTopbarCli', true],
+    ['set-feat-quota', 'showTopbarQuota', true],
+    ['set-feat-remote', 'showTopbarRemote', true],
+    ['set-feat-quickbar', 'showQuickBar', true],
+    ['set-feat-chatnav', 'showChatNav', true],
+    ['set-feat-proj-groups', 'showProjectGroups', false],
+    ['set-feat-folders', 'showSidebarFolders', false]
   ];
-  for (const [id] of toggleIds) {
+  for (const [id, _key, expectedDefault] of toggleIds) {
     const chk = shadow.getElementById(id);
     assert.ok(chk, `应存在开关 #${id}`);
-    assert.equal(chk.checked, true, `#${id} 默认应为开启状态`);
+    assert.equal(chk.checked, expectedDefault, `#${id} 默认状态应为 ${expectedDefault}`);
   }
   assert.ok(env.doc.getElementById('ag-quick-capsule-bar'), '默认应挂载输入框快捷操作栏');
   assert.ok(env.doc.getElementById('ag-chat-nav-float'), '默认应挂载对话右侧悬浮导航');
@@ -2510,11 +2511,11 @@ test('需求 10: 功能显示开关实时隐藏/显示顶栏入口与对话区�
     '关闭功能开关后应透传 uiPreferences.featureFlags 到宿主保存'
   );
 
-  // 4. 一键全部恢复显示
+  // 4. 一键全部恢复默认显示
   shadow.getElementById('btn-reset-feature-toggles')?.click();
   await new Promise(r => setTimeout(r, 15));
-  for (const [id] of toggleIds) {
-    assert.equal(shadow.getElementById(id)?.checked, true, `恢复全部后 #${id} 应重新勾选`);
+  for (const [id, _key, expectedDefault] of toggleIds) {
+    assert.equal(shadow.getElementById(id)?.checked, expectedDefault, `恢复默认后 #${id} 应回到默认态 ${expectedDefault}`);
   }
   assert.equal(host.getAttribute('data-hide-tokens'), null);
   assert.equal(host.getAttribute('data-hide-cli'), null);
@@ -7421,7 +7422,7 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     assert.ok(cssText.includes('.new-proj-mini-btn{') && cssText.includes('width:34px;height:34px;padding:0'), '新建项目按钮应采用 34×34 紧凑纯图标样式以免挤压左侧栏');
     assert.equal(html.includes('id="btn-theme"'), false, '对话右上角外观按钮应已移除');
     assert.ok(html.includes('id="theme-seg"'), '侧边栏底部纯图标三态选择器必须与新建项目/多项目控件并存');
-    assert.ok(mobileCss.includes('.new-chat-group{display:flex;align-items:center;gap:6px'), '顶部新建对话与同步桌面按钮应并排在同一行');
+    assert.ok(mobileCss.includes('.new-chat-group{display:flex;align-items:center;gap:5px'), '顶部新建对话、新建项目、新建分组与同步按钮应并排在同一行');
     assert.ok(cssText.includes('.follow-desk-btn.is-isolated{') && cssText.includes('var(--accent-bg)'), '同步桌面按钮在脱离桌面态时应使用主题紫色高亮变量');
     assert.equal(html.includes('id="new-chat-sub"'), false, '顶部新建对话不再渲染占行项目副标题');
     assert.equal(html.includes('id="btn-new-chat-project"'), false, '顶部新建对话不再渲染下拉选项目按钮');
@@ -7671,14 +7672,14 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     assert.ok(convListEl.querySelector('.proj-body .conv-item'), '项目下应有带导引线的 .proj-body 包裹会话项');
     assert.equal(envUi.doc.getElementById('btn-theme'), null, '右上角顶栏不应渲染独立外观切换按钮');
     assert.ok(envUi.doc.getElementById('theme-seg'), '侧边栏底部三段外观图标控件应与多项目列表共存在渲染 DOM 中');
-    assert.equal((envUi.doc.getElementById('new-chat-label')?.textContent || '').trim(), '新建对话', '顶部新建对话应精简为单行「新建对话」');
-    assert.equal(envUi.doc.getElementById('btn-follow-desktop')?.hidden, false, '同步桌面按钮应常驻显示不因状态跳动');
+    assert.equal((envUi.doc.getElementById('new-chat-label')?.textContent || '').trim(), '＋对话', '顶部新建对话应精简为「＋对话」');
+    assert.equal(envUi.doc.getElementById('btn-follow-desktop')?.hidden, false, '同步按钮应常驻显示不因状态跳动');
     const recentTabEl = envUi.doc.querySelector('#conv-view-tabs button[data-conv-view="recent"]');
     const recentTabTxt = (recentTabEl?.textContent || '').trim();
     assert.ok(recentTabTxt.startsWith('活跃') && !recentTabTxt.includes('最近活跃'), `顶部标签应简写为「活跃」，实际: ${recentTabTxt}`);
     const newProjBtnDom = envUi.doc.getElementById('btn-new-project');
-    assert.ok(newProjBtnDom && newProjBtnDom.querySelector('svg'), '侧边栏新建项目按钮应渲染文件夹加号 SVG 图标');
-    assert.equal((newProjBtnDom.textContent || '').trim(), '', '侧边栏新建项目按钮应为紧凑纯图标形态，不附带占空间的文字');
+    assert.ok(newProjBtnDom, '侧边栏顶部操作条应包含新建项目按钮');
+    assert.equal((newProjBtnDom.textContent || '').trim(), '＋项目', '新建项目按钮应显示「＋项目」并与「＋对话」并排');
     assert.equal(newProjBtnDom.getAttribute('aria-label'), '新建项目');
     envUi.doc.querySelector('#theme-seg button[data-theme-mode="light"]').click();
     assert.equal(envUi.doc.documentElement.getAttribute('data-theme'), 'light', '切换固定浅色模式后应立即更新 html[data-theme="light"]');
@@ -7762,7 +7763,7 @@ test('PR #5 / 远程需求 26: 项目分组头样式层级、Enter换行按钮�
     assert.equal(createRpc.body.project.projectResources.resources[0].gitFolder.defaultBranch, 'main');
     assert.equal(currentProjIdState, createRpc.body.project.id, '创建后应导航并切换当前项目至新建的 repo-a');
     assert.ok(navCalls.some((c) => c.action === 'new-conversation' && c.projectId === createRpc.body.project.id));
-    assert.equal((envUi.doc.getElementById('new-chat-label')?.textContent || '').trim(), '新建对话', '主标题应固定保持「新建对话」');
+    assert.equal((envUi.doc.getElementById('new-chat-label')?.textContent || '').trim(), '＋对话', '主标题应固定保持「＋对话」');
     assert.equal((envUi.doc.getElementById('conv-project-badge')?.textContent || '').trim(), 'repo-a', '顶栏项目徽章应显示刚创建的新项目名');
 
     // 验证创建成功但桌面端导航失败时：不误关弹窗也不误报成功，且支持直接重试进入已有项目
@@ -38969,7 +38970,7 @@ test('桌面增强新开关默认态、已发消息原位编辑重发与每轮�
     await new Promise(r => setTimeout(r, 80));
     assert.equal(revertCalls.length, 2);
     assert.equal(revertCalls[1]?.cid, 'demo-conv-1234');
-    assert.equal(revertCalls[1]?.idx, 0);
+    assert.equal(revertCalls[1]?.idx, -1);
     assert.equal(revertCalls[1]?.opts?.conversationOnly, true);
 
     // 关闭编辑开关时移除所有编辑按钮
@@ -41736,6 +41737,7 @@ test('侧边栏单行双胶囊空白新建 + 远程端 agent-embed HTML 沙盒�
   const blankHandler = remoteMod.createRemoteHttpHandler(
     { token: blankTok, enabledChannels: { lan: true, bonjour: true, tailscale: true, tunnel: true } },
     {
+      getRemoteSettings: () => ({ uiPreferences: {} }),
       fetchSnapshot: async (_t, opts = {}) => {
         const reqCid = String(opts?.conversationId || '').trim();
         const found = createdBlankConvs.find((c) => c.id === reqCid);
@@ -44867,8 +44869,12 @@ test('P1 #63: 远程端手机顶栏方案 A 精简（用量合并配额与防误
     assert.equal(byId['btn-quota'].hidden, false);
     assert.equal(byId['quota-drawer'].hidden, false);
     assert.match(byId['quota-main'].textContent, /^用量/);
-    assert.equal(byId['quota-drawer'].innerHTML.includes('data-quota-tab='), false, '单页模式不应渲染多余双栏切换');
+    assert.equal(byId['quota-drawer'].innerHTML.includes('data-quota-tab="quota"'), false, '关闭配额胶囊后不应渲染配额切换按钮');
+    assert.ok(byId['quota-drawer'].innerHTML.includes('data-quota-tab="usage"') && byId['quota-drawer'].innerHTML.includes('data-quota-tab="projects"'), '仅显示用量面板时应保留用量与项目两栏切换');
     assert.ok(byId['quota-drawer'].innerHTML.includes('累计总用量') && byId['quota-drawer'].innerHTML.includes('API 参考等值'));
+
+    t63.applyRemoteDisplayConfig({ ...baseSnap, displayConfig: { showQuotaPill: true, showUsagePanel: false } });
+    assert.equal(byId['quota-drawer'].innerHTML.includes('data-quota-tab='), false, '仅显示配额单页模式不应渲染多余双栏切换');
 
     // 恢复双开后通过 openTopDrawer('usage') 亦可正常切页，两者都关才隐藏
     t63.applyRemoteDisplayConfig({ ...baseSnap, displayConfig: { showQuotaPill: true, showUsagePanel: true } });

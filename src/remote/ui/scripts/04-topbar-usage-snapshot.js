@@ -199,12 +199,33 @@
     }
 
     let quotaDrawerTab = 'quota';
+    let projectUsageRange = (() => {
+      try {
+        const s = sessionStorage.getItem(PROJ_USAGE_RANGE_SESSION_KEY);
+        return (s === 'month' || s === 'week7' || s === 'today') ? s : 'all';
+      } catch {
+        return 'all';
+      }
+    })();
+    let projectUsageIncludeArchived = (() => {
+      try {
+        const s = sessionStorage.getItem(PROJ_USAGE_ARCH_SESSION_KEY);
+        return s === '0' ? false : true;
+      } catch {
+        return true;
+      }
+    })();
+    const expandedProjectUsageIds = new Set();
+    const expandedProjectConvShowAll = new Set();
 
     function resolveEffectiveQuotaTab(cfg) {
       const c = cfg || getEffectiveDisplayConfig(latestSnap);
       if (c.showQuotaPill && !c.showUsagePanel) return 'quota';
-      if (!c.showQuotaPill && c.showUsagePanel) return 'usage';
-      return quotaDrawerTab === 'usage' ? 'usage' : 'quota';
+      if (!c.showQuotaPill && c.showUsagePanel) {
+        return quotaDrawerTab === 'projects' ? 'projects' : 'usage';
+      }
+      if (quotaDrawerTab === 'usage' || quotaDrawerTab === 'projects') return quotaDrawerTab;
+      return 'quota';
     }
 
     function computeChipsBarVisible(snap, cfg) {
@@ -272,7 +293,7 @@
       }
       if ($('quota-drawer') && !$('quota-drawer').hidden) {
         renderQuotaDrawer(latestSnap);
-        if (quotaDrawerTab === 'usage' && prevQuotaTab !== 'usage' && !cachedUsageData) {
+        if ((quotaDrawerTab === 'usage' || quotaDrawerTab === 'projects') && prevQuotaTab !== quotaDrawerTab && !cachedUsageData) {
           void fetchUsageData(false);
         }
       }
@@ -348,7 +369,7 @@
       renderUsageDrawer(cachedUsageData);
       const q = force ? '?force=1' : '';
       try {
-        const res = await fetchWithTimeout((apiBase || '') + '/api/usage' + q, { headers: authHeaders(), cache: 'no-store' }, 6000);
+        const res = await fetchWithTimeout((apiBase || '') + '/api/usage' + q, { headers: authHeaders(), cache: 'no-store' }, 15000);
         if (res.status === 401) { location.reload(); return null; }
         const json = await res.json().catch(() => null);
         if (json?.ok && json.data) {
@@ -380,15 +401,20 @@
       if (!targetBox || !targetBox.style) return;
       try {
         const topbarEl = document.querySelector?.('.topbar');
+        const archivedBannerEl = $('archived-banner');
         const bannerEl = $('conn-banner');
         let maxBottom = 0;
         if (topbarEl && typeof topbarEl.getBoundingClientRect === 'function') {
           const r = topbarEl.getBoundingClientRect();
           if (r && Number.isFinite(r.bottom) && r.bottom > maxBottom) maxBottom = r.bottom;
         }
+        if (archivedBannerEl && !archivedBannerEl.hidden && typeof archivedBannerEl.getBoundingClientRect === 'function') {
+          const ra = archivedBannerEl.getBoundingClientRect();
+          if (ra && Number.isFinite(ra.height) && ra.height > 0 && Number.isFinite(ra.bottom) && ra.bottom > maxBottom) maxBottom = ra.bottom;
+        }
         if (bannerEl && !bannerEl.hidden && typeof bannerEl.getBoundingClientRect === 'function') {
           const rb = bannerEl.getBoundingClientRect();
-          if (rb && Number.isFinite(rb.bottom) && rb.bottom > maxBottom) maxBottom = rb.bottom;
+          if (rb && Number.isFinite(rb.height) && rb.height > 0 && Number.isFinite(rb.bottom) && rb.bottom > maxBottom) maxBottom = rb.bottom;
         }
         if (maxBottom > 0) {
           targetBox.style.top = Math.round(maxBottom + 6) + 'px';
@@ -402,9 +428,10 @@
       const ctxBox = $('context-drawer');
       const quotaBox = $('quota-drawer');
       const cfg = getEffectiveDisplayConfig(latestSnap);
-      const isQuotaLike = kind === 'quota' || kind === 'usage';
+      const isQuotaLike = kind === 'quota' || kind === 'usage' || kind === 'projects';
       const targetBox = kind === 'context' ? ctxBox : (isQuotaLike ? quotaBox : null);
       if (kind === 'usage') quotaDrawerTab = 'usage';
+      else if (kind === 'projects') quotaDrawerTab = 'projects';
       else if (kind === 'quota') quotaDrawerTab = resolveEffectiveQuotaTab(cfg);
       const willOpen = Boolean(targetBox && targetBox.hidden);
 
@@ -425,7 +452,7 @@
           void fetchContextPanelData();
         } else if (isQuotaLike) {
           renderQuotaDrawer(latestSnap);
-          if (quotaDrawerTab === 'usage') {
+          if ((quotaDrawerTab === 'usage' || quotaDrawerTab === 'projects') && !cachedUsageData) {
             void fetchUsageData(false);
           }
         }
@@ -874,10 +901,204 @@
         trendCardHtml;
     }
 
+    function computeProjectUsageView(usageData, sourceFilter, rangeKey, includeArchived) {
+      const pu = usageData?.projectUsage;
+      const rawProjects = Array.isArray(pu?.projects) ? pu.projects : [];
+      const src = (sourceFilter === 'desktop' || sourceFilter === 'cli') ? sourceFilter : 'all';
+      const rKey = (rangeKey === 'month' || rangeKey === 'week7' || rangeKey === 'today') ? rangeKey : 'all';
+      const incArch = includeArchived !== false;
+
+      let grandTotal = 0;
+      let totalConvs = 0;
+      let totalArchivedConvs = 0;
+      const projects = [];
+
+      for (const proj of rawProjects) {
+        if (!proj) continue;
+        const convList = [];
+        let pTotal = 0, pInput = 0, pCache = 0, pOutput = 0, pSteps = 0, pCost = 0;
+        let pArchCount = 0;
+
+        for (const conv of (Array.isArray(proj.conversations) ? proj.conversations : [])) {
+          if (!conv) continue;
+          if (src !== 'all' && conv.source !== src) continue;
+          const isArch = Boolean(conv.archived || proj.archived);
+          if (!incArch && isArch) continue;
+          const stats = conv.ranges?.[rKey];
+          const tot = Number(stats?.total || 0);
+          if (tot <= 0) continue;
+
+          const inp = Number(stats?.input || 0);
+          const ca = Number(stats?.cache || 0);
+          const outp = Number(stats?.output || 0);
+          const steps = Number(stats?.steps || 0);
+          const costUSD = Number(stats?.costUSD || 0);
+
+          pTotal += tot;
+          pInput += inp;
+          pCache += ca;
+          pOutput += outp;
+          pSteps += steps;
+          pCost += costUSD;
+          if (isArch) pArchCount += 1;
+
+          convList.push({
+            id: conv.id,
+            title: conv.title || ('对话 ' + String(conv.id || '').slice(0, 8)),
+            source: conv.source === 'cli' ? 'cli' : 'desktop',
+            archived: isArch,
+            subagentCount: Number(conv.subagentCount || 0),
+            lastActiveDate: conv.lastActiveDate || '',
+            total: tot,
+            input: inp,
+            cache: ca,
+            output: outp,
+            steps,
+            costUSD
+          });
+        }
+
+        if (pTotal <= 0 || !convList.length) continue;
+        convList.sort((a, b) => (b.total - a.total) || String(b.lastActiveDate || '').localeCompare(String(a.lastActiveDate || '')));
+        grandTotal += pTotal;
+        totalConvs += convList.length;
+        totalArchivedConvs += pArchCount;
+        projects.push({
+          id: proj.id,
+          name: proj.name || proj.id,
+          archived: Boolean(proj.archived),
+          special: Boolean(proj.special),
+          total: pTotal,
+          input: pInput,
+          cache: pCache,
+          output: pOutput,
+          steps: pSteps,
+          costUSD: pCost,
+          archivedCount: pArchCount,
+          conversations: convList
+        });
+      }
+
+      projects.sort((a, b) => (b.total - a.total) || String(a.name || '').localeCompare(String(b.name || '')));
+      return {
+        hasData: Boolean(pu && Array.isArray(pu.projects)),
+        grandTotal,
+        totalConvs,
+        totalArchivedConvs,
+        projects
+      };
+    }
+
+    function fmtProjCostStr(usd) {
+      const n = Number(usd || 0);
+      if (!(n > 0)) return '';
+      return n < 0.01 ? '<$0.01' : ('$' + n.toFixed(2));
+    }
+
+    function renderProjectUsageBodyHtml(usageData) {
+      const view = computeProjectUsageView(usageData, usageSourceFilter, projectUsageRange, projectUsageIncludeArchived);
+      const showRefCost = Boolean(
+        typeof getEffectiveShowApiRefCost === 'function'
+          ? getEffectiveShowApiRefCost(latestSnap, cachedContextResp)
+          : (typeof latestSnap?.showApiReferenceCost === 'boolean' ? latestSnap.showApiReferenceCost : remoteShowApiRefCost)
+      );
+      const rangeLabels = { all: '全量历史', month: '本月', week7: '近 7 天', today: '今日' };
+
+      const srcTabsHtml = '<div class="usage-src-tabs">' +
+        [['all', '全部'], ['desktop', '桌面端'], ['cli', 'CLI']].map(([k, lbl]) =>
+          '<button class="usage-src-btn' + (usageSourceFilter === k ? ' active' : '') + '" data-src="' + k + '" type="button">' + lbl + '</button>'
+        ).join('') +
+      '</div>';
+
+      const filterBarHtml = '<div class="proj-usage-filter-bar">' +
+        '<div class="proj-usage-range-tabs" role="tablist" aria-label="项目统计时间范围">' +
+          [['all', '全部'], ['month', '本月'], ['week7', '近7天'], ['today', '今日']].map(([k, lbl]) =>
+            '<button class="proj-usage-range-btn' + (projectUsageRange === k ? ' active' : '') + '" data-proj-range="' + k + '" type="button" role="tab" aria-selected="' + (projectUsageRange === k ? 'true' : 'false') + '">' + lbl + '</button>'
+          ).join('') +
+        '</div>' +
+        '<button id="btn-proj-toggle-archived" class="proj-usage-arch-btn' + (projectUsageIncludeArchived ? ' active' : '') + '" type="button" aria-pressed="' + (projectUsageIncludeArchived ? 'true' : 'false') + '">含归档</button>' +
+      '</div>';
+
+      const kpiHtml = '<div class="usage-kpi-grid">' +
+        '<div class="ctx-stat-box"><div class="ctx-stat-lbl">' + esc(rangeLabels[projectUsageRange] || '全量历史') + '总用量</div><div class="ctx-stat-val">' + esc(fmtNumShort(view.grandTotal)) + '</div><div class="usage-kpi-sub">' + esc(String(view.projects.length)) + ' 个项目</div></div>' +
+        '<div class="ctx-stat-box"><div class="ctx-stat-lbl">统计对话数</div><div class="ctx-stat-val">' + esc(String(view.totalConvs)) + '</div><div class="usage-kpi-sub">' + (projectUsageIncludeArchived ? ('含归档 ' + view.totalArchivedConvs + ' 条') : '仅活跃对话') + '</div></div>' +
+      '</div>';
+
+      let listHtml = '';
+      if (!usageData && usageRefreshing) {
+        listHtml = '<div class="qreset">正在统计各项目（含归档对话）Token 用量…</div>';
+      } else if (!view.hasData) {
+        listHtml = '<div class="qreset">点击右上角刷新同步按项目统计明细</div>';
+      } else if (!view.projects.length) {
+        listHtml = '<div class="qreset">当前筛选条件下暂无项目 Token 记录</div>';
+      } else {
+        const maxProjTok = Math.max(1, view.projects[0].total);
+        listHtml = '<div class="proj-usage-list">' +
+          view.projects.map((p) => {
+            const isExp = expandedProjectUsageIds.has(p.id);
+            const sharePct = view.grandTotal > 0 ? ((p.total / view.grandTotal) * 100) : 0;
+            const shareText = sharePct >= 1 ? Math.round(sharePct) + '%' : (sharePct > 0 ? '<1%' : '0%');
+            const barW = Math.max(4, Math.round((p.total / maxProjTok) * 100));
+            const costBadge = showRefCost && p.costUSD > 0 ? (' · 约 ' + fmtProjCostStr(p.costUSD)) : '';
+            const archBadge = p.archived ? '<span class="proj-usage-badge">已归档</span>' : '';
+            const subLine = '入 ' + fmtNumShort(p.input) + ' · 缓 ' + fmtNumShort(p.cache) + ' · 出 ' + fmtNumShort(p.output) +
+              ' · ' + p.conversations.length + ' 对话' + (p.archivedCount > 0 ? (' (含归档 ' + p.archivedCount + ')') : '') + costBadge;
+
+            let convsHtml = '';
+            if (isExp) {
+              const showAll = expandedProjectConvShowAll.has(p.id);
+              const limit = showAll ? p.conversations.length : 25;
+              const slice = p.conversations.slice(0, limit);
+              const maxConvTok = Math.max(1, p.conversations[0]?.total || 1);
+              convsHtml = '<div class="proj-usage-convs">' +
+                slice.map((c) => {
+                  const cw = Math.max(4, Math.round((c.total / maxConvTok) * 100));
+                  const tags = [];
+                  if (c.archived) tags.push('<span class="proj-usage-badge">归档</span>');
+                  if (c.source === 'cli') tags.push('<span class="proj-usage-badge">CLI</span>');
+                  if (c.subagentCount > 0) tags.push('<span class="proj-usage-badge">+' + c.subagentCount + '子代理</span>');
+                  const cCost = showRefCost && c.costUSD > 0 ? (' · ' + fmtProjCostStr(c.costUSD)) : '';
+                  return '<div class="proj-usage-conv-row">' +
+                    '<div class="proj-usage-conv-top">' +
+                      '<span class="proj-usage-conv-title" title="' + esc(c.title) + '">' + esc(c.title) + '</span>' +
+                      '<span class="proj-usage-conv-val">' + esc(fmtNumShort(c.total)) + '</span>' +
+                    '</div>' +
+                    '<div class="proj-usage-conv-meta">' +
+                      '<span class="proj-usage-conv-badges">' + tags.join('') + (c.lastActiveDate ? '<span>' + esc(c.lastActiveDate) + '</span>' : '') + '</span>' +
+                      '<span>入 ' + esc(fmtNumShort(c.input)) + ' · 缓 ' + esc(fmtNumShort(c.cache)) + ' · 出 ' + esc(fmtNumShort(c.output)) + esc(cCost) + '</span>' +
+                    '</div>' +
+                    '<div class="usage-detail-meter"><div class="usage-detail-fill" style="width:' + cw + '%"></div></div>' +
+                  '</div>';
+                }).join('') +
+                (p.conversations.length > 25
+                  ? '<button class="proj-usage-more-btn" type="button" data-proj-more="' + esc(p.id) + '">' + (showAll ? '收起部分对话' : ('展开剩余 ' + (p.conversations.length - 25) + ' 条对话')) + '</button>'
+                  : '') +
+              '</div>';
+            }
+
+            return '<div class="proj-usage-card' + (isExp ? ' is-expanded' : '') + '">' +
+              '<button class="proj-usage-row" type="button" data-proj-id="' + esc(p.id) + '" aria-expanded="' + (isExp ? 'true' : 'false') + '">' +
+                '<div class="proj-usage-row-top">' +
+                  '<span class="proj-usage-name"><span class="proj-usage-caret">' + (isExp ? '▾' : '▸') + '</span><span class="proj-usage-name-txt">' + esc(p.name) + '</span>' + archBadge + '</span>' +
+                  '<span class="proj-usage-val">' + esc(fmtNumShort(p.total)) + ' <small>(' + esc(shareText) + ')</small></span>' +
+                '</div>' +
+                '<div class="proj-usage-row-sub">' + esc(subLine) + '</div>' +
+                '<div class="usage-detail-meter"><div class="usage-detail-fill" style="width:' + barW + '%"></div></div>' +
+              '</button>' +
+              convsHtml +
+            '</div>';
+          }).join('') +
+        '</div>';
+      }
+
+      return srcTabsHtml + filterBarHtml + kpiHtml + listHtml;
+    }
+
     function renderUsageDrawer(usageData) {
       const box = $('quota-drawer');
       if (!box || box.hidden) return;
-      if (resolveEffectiveQuotaTab(getEffectiveDisplayConfig(latestSnap)) === 'usage') {
+      const tab = resolveEffectiveQuotaTab(getEffectiveDisplayConfig(latestSnap));
+      if (tab === 'usage' || tab === 'projects') {
         renderQuotaDrawer(latestSnap, usageData);
       }
     }
@@ -888,21 +1109,31 @@
       const cfg = getEffectiveDisplayConfig(snap || latestSnap);
       const activeTab = resolveEffectiveQuotaTab(cfg);
       quotaDrawerTab = activeTab;
-      const showTabs = Boolean(cfg.showQuotaPill && cfg.showUsagePanel);
+      const tabHtmlParts = [];
+      if (cfg.showQuotaPill) {
+        tabHtmlParts.push('<button class="quota-drawer-tab' + (activeTab === 'quota' ? ' active' : '') + '" data-quota-tab="quota" type="button" role="tab" aria-selected="' + (activeTab === 'quota' ? 'true' : 'false') + '">配额</button>');
+      }
+      if (cfg.showUsagePanel) {
+        tabHtmlParts.push('<button class="quota-drawer-tab' + (activeTab === 'usage' ? ' active' : '') + '" data-quota-tab="usage" type="button" role="tab" aria-selected="' + (activeTab === 'usage' ? 'true' : 'false') + '">用量</button>');
+        tabHtmlParts.push('<button class="quota-drawer-tab' + (activeTab === 'projects' ? ' active' : '') + '" data-quota-tab="projects" type="button" role="tab" aria-selected="' + (activeTab === 'projects' ? 'true' : 'false') + '">项目</button>');
+      }
+      const showTabs = tabHtmlParts.length > 1;
 
       const headerLeftHtml = showTabs
         ? '<div class="quota-drawer-tabs" role="tablist" aria-label="配额与用量切换">' +
-            '<button class="quota-drawer-tab' + (activeTab === 'quota' ? ' active' : '') + '" data-quota-tab="quota" type="button" role="tab" aria-selected="' + (activeTab === 'quota' ? 'true' : 'false') + '">配额</button>' +
-            '<button class="quota-drawer-tab' + (activeTab === 'usage' ? ' active' : '') + '" data-quota-tab="usage" type="button" role="tab" aria-selected="' + (activeTab === 'usage' ? 'true' : 'false') + '">用量</button>' +
+            tabHtmlParts.join('') +
           '</div>'
-        : '<strong style="font-size:13.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + (activeTab === 'usage' ? '本机已记录用量' : '双窗口剩余配额') + '</strong>';
+        : '<strong style="font-size:13.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + (activeTab === 'projects' ? '按项目用量' : (activeTab === 'usage' ? '本机已记录用量' : '双窗口剩余配额')) + '</strong>';
 
-      const refreshBtnId = activeTab === 'usage' ? 'btn-refresh-usage' : 'btn-refresh-quota';
-      const isSpin = activeTab === 'usage' ? usageRefreshing : quotaRefreshing;
+      const isUsageKind = activeTab === 'usage' || activeTab === 'projects';
+      const refreshBtnId = isUsageKind ? 'btn-refresh-usage' : 'btn-refresh-quota';
+      const isSpin = isUsageKind ? usageRefreshing : quotaRefreshing;
       const refreshBtnHtml = '<button id="' + refreshBtnId + '" class="icon-btn drawer-refresh-btn' + (isSpin ? ' is-spinning' : '') + '" type="button"' + (isSpin ? ' disabled' : '') + '>' + REFRESH_ICON_SVG + '<span>' + (isSpin ? '刷新中' : '刷新') + '</span></button>';
 
       let bodyHtml = '';
-      if (activeTab === 'usage') {
+      if (activeTab === 'projects') {
+        bodyHtml = renderProjectUsageBodyHtml(explicitUsageData !== undefined ? explicitUsageData : cachedUsageData);
+      } else if (activeTab === 'usage') {
         bodyHtml = renderUsageBodyHtml(explicitUsageData !== undefined ? explicitUsageData : cachedUsageData);
       } else {
         const renderPool = (title, pool) => {
@@ -941,17 +1172,72 @@
       box.querySelectorAll?.('[data-quota-tab]')?.forEach?.((tabBtn) => {
         tabBtn.onclick = (e) => {
           e?.stopPropagation?.();
-          const nextTab = tabBtn.getAttribute('data-quota-tab') === 'usage' ? 'usage' : 'quota';
+          const rawTab = tabBtn.getAttribute('data-quota-tab');
+          const nextTab = (rawTab === 'usage' || rawTab === 'projects') ? rawTab : 'quota';
           if (nextTab === quotaDrawerTab) return;
           quotaDrawerTab = nextTab;
           renderQuotaDrawer(latestSnap);
-          if (nextTab === 'usage' && !cachedUsageData) {
+          if ((nextTab === 'usage' || nextTab === 'projects') && !cachedUsageData) {
             void fetchUsageData(false);
           }
         };
       });
 
-      if (activeTab === 'usage') {
+      if (activeTab === 'projects') {
+        box.querySelectorAll?.('.usage-src-btn')?.forEach?.((btn) => {
+          btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            usageSourceFilter = btn.getAttribute('data-src') || 'all';
+            try { sessionStorage.setItem(USAGE_SRC_SESSION_KEY, usageSourceFilter); } catch {}
+            renderQuotaDrawer(latestSnap, cachedUsageData);
+          };
+        });
+        box.querySelectorAll?.('[data-proj-range]')?.forEach?.((btn) => {
+          btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            const r = btn.getAttribute('data-proj-range') || 'all';
+            projectUsageRange = (r === 'month' || r === 'week7' || r === 'today') ? r : 'all';
+            try { sessionStorage.setItem(PROJ_USAGE_RANGE_SESSION_KEY, projectUsageRange); } catch {}
+            renderQuotaDrawer(latestSnap, cachedUsageData);
+          };
+        });
+        const archBtn = $('btn-proj-toggle-archived');
+        if (archBtn) {
+          archBtn.onclick = (e) => {
+            e?.stopPropagation?.();
+            projectUsageIncludeArchived = !projectUsageIncludeArchived;
+            try { sessionStorage.setItem(PROJ_USAGE_ARCH_SESSION_KEY, projectUsageIncludeArchived ? '1' : '0'); } catch {}
+            renderQuotaDrawer(latestSnap, cachedUsageData);
+          };
+        }
+        box.querySelectorAll?.('[data-proj-id]')?.forEach?.((btn) => {
+          btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            const pid = btn.getAttribute('data-proj-id') || '';
+            if (!pid) return;
+            if (expandedProjectUsageIds.has(pid)) expandedProjectUsageIds.delete(pid);
+            else expandedProjectUsageIds.add(pid);
+            renderQuotaDrawer(latestSnap, cachedUsageData);
+          };
+        });
+        box.querySelectorAll?.('[data-proj-more]')?.forEach?.((btn) => {
+          btn.onclick = (e) => {
+            e?.stopPropagation?.();
+            const pid = btn.getAttribute('data-proj-more') || '';
+            if (!pid) return;
+            if (expandedProjectConvShowAll.has(pid)) expandedProjectConvShowAll.delete(pid);
+            else expandedProjectConvShowAll.add(pid);
+            renderQuotaDrawer(latestSnap, cachedUsageData);
+          };
+        });
+        const refUsage = $('btn-refresh-usage');
+        if (refUsage) {
+          refUsage.onclick = (e) => {
+            e?.stopPropagation?.();
+            void fetchUsageData(true);
+          };
+        }
+      } else if (activeTab === 'usage') {
         box.querySelectorAll?.('.usage-src-btn')?.forEach?.((btn) => {
           btn.onclick = (e) => {
             e?.stopPropagation?.();
@@ -1129,7 +1415,7 @@
     function syncNewChatButtonUi(snap) {
       void snap;
       const newChatLabelEl = $('new-chat-label');
-      if (newChatLabelEl) newChatLabelEl.textContent = '新建对话';
+      if (newChatLabelEl) newChatLabelEl.textContent = '＋对话';
       const newChatBtnEl = $('btn-new-chat');
       if (newChatBtnEl) {
         newChatBtnEl.title = '新建空白默认对话';
@@ -1257,6 +1543,70 @@
           snap = applyModelSwitchLockToSnap(snap, recentModelSwitchLock);
         }
       }
+      if (!isClientCacheRestore && snap && typeof snap === 'object' && latestSnap && typeof latestSnap === 'object') {
+        if ((!Array.isArray(snap.modelOptions) || snap.modelOptions.length === 0) && Array.isArray(latestSnap.modelOptions) && latestSnap.modelOptions.length > 0) {
+          const targetId = String(snap.selectedModelId || '').trim().toLowerCase();
+          const targetLbl = String(snap.model || '').trim().toLowerCase();
+          const restoredOpts = latestSnap.modelOptions.map((mo) => {
+            if (!mo || typeof mo !== 'object') return mo;
+            const moId = String(mo.modelId || '').trim().toLowerCase();
+            const moLbl = String(mo.label || '').trim().toLowerCase();
+            const matched = Boolean((targetId && moId === targetId) || (targetLbl && moLbl === targetLbl));
+            return { ...mo, selected: matched };
+          });
+          snap = Object.assign({}, snap, { modelOptions: restoredOpts });
+          if (!snap.orchestratorConfig && latestSnap.orchestratorConfig && typeof latestSnap.orchestratorConfig === 'object') {
+            const prevOrch = latestSnap.orchestratorConfig;
+            const rawModelText = String(snap.model || '').trim();
+            const isOrchModel = /^orchestrator\b/i.test(rawModelText);
+            const rawPlanners = Array.isArray(prevOrch.planners) ? prevOrch.planners : [];
+            const normOrchLbl = (s) => String(s || '').trim().replace(/\(Extra\s+High\)/i, '(XHigh)').toLowerCase();
+            const displayFromPlanner = (p) => {
+              const lbl = String(p?.label || '').trim();
+              const effM = lbl.match(/^(.*?)\s*\((Extra\s+High|XHigh|High|Medium|Low|Max)\)\s*$/i);
+              const base = (effM ? effM[1] : lbl).replace(/^Gemini\s+4\s+/i, '').replace(/^Claude\s+/i, '').trim();
+              const eff = effM ? effM[2].replace(/^XHigh$/i, 'Extra High') : '';
+              return normOrchLbl(eff ? ('Orchestrator · ' + base + ' (' + eff + ')') : ('Orchestrator · ' + base));
+            };
+            let matchedPlanner = null;
+            if (isOrchModel && rawPlanners.length > 0) {
+              const targetSnapOrch = normOrchLbl(rawModelText);
+              matchedPlanner = rawPlanners.find((p) => p && displayFromPlanner(p) === targetSnapOrch) || null;
+            }
+            const rebuiltPlanners = rawPlanners.map((p) => {
+              if (!p || typeof p !== 'object') return p;
+              const isHit = Boolean(matchedPlanner && (
+                (matchedPlanner.modelId && p.modelId === matchedPlanner.modelId) ||
+                (matchedPlanner.value && Number(p.value) === Number(matchedPlanner.value)) ||
+                (matchedPlanner.label && p.label === matchedPlanner.label)
+              ));
+              return Object.assign({}, p, { selected: isHit });
+            });
+            snap.orchestratorConfig = {
+              enabled: Boolean(prevOrch.enabled),
+              canSelectPlanner: Boolean(prevOrch.canSelectPlanner),
+              active: isOrchModel,
+              pickedValue: matchedPlanner ? (Number(matchedPlanner.value || 0) || 0) : 0,
+              pickedModelId: matchedPlanner ? String(matchedPlanner.modelId || '') : '',
+              pickedLabel: matchedPlanner ? String(matchedPlanner.label || '') : '',
+              defaultModelId: String(prevOrch.defaultModelId || ''),
+              orchestratorModelId: isOrchModel
+                ? String(snap.selectedModelId || prevOrch.orchestratorModelId || '')
+                : String(prevOrch.orchestratorModelId || ''),
+              orchestratorLabel: String(prevOrch.orchestratorLabel || 'Orchestrator'),
+              tagTitle: String(prevOrch.tagTitle || ''),
+              isNew: Boolean(prevOrch.isNew),
+              planners: rebuiltPlanners
+            };
+          }
+        }
+        if ((!snap.permissionKey || snap.permissionKey === 'unknown') && latestSnap.permissionKey && latestSnap.permissionKey !== 'unknown') {
+          snap = Object.assign({}, snap, {
+            permissionKey: latestSnap.permissionKey,
+            permissionLabel: latestSnap.permissionLabel || snap.permissionLabel
+          });
+        }
+      }
       latestSnap = snap;
       setConnBannerVisible(false);
       syncChannelPillUi('online');
@@ -1298,6 +1648,7 @@
       if (snap.pushPrefs && typeof syncLocalNotifyPrefs === 'function') syncLocalNotifyPrefs(snap.pushPrefs);
       const displayCfg = applyRemoteDisplayConfig(snap);
       if (typeof applyRemoteLongFoldPref === 'function') applyRemoteLongFoldPref(snap);
+      if (typeof syncRemoteSidebarOrgFromSnap === 'function') syncRemoteSidebarOrgFromSnap(snap);
       const activeConvItem = (!snap.isNewConversation && snap.sessionId && Array.isArray(snap.conversations))
         ? snap.conversations.find((c) => c && c.id === String(snap.sessionId))
         : null;
@@ -1331,6 +1682,16 @@
       }
       if ($('conv-archived-pill')) $('conv-archived-pill').hidden = !activeIsArchived;
       if ($('btn-restore-archived')) $('btn-restore-archived').hidden = !activeIsArchived;
+      const archivedBannerEl = $('archived-banner');
+      const prevArchivedBannerHidden = archivedBannerEl ? archivedBannerEl.hidden : true;
+      if (archivedBannerEl) archivedBannerEl.hidden = !activeIsArchived;
+      document.body?.classList?.toggle?.('is-archived-conv', activeIsArchived);
+      if (archivedBannerEl && prevArchivedBannerHidden !== archivedBannerEl.hidden) {
+        for (const boxId of ['context-drawer', 'usage-drawer', 'quota-drawer']) {
+          const box = $(boxId);
+          if (box && !box.hidden) positionTopDrawer(box);
+        }
+      }
       if (typeof syncArchiveBadgeUi === 'function') syncArchiveBadgeUi(snap);
       if (typeof syncBtwStateFromSnapshot === 'function') syncBtwStateFromSnapshot(snap);
       if (typeof syncAgentsStateFromSnapshot === 'function') syncAgentsStateFromSnapshot(snap);

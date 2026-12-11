@@ -1853,3 +1853,144 @@ test('ELV-93 SVG hourglass wait state and 2.33/2.34 marketplace avoidance with /
 
   api.dispose();
 });
+
+test('desktop #panel-tokens projects view supports time range, source filter, archived toggle, search and expand conversation details', async () => {
+  const h = harness();
+  const api = h.sandbox.__AGContextMeter;
+
+  api.setTokenHistoryForTest({
+    summary: { grandTotalTokens: 1500, todayTokens: 500 },
+    dailyMap: { '2026-12-10': { total: 500, input: 100, cache: 300, output: 100, steps: 2 } },
+    projectUsage: {
+      version: '1.0.0',
+      todayKey: '2026-12-10',
+      projects: [
+        {
+          id: 'proj-alpha',
+          name: 'proj-alpha',
+          archived: false,
+          special: false,
+          conversations: [
+            {
+              id: 'conv-1',
+              title: 'Active alpha chat',
+              source: 'desktop',
+              archived: false,
+              subagentCount: 1,
+              lastActiveDate: '2026-12-10',
+              ranges: {
+                all: { total: 500, input: 100, cache: 300, output: 100, steps: 2, costUSD: 0.01 },
+                month: { total: 500, input: 100, cache: 300, output: 100, steps: 2, costUSD: 0.01 },
+                week7: { total: 500, input: 100, cache: 300, output: 100, steps: 2, costUSD: 0.01 },
+                today: { total: 500, input: 100, cache: 300, output: 100, steps: 2, costUSD: 0.01 }
+              }
+            },
+            {
+              id: 'conv-2',
+              title: 'Archived CLI chat',
+              source: 'cli',
+              archived: true,
+              subagentCount: 0,
+              lastActiveDate: '2026-12-01',
+              ranges: {
+                all: { total: 400, input: 200, cache: 100, output: 100, steps: 1, costUSD: 0.02 },
+                month: { total: 400, input: 200, cache: 100, output: 100, steps: 1, costUSD: 0.02 }
+              }
+            }
+          ]
+        },
+        {
+          id: 'proj-beta',
+          name: 'proj-beta',
+          archived: true,
+          special: false,
+          conversations: [
+            {
+              id: 'conv-3',
+              title: 'Legacy archived task',
+              source: 'desktop',
+              archived: true,
+              subagentCount: 0,
+              lastActiveDate: '2026-11-15',
+              ranges: {
+                all: { total: 600, input: 300, cache: 200, output: 100, steps: 3, costUSD: 0.03 }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  });
+
+  h.elements.get('badge-tokens').click();
+  h.elements.get('tok-view-projects').click();
+  assert.equal(h.elements.get('panel-tokens-title').textContent, '按项目统计 Token');
+  assert.equal(h.elements.get('projects-usage-view').style.display, 'block');
+  assert.equal(h.elements.get('tokens-main-view').style.display, 'none');
+  assert.equal(h.elements.get('proj-sum-tokens').textContent, '1.5K');
+  assert.equal(h.elements.get('proj-sum-projects').textContent, '2');
+  assert.equal(h.elements.get('proj-sum-convs').textContent, '3');
+  const listEl = h.elements.get('proj-usage-list');
+  assert.ok(listEl.innerHTML.includes('proj-alpha') && listEl.innerHTML.includes('proj-beta'));
+  assert.ok(listEl.innerHTML.includes('已归档'));
+
+  // 切到「今日」范围 -> 仅剩 conv-1 (500)
+  h.elements.get('proj-range-today').click();
+  assert.equal(h.elements.get('proj-sum-tokens').textContent, '500');
+  assert.equal(h.elements.get('proj-sum-projects').textContent, '1');
+
+  // 切回「全部」，关闭「含归档对话」 -> 仅剩未归档对话 conv-1
+  h.elements.get('proj-range-all').click();
+  h.elements.get('proj-toggle-archived').click();
+  assert.equal(h.elements.get('proj-sum-tokens').textContent, '500');
+  assert.equal(h.elements.get('proj-sum-convs').textContent, '1');
+
+  // 重新开启含归档对话并切换到 CLI 来源 -> 仅剩 conv-2 (400)
+  h.elements.get('proj-toggle-archived').click();
+  h.elements.get('src-tab-cli').click();
+  assert.equal(h.elements.get('proj-sum-tokens').textContent, '400');
+  assert.ok(listEl.innerHTML.includes('proj-alpha') && !listEl.innerHTML.includes('proj-beta'));
+
+  // 切回全部来源，模拟点击项目行展开对话明细，再按对话关键词搜索过滤
+  h.elements.get('src-tab-all').click();
+  listEl.trigger('click', {
+    target: {
+      closest(sel) {
+        if (sel === '[data-proj-id]') return { getAttribute: () => 'proj-alpha' };
+        return null;
+      }
+    }
+  });
+  assert.ok(listEl.innerHTML.includes('Active alpha chat'));
+  assert.ok(listEl.innerHTML.includes('Archived CLI chat'));
+  assert.ok(listEl.innerHTML.includes('+1子代理'));
+
+  const searchInput = h.elements.get('proj-search-input');
+  searchInput.trigger('input', { target: { value: 'Legacy' } });
+  assert.equal(h.elements.get('proj-sum-projects').textContent, '1');
+  assert.ok(listEl.innerHTML.includes('Legacy archived task'));
+
+  api.dispose();
+});
+
+test('按项目统计列表子项在纵向滚动 flex 容器中显式声明 flex-shrink:0 防止高度被压缩', () => {
+  const path = require('node:path');
+  const cssSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'styles.css'), 'utf8');
+  const remoteCss = fs.readFileSync(path.join(__dirname, '..', 'src', 'remote', 'ui', 'styles', '03-overlays-responsive.css'), 'utf8');
+  const requiredSelectors = ['.proj-usage-card', '.proj-usage-conv-row', '.proj-usage-more-btn'];
+
+  for (const sel of requiredSelectors) {
+    const ruleRe = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`);
+    const cssMatch = cssSource.match(ruleRe);
+    assert.ok(cssMatch, `styles.css 缺少 ${sel} 规则`);
+    assert.match(cssMatch[1], /flex-shrink\s*:\s*0\b/, `styles.css 中的 ${sel} 必须包含 flex-shrink:0`);
+
+    const builtMatch = source.match(ruleRe);
+    assert.ok(builtMatch, `meter-renderer.js 缺少 ${sel} 规则`);
+    assert.match(builtMatch[1], /flex-shrink\s*:\s*0\b/, `meter-renderer.js 中的 ${sel} 必须包含 flex-shrink:0`);
+
+    const remoteMatch = remoteCss.match(ruleRe);
+    assert.ok(remoteMatch, `03-overlays-responsive.css 缺少 ${sel} 规则`);
+    assert.match(remoteMatch[1], /flex-shrink\s*:\s*0\b/, `03-overlays-responsive.css 中的 ${sel} 必须包含 flex-shrink:0`);
+  }
+});

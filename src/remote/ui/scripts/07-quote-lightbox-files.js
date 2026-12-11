@@ -229,8 +229,9 @@
       const cleanPath = String(rawPath || '').split(/[?#]/)[0].trim();
       return /.(?:png|jpe?g|webp|gif|bmp|ico)$/i.test(cleanPath);
     }
-    function buildRemoteMediaUrl(filePath) {
-      return (typeof apiBase !== 'undefined' && apiBase ? apiBase : '') + '/api/media?path=' + encodeURIComponent(String(filePath || '')) + (typeof apiBase !== 'undefined' && apiBase && pairState.token ? ('&token=' + encodeURIComponent(pairState.token)) : '');
+    function buildRemoteMediaUrl(filePath, opts = {}) {
+      const qDownload = opts?.download ? '&download=1' : '';
+      return (typeof apiBase !== 'undefined' && apiBase ? apiBase : '') + '/api/media?path=' + encodeURIComponent(String(filePath || '')) + (typeof apiBase !== 'undefined' && apiBase && pairState.token ? ('&token=' + encodeURIComponent(pairState.token)) : '') + qDownload;
     }
     const LIGHTBOX_ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3, 4];
     const lightboxState = {
@@ -645,7 +646,27 @@
       syncDockToggleButtonsUi();
     }
 
+    function formatMediaDuration(rawSec) {
+      const total = Math.floor(Number(rawSec) || 0);
+      if (!Number.isFinite(total) || total <= 0) return '';
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      const pad2 = (n) => (n < 10 ? '0' + n : String(n));
+      return h > 0 ? (h + ':' + pad2(m) + ':' + pad2(s)) : (pad2(m) + ':' + pad2(s));
+    }
+    function stopFvActiveMediaPlayback() {
+      const body = $('fv-body');
+      if (!body) return;
+      const mediaEls = Array.from(body.querySelectorAll?.('video, audio') || []);
+      for (const el of mediaEls) {
+        try { if (typeof el.pause === 'function') el.pause(); } catch {}
+        try { el.removeAttribute?.('src'); } catch {}
+        try { if (typeof el.load === 'function') el.load(); } catch {}
+      }
+    }
     function destroyFvSandboxIframes() {
+      stopFvActiveMediaPlayback();
       const body = $('fv-body');
       if (!body) return;
       const frames = Array.from(body.querySelectorAll?.('iframe') || []);
@@ -1268,6 +1289,7 @@
       return mounted;
     }
     function renderFvPreviewCurrentItem() {
+      stopFvActiveMediaPlayback();
       const body = $('fv-body');
       const title = $('fv-title');
       const toolbar = $('fv-preview-toolbar');
@@ -1285,7 +1307,7 @@
           icon: EMPTY_CHANGES_ICON_SVG,
           compact: true,
           title: '尚未选择预览文件',
-          desc: '在「目录」或「产物」中点选任意代码、Markdown 文档或 HTML/SVG 网页文件即可在此查看',
+          desc: '在「目录」或「产物」中点选任意代码、Markdown 文档、图片、音视频或 HTML/SVG 网页文件即可在此查看',
           actionId: 'fv-preview-go-tree',
           actionLabel: '浏览项目目录'
         });
@@ -1298,17 +1320,22 @@
       if (title) title.textContent = item.name || item.path || '文件预览';
       const canToggleRender = item.kind === 'markdown' || item.kind === 'html' || item.kind === 'svg';
       const isSandboxKind = item.kind === 'html' || item.kind === 'svg';
+      const isMediaKind = item.kind === 'video' || item.kind === 'audio';
+      const showDownloadBtn = Boolean(item.path) && (isMediaKind || item.kind === 'binary');
       const mode = canToggleRender ? (fvState.previewMode === 'source' ? 'source' : 'render') : 'source';
       const hlLine = Number(item.hlLine) || 0;
 
       if (toolbar) {
-        if (canToggleRender || item.path || item.kind === 'image') {
+        if (canToggleRender || item.path || item.kind === 'image' || isMediaKind) {
           toolbar.hidden = false;
           const jumpPillHtml = (canToggleRender && hlLine > 0 && mode === 'render')
             ? ('<button id="fv-jump-line-btn" class="fv-line-jump-pill" type="button" data-target-line="' + hlLine + '">定位第 L' + hlLine + ' 行</button>')
             : '';
           const imageFullBtnHtml = item.kind === 'image'
             ? '<button id="fv-image-fullscreen-btn" class="fv-line-jump-pill" type="button" title="全屏居中放大预览">⛶ 全屏预览</button>'
+            : '';
+          const downloadBtnHtml = showDownloadBtn
+            ? '<a id="fv-media-download-btn" class="fv-line-jump-pill fv-media-download-link" href="' + esc(buildRemoteMediaUrl(item.path, { download: true })) + '" download="' + esc(item.name || 'file') + '" title="下载原文件">⬇ 下载</a>'
             : '';
           const segHtml = canToggleRender
             ? ('<div class="fv-seg-group" role="group" aria-label="预览模式切换">'
@@ -1323,6 +1350,7 @@
             + jumpPillHtml
             + '</div>'
             + imageFullBtnHtml
+            + downloadBtnHtml
             + segHtml;
 
           toolbar.querySelector('#fv-image-fullscreen-btn')?.addEventListener('click', () => {
@@ -1368,6 +1396,62 @@
           + '<img class="fv-preview-img" src="' + esc(mediaSrc) + '" data-preview-src="' + esc(mediaSrc) + '" data-file-path="' + esc(item.path || '') + '" alt="' + esc(item.name || '') + '" title="点击全屏预览" />'
           + '<div class="fv-image-hint">点击图片可全屏居中放大预览</div>'
           + '</div>';
+        return;
+      }
+      if (item.kind === 'video') {
+        const mediaSrc = buildRemoteMediaUrl(item.path);
+        const sizeLabel = formatFileSizeShort(item.size);
+        body.innerHTML =
+          '<div class="fv-media-stage fv-video-stage">'
+          + '<video class="fv-preview-video" controls playsinline webkit-playsinline preload="metadata" src="' + esc(mediaSrc) + '"></video>'
+          + '<div class="fv-media-meta">'
+          + '<span>视频 · ' + esc(sizeLabel) + '</span>'
+          + '<span class="fv-media-status">正在加载元信息…</span>'
+          + '</div>'
+          + '</div>';
+        const videoEl = body.querySelector('.fv-preview-video');
+        const statusEl = body.querySelector('.fv-media-status');
+        if (videoEl && statusEl) {
+          videoEl.addEventListener('loadedmetadata', () => {
+            const parts = [];
+            if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) parts.push(videoEl.videoWidth + '×' + videoEl.videoHeight);
+            const dur = formatMediaDuration(videoEl.duration);
+            if (dur) parts.push(dur);
+            statusEl.classList.remove('is-error');
+            statusEl.textContent = parts.length ? parts.join(' · ') : '就绪';
+          });
+          videoEl.addEventListener('error', () => {
+            statusEl.classList.add('is-error');
+            statusEl.textContent = '当前浏览器可能不支持该视频编码，可点击上方「下载」保存到本地播放';
+          });
+        }
+        return;
+      }
+      if (item.kind === 'audio') {
+        const mediaSrc = buildRemoteMediaUrl(item.path);
+        const sizeLabel = formatFileSizeShort(item.size);
+        body.innerHTML =
+          '<div class="fv-media-stage fv-audio-stage">'
+          + '<div class="fv-audio-card">'
+          + '<div class="fv-audio-title">🎵 ' + esc(item.name || '音频文件') + '</div>'
+          + '<div class="fv-audio-sub">音频 · ' + esc(sizeLabel) + '</div>'
+          + '<audio class="fv-preview-audio" controls preload="metadata" src="' + esc(mediaSrc) + '"></audio>'
+          + '<div class="fv-media-status">正在加载元信息…</div>'
+          + '</div>'
+          + '</div>';
+        const audioEl = body.querySelector('.fv-preview-audio');
+        const statusEl = body.querySelector('.fv-media-status');
+        if (audioEl && statusEl) {
+          audioEl.addEventListener('loadedmetadata', () => {
+            const dur = formatMediaDuration(audioEl.duration);
+            statusEl.classList.remove('is-error');
+            statusEl.textContent = dur ? ('时长 ' + dur) : '就绪';
+          });
+          audioEl.addEventListener('error', () => {
+            statusEl.classList.add('is-error');
+            statusEl.textContent = '当前浏览器可能不支持该音频编码，可点击上方「下载」保存到本地播放';
+          });
+        }
         return;
       }
       if (item.kind === 'binary') {
@@ -1425,6 +1509,7 @@
         toolbar.innerHTML = '';
       }
       if (title) title.textContent = String(filePath).split('/').pop() || filePath;
+      stopFvActiveMediaPlayback();
       body.innerHTML = renderSkeletonRowsHtml(6);
       const isFileReqStale = () => (
         reqEpoch !== fvState.reqSeq ||
@@ -1464,6 +1549,8 @@
 
         let kind = 'code';
         if (data.isImage && !isSvgFile) kind = 'image';
+        else if (data.isVideo) kind = 'video';
+        else if (data.isAudio) kind = 'audio';
         else if (data.isBinary || data.isTooLargeForText) kind = 'binary';
         else if (isMdFile) kind = 'markdown';
         else if (isHtmlFile) kind = 'html';
@@ -1473,6 +1560,7 @@
           kind,
           name: resolvedName,
           path: resolvedPath,
+          contentType: String(data.contentType || ''),
           content: String(data.content || ''),
           renderedHtml: typeof data.renderedHtml === 'string' ? data.renderedHtml : '',
           size: Number(data.size) || 0,
@@ -1498,6 +1586,7 @@
       }
     }
     function renderWorkspaceRootsOverview(wsPaths) {
+      stopFvActiveMediaPlayback();
       const body = $('fv-body');
       const title = $('fv-title');
       if (!body) return;
@@ -1531,6 +1620,7 @@
       });
     }
     async function loadProjectTreeView(targetDir, navOpts = {}) {
+      stopFvActiveMediaPlayback();
       const body = $('fv-body');
       const title = $('fv-title');
       if (!body) return;
@@ -1679,9 +1769,17 @@
           : '';
         const upBtn = safeParentDir ? '<button class="fv-up-btn" id="fv-tree-up" type="button">↑ 上级</button>' : '';
         const wsBarHtml = buildWsBarHtml(effectiveRoots, effectiveActiveRoot, fvState.curDir);
+        const resolveTreeEntryIcon = (ent) => {
+          if (ent.isDir) return '📁 ';
+          const extOrName = String(ent.ext || ent.name || '');
+          if (/\.(?:mp4|m4v|mov|webm|ogv)$/i.test(extOrName)) return '🎬 ';
+          if (/\.(?:mp3|wav|m4a|aac|ogg|flac)$/i.test(extOrName)) return '🎵 ';
+          if (/\.(?:png|jpe?g|webp|gif|bmp|ico|svg)$/i.test(extOrName)) return '🖼️ ';
+          return '📄 ';
+        };
         const rows = (data.entries || []).map((ent) =>
           '<button class="fv-row" type="button" data-is-dir="' + (ent.isDir ? '1' : '0') + '" data-path="' + esc(ent.path) + '">'
-          + '<span class="fv-row-name">' + (ent.isDir ? '📁 ' : '📄 ') + esc(ent.name) + '</span>'
+          + '<span class="fv-row-name">' + resolveTreeEntryIcon(ent) + esc(ent.name) + '</span>'
           + '<span class="fv-row-meta">' + (ent.isDir ? '›' : esc(formatFileSizeShort(ent.size))) + '</span>'
           + '</button>'
         ).join('');
@@ -1713,6 +1811,7 @@
       }
     }
     async function loadSessionChangesView() {
+      stopFvActiveMediaPlayback();
       const body = $('fv-body');
       const title = $('fv-title');
       if (!body) return;

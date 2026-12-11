@@ -9,6 +9,13 @@ const { execFile } = require('child_process');
 const { getStateDir } = require('../../../asar-engine');
 const { searchTranscripts } = require('../../../meter-search');
 const {
+  readProjectGroups,
+  saveProjectGroups,
+  readConversationFolders,
+  saveConversationFolders,
+  resolveSidebarOrgFlags
+} = require('../../shared/sidebar-organization');
+const {
   computeCompletedUnreadCount,
   sanitizeNotificationPreview,
   resolveNotificationTurnKey,
@@ -59,6 +66,8 @@ function createHttpServerDomain({
     buildRemoteQuickPrompts,
     sanitizeRemoteQuickPool,
     sanitizeRemoteQuickPromptsList,
+    normalizeNewChatModelPolicy,
+    sanitizeNewChatDefaultModel,
     sanitizeRemoteSettingsPatch,
     invalidateRemoteSettingsCache,
     resolveCachedRemoteQuickPrompts,
@@ -78,6 +87,7 @@ function createHttpServerDomain({
     remoteClientSessions,
     extractRequestClientId,
     getOrCreateClientSession,
+    extractModelSelectionFromSnapshot,
     buildIsolatedDraftSnapshot,
     parseDeviceLabel,
     recordPairedDeviceAccess,
@@ -1830,6 +1840,63 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
   const startLockWaitQueueWatcher = () => lockWaitQueueController.start();
   const stopLockWaitQueueWatcher = () => lockWaitQueueController.stop();
 
+  const resolveSidebarOrgStateDir = () => (
+    options.stateDir || options.configDir || getStateDir()
+  );
+
+  const readRemoteExtendedUiPrefs = () => {
+    const orgStateDir = resolveSidebarOrgStateDir();
+    if (typeof options.getRemoteSettings === 'function') {
+      const custom = options.getRemoteSettings() || {};
+      const ui = (custom.uiPreferences && typeof custom.uiPreferences === 'object') ? custom.uiPreferences : custom;
+      const cleanCustom = Array.isArray(ui.quickPrompts) ? sanitizeRemoteQuickPromptsList(ui.quickPrompts) : null;
+      const orgFlags = resolveSidebarOrgFlags(ui, orgStateDir);
+      return {
+        longFold: ui.longFold !== false,
+        showApiReferenceCost: ui.showApiReferenceCost !== false,
+        transcriptSearch: ui.transcriptSearch !== false,
+        autoCompact: ui.autoCompact !== false,
+        autoAccept: ui.autoAccept === true,
+        quickAutoSendBuiltin: ui.quickAutoSendBuiltin !== false,
+        quickPool: sanitizeRemoteQuickPool(ui.quickPool),
+        customQuickPrompts: (Array.isArray(cleanCustom) && cleanCustom.length > 0) ? cleanCustom : null,
+        newChatModelPolicy: normalizeNewChatModelPolicy(ui.newChatModelPolicy),
+        newChatDefaultModel: sanitizeNewChatDefaultModel(ui.newChatDefaultModel),
+        enableProjectGroups: orgFlags.enableProjectGroups,
+        enableConversationFolders: orgFlags.enableConversationFolders
+      };
+    }
+    const basePrefs = resolveCachedRemoteExtendedPrefs();
+    if (options.stateDir || options.configDir) {
+      let rawUi = {};
+      try {
+        const collector = require('../../../meter-collector');
+        rawUi = collector?.getPluginSettings?.({ agDir: orgStateDir })?.uiPreferences || {};
+      } catch {}
+      const orgFlags = resolveSidebarOrgFlags(rawUi, orgStateDir);
+      return {
+        ...basePrefs,
+        enableProjectGroups: orgFlags.enableProjectGroups,
+        enableConversationFolders: orgFlags.enableConversationFolders
+      };
+    }
+    return basePrefs;
+  };
+
+  const resolveEffectivePresetFallbackModel = (uiPrefs) => (
+    uiPrefs?.newChatModelPolicy === 'preset'
+      ? sanitizeNewChatDefaultModel(uiPrefs?.newChatDefaultModel)
+      : null
+  );
+
+  const recordLastConvModelFromSnapshot = (sess, snapObj) => {
+    if (!sess || !snapObj || snapObj.ok === false || snapObj.isNewConversation || snapObj.sessionId === '__new__') return;
+    const extracted = extractModelSelectionFromSnapshot(snapObj);
+    if (extracted) {
+      sess.lastConvModelSelection = extracted;
+    }
+  };
+
   const enrichSnapshotPayload = (snap, config, activeTunnelUrl, clientId = '', fallbackUsageSummary = null) => {
     if (!snap || snap.ok === false) return snap;
     const snapInfo = collectFusedEndpointDescriptor(config.port, activeTunnelUrl ? {
@@ -1858,25 +1925,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     });
     lastCompletedUnreadCount = completedUnreadCount;
     const pushPubInfo = typeof webPushManager?.getPublicInfo === 'function' ? webPushManager.getPublicInfo() : null;
-    const readUiPrefsForRemote = () => {
-      if (typeof options.getRemoteSettings === 'function') {
-        const custom = options.getRemoteSettings() || {};
-        const ui = (custom.uiPreferences && typeof custom.uiPreferences === 'object') ? custom.uiPreferences : custom;
-        const cleanCustom = Array.isArray(ui.quickPrompts) ? sanitizeRemoteQuickPromptsList(ui.quickPrompts) : null;
-        return {
-          longFold: ui.longFold !== false,
-          showApiReferenceCost: ui.showApiReferenceCost !== false,
-          transcriptSearch: ui.transcriptSearch !== false,
-          autoCompact: ui.autoCompact !== false,
-          autoAccept: ui.autoAccept === true,
-          quickAutoSendBuiltin: ui.quickAutoSendBuiltin !== false,
-          quickPool: sanitizeRemoteQuickPool(ui.quickPool),
-          customQuickPrompts: (Array.isArray(cleanCustom) && cleanCustom.length > 0) ? cleanCustom : null
-        };
-      }
-      return resolveCachedRemoteExtendedPrefs();
-    };
-    const remoteUiPrefs = readUiPrefsForRemote();
+    const remoteUiPrefs = readRemoteExtendedUiPrefs();
     const resolvedQuickPrompts = Array.isArray(snap.quickPrompts)
       ? snap.quickPrompts
       : (typeof options.getRemoteSettings === 'function'
@@ -1903,6 +1952,18 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       quickAutoSendBuiltin: typeof snap.quickAutoSendBuiltin === 'boolean' ? snap.quickAutoSendBuiltin : remoteUiPrefs.quickAutoSendBuiltin,
       quickPool: (snap.quickPool && typeof snap.quickPool === 'object') ? sanitizeRemoteQuickPool(snap.quickPool) : remoteUiPrefs.quickPool,
       quickPrompts: resolvedQuickPrompts,
+      newChatModelPolicy: normalizeNewChatModelPolicy(snap.newChatModelPolicy ?? remoteUiPrefs.newChatModelPolicy),
+      newChatDefaultModel: snap.newChatDefaultModel !== undefined
+        ? sanitizeNewChatDefaultModel(snap.newChatDefaultModel)
+        : sanitizeNewChatDefaultModel(remoteUiPrefs.newChatDefaultModel),
+      enableProjectGroups: typeof snap.enableProjectGroups === 'boolean' ? snap.enableProjectGroups : Boolean(remoteUiPrefs.enableProjectGroups),
+      enableConversationFolders: typeof snap.enableConversationFolders === 'boolean' ? snap.enableConversationFolders : Boolean(remoteUiPrefs.enableConversationFolders),
+      ...((typeof snap.enableProjectGroups === 'boolean' ? snap.enableProjectGroups : Boolean(remoteUiPrefs.enableProjectGroups))
+        ? { projectGroupsData: readProjectGroups(resolveSidebarOrgStateDir()) }
+        : {}),
+      ...((typeof snap.enableConversationFolders === 'boolean' ? snap.enableConversationFolders : Boolean(remoteUiPrefs.enableConversationFolders))
+        ? { conversationFoldersData: readConversationFolders(resolveSidebarOrgStateDir()) }
+        : {}),
       ...(pushPubInfo?.prefs ? { pushPrefs: pushPubInfo.prefs } : {}),
       waitQueueSummary: (() => {
         try {
@@ -2127,12 +2188,37 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     return { hasScopeContext: true, scopedRoots, resolvedAuthoritative };
   }
 
+  function parseSingleByteRange(rangeHeader, totalSize) {
+    if (!rangeHeader || typeof rangeHeader !== 'string') return { kind: 'none' };
+    const raw = rangeHeader.trim();
+    if (!raw) return { kind: 'none' };
+    if (!/^bytes=/i.test(raw)) return { kind: 'invalid' };
+    const spec = raw.slice(6).trim();
+    if (!spec) return { kind: 'invalid' };
+    if (spec.includes(',')) return { kind: 'none' };
+    if (!Number.isFinite(totalSize) || totalSize <= 0) return { kind: 'invalid' };
+    const m = spec.match(/^(\d*)-(\d*)$/);
+    if (!m || (!m[1] && !m[2])) return { kind: 'invalid' };
+    if (!m[1]) {
+      const suffix = Number(m[2]);
+      if (!Number.isSafeInteger(suffix) || suffix <= 0) return { kind: 'invalid' };
+      const start = Math.max(0, totalSize - suffix);
+      return { kind: 'range', start, end: totalSize - 1 };
+    }
+    const start = Number(m[1]);
+    if (!Number.isSafeInteger(start) || start < 0 || start >= totalSize) return { kind: 'invalid' };
+    let end = m[2] ? Number(m[2]) : (totalSize - 1);
+    if (!Number.isSafeInteger(end) || end < start) return { kind: 'invalid' };
+    if (end >= totalSize) end = totalSize - 1;
+    return { kind: 'range', start, end };
+  }
+
   const httpHandler = async (req, res) => {
     const config = getActiveConfig();
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-    const HTML_CSP = "default-src 'self'; script-src 'unsafe-inline'; worker-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob: http: https:; frame-src 'self' blob: data:; connect-src 'self' http: https:; base-uri 'none'; frame-ancestors 'none'";
+    const HTML_CSP = "default-src 'self'; script-src 'unsafe-inline'; worker-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' data: blob: http: https:; frame-src 'self' blob: data:; connect-src 'self' http: https:; base-uri 'none'; frame-ancestors 'none'";
     const remoteIp = req.socket?.remoteAddress || '';
     if (!isAllowedPrivateAddress(remoteIp)) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -2156,8 +2242,9 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     if (reqOrigin && isAllowedPrivateOrigin(reqOrigin, activeTunnelUrls, allowedTsDns)) {
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AG-Remote-Token, X-AG-Device-Id, X-AG-Client-Id, X-AG-Order-Scope, X-AG-Device-Hint, X-AG-Device-Fp, X-AG-Probe');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AG-Remote-Token, X-AG-Device-Id, X-AG-Client-Id, X-AG-Order-Scope, X-AG-Device-Hint, X-AG-Device-Fp, X-AG-Probe, Range');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, Content-Disposition');
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
     }
     if (req.method === 'OPTIONS') {
@@ -2465,33 +2552,111 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       return;
     }
 
-    if (req.method === 'GET' && pathname === '/api/media') {
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/media') {
       const rawMediaPath = urlObj.searchParams.get('path') || '';
+      const forceDownload = urlObj.searchParams.get('download') === '1';
       const checked = resolveSafeLocalMediaPath(rawMediaPath, options.mediaOptions || {});
       if (!checked.ok) {
         res.writeHead(checked.status || 403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ ok: false, error: checked.error }));
+        res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ ok: false, error: checked.error }));
+        return;
+      }
+      const asciiName = checked.baseName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\\r\n]/g, '_') || 'file';
+      const utf8Name = encodeURIComponent(checked.baseName);
+      const disp = (checked.forceAttachment || forceDownload)
+        ? `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`
+        : `inline; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`;
+      const rangeSpec = parseSingleByteRange(req.headers.range, checked.size);
+      if (rangeSpec.kind === 'invalid') {
+        res.writeHead(416, {
+          'Content-Range': `bytes */${checked.size}`,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store'
+        });
+        res.end();
+        return;
+      }
+      const headers = {
+        'Content-Type': checked.contentType,
+        'Content-Disposition': disp,
+        'Accept-Ranges': 'bytes',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff'
+      };
+      let statusCode = 200;
+      if (rangeSpec.kind === 'range') {
+        statusCode = 206;
+        headers['Content-Range'] = `bytes ${rangeSpec.start}-${rangeSpec.end}/${checked.size}`;
+        headers['Content-Length'] = String(rangeSpec.end - rangeSpec.start + 1);
+      } else {
+        headers['Content-Length'] = String(checked.size);
+      }
+      if (req.method === 'HEAD' || checked.size === 0) {
+        res.writeHead(statusCode, headers);
+        res.end();
+        return;
+      }
+      const isWritableStreamRes = typeof res.on === 'function' && typeof res.write === 'function';
+      if (!isWritableStreamRes) {
+        try {
+          let outBuf;
+          if (rangeSpec.kind === 'range') {
+            const len = rangeSpec.end - rangeSpec.start + 1;
+            outBuf = Buffer.allocUnsafe(len);
+            const fd = fs.openSync(checked.realPath, 'r');
+            try {
+              const bytesRead = fs.readSync(fd, outBuf, 0, len, rangeSpec.start);
+              if (bytesRead < len) outBuf = outBuf.subarray(0, bytesRead);
+            } finally {
+              fs.closeSync(fd);
+            }
+          } else {
+            outBuf = fs.readFileSync(checked.realPath);
+          }
+          res.writeHead(statusCode, headers);
+          res.end(outBuf);
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: err?.message || '读取本地文件失败' }));
+        }
         return;
       }
       try {
-        const buf = fs.readFileSync(checked.realPath);
-        const asciiName = checked.baseName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\\r\n]/g, '_') || 'file';
-        const utf8Name = encodeURIComponent(checked.baseName);
-        const disp = checked.forceAttachment
-          ? `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`
-          : `inline; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`;
-        res.writeHead(200, {
-          'Content-Type': checked.contentType,
-          'Content-Length': String(buf.length),
-          'Content-Disposition': disp,
-          'Content-Security-Policy': "default-src 'none'; sandbox",
-          'Cache-Control': 'private, max-age=300',
-          'X-Content-Type-Options': 'nosniff'
+        const streamOpts = rangeSpec.kind === 'range'
+          ? { start: rangeSpec.start, end: rangeSpec.end }
+          : undefined;
+        const stream = fs.createReadStream(checked.realPath, streamOpts);
+        let finished = false;
+        const cleanup = () => {
+          finished = true;
+          if (!stream.destroyed) stream.destroy();
+        };
+        res.once('close', cleanup);
+        stream.once('open', () => {
+          if (finished || res.writableEnded || res.destroyed) {
+            if (!stream.destroyed) stream.destroy();
+            return;
+          }
+          res.writeHead(statusCode, headers);
+          stream.pipe(res);
         });
-        res.end(buf);
+        stream.on('error', (err) => {
+          if (finished) return;
+          finished = true;
+          res.removeListener('close', cleanup);
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || '读取本地文件失败' }));
+          } else {
+            res.destroy(err);
+          }
+        });
       } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ ok: false, error: err?.message || '读取本地文件失败' }));
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: err?.message || '读取本地文件失败' }));
+        }
       }
       return;
     }
@@ -2843,6 +3008,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftProjectName = '';
               session.draftPendingUploads = [];
               session.draftModelSelection = null;
+              session.draftModelExplicit = false;
               if (!redirectedFromPromotedNew && session.draftPromotedConvId && reqConvId === session.draftPromotedConvId) {
                 session.draftPromotedConvId = '';
                 session.draftPromotedAt = 0;
@@ -2904,6 +3070,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             session.draftProjectName = '';
             session.draftPendingUploads = [];
             session.draftModelSelection = null;
+            session.draftModelExplicit = false;
             session.conversationId = reconciledId;
             session.draftPromotedConvId = reconciledId;
             session.draftPromotedAt = Date.now();
@@ -2919,12 +3086,14 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               ? { ...boundSnap, draftPromoted: true }
               : { ...snap, isolated: false, isNewConversation: false, draftPromoted: true, sessionId: reconciledId, activeConversationId: reconciledId };
           } else {
+            const draftPresetFallback = resolveEffectivePresetFallbackModel(readRemoteExtendedUiPrefs());
             snap = buildIsolatedDraftSnapshot(
               snap,
               draftPid,
               draftNameForSnap,
               draftBlankForSnap,
-              session?.draftModelSelection || null
+              session?.draftModelSelection || null,
+              draftPresetFallback
             );
           }
         } else if (redirectedFromPromotedNew && snap && snap.ok !== false) {
@@ -2934,6 +3103,9 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           if (!session.targetId && snap.currentTargetId) session.targetId = snap.currentTargetId;
           if (!session.conversationId && (snap.activeConversationId || snap.sessionId)) {
             session.conversationId = String(snap.activeConversationId || snap.sessionId || '');
+          }
+          if (!isIsolatedNewDraft) {
+            recordLastConvModelFromSnapshot(session, snap);
           }
         }
         if (snap && snap.ok !== false && Array.isArray(snap.conversations)) {
@@ -3700,24 +3872,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
 
     const buildRemoteSettingsResponse = (cfgObj) => {
       const disp = sanitizeRemoteDisplayConfig(cfgObj?.remoteDisplay);
-      let uiPrefs;
-      if (typeof options.getRemoteSettings === 'function') {
-        const custom = options.getRemoteSettings() || {};
-        const src = (custom.uiPreferences && typeof custom.uiPreferences === 'object') ? custom.uiPreferences : custom;
-        const cleanCustom = Array.isArray(src.quickPrompts) ? sanitizeRemoteQuickPromptsList(src.quickPrompts) : null;
-        uiPrefs = {
-          longFold: src.longFold !== false,
-          showApiReferenceCost: src.showApiReferenceCost !== false,
-          transcriptSearch: src.transcriptSearch !== false,
-          autoCompact: src.autoCompact !== false,
-          autoAccept: src.autoAccept === true,
-          quickAutoSendBuiltin: src.quickAutoSendBuiltin !== false,
-          quickPool: sanitizeRemoteQuickPool(src.quickPool),
-          customQuickPrompts: (Array.isArray(cleanCustom) && cleanCustom.length > 0) ? cleanCustom : null
-        };
-      } else {
-        uiPrefs = resolveCachedRemoteExtendedPrefs();
-      }
+      const uiPrefs = readRemoteExtendedUiPrefs();
       const effectiveQuickPrompts = buildRemoteQuickPrompts({
         quickPrompts: uiPrefs.customQuickPrompts,
         quickPool: uiPrefs.quickPool,
@@ -3749,7 +3904,11 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           quickAutoSendBuiltin: uiPrefs.quickAutoSendBuiltin,
           quickPool: uiPrefs.quickPool,
           quickPrompts: uiPrefs.customQuickPrompts || DEFAULT_REMOTE_QUICK_PROMPTS,
-          isDefaultQuickPrompts: !uiPrefs.customQuickPrompts
+          isDefaultQuickPrompts: !uiPrefs.customQuickPrompts,
+          newChatModelPolicy: uiPrefs.newChatModelPolicy,
+          newChatDefaultModel: uiPrefs.newChatDefaultModel,
+          enableProjectGroups: Boolean(uiPrefs.enableProjectGroups),
+          enableConversationFolders: Boolean(uiPrefs.enableConversationFolders)
         },
         quickPrompts: effectiveQuickPrompts,
         defaultQuickPrompts: DEFAULT_REMOTE_QUICK_PROMPTS,
@@ -3889,6 +4048,74 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         if (err?.status === 413) errHeaders.Connection = 'close';
         res.writeHead(err?.status || 400, errHeaders);
         res.end(JSON.stringify({ ok: false, error: err?.message || '保存项目顺序失败' }));
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/project-groups') {
+      try {
+        const data = readProjectGroups(resolveSidebarOrgStateDir());
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({ ok: true, data }));
+      } catch (err) {
+        res.writeHead(err?.status || 500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || '读取项目分组失败' }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/project-groups') {
+      try {
+        const payload = await readJsonBody(req);
+        const candidate = (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data))
+          ? payload.data
+          : payload;
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || !Array.isArray(candidate.groups)) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: '项目分组数据格式无效' }));
+          return;
+        }
+        const allowEmpty = Boolean(payload?.allowEmpty || candidate?.allowEmpty);
+        const saved = saveProjectGroups(candidate, { allowEmpty, stateDir: resolveSidebarOrgStateDir() });
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({ ok: true, preserved: Boolean(saved.preserved), data: saved.data }));
+      } catch (err) {
+        const errHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (err?.status === 413) errHeaders.Connection = 'close';
+        res.writeHead(err?.status || 400, errHeaders);
+        res.end(JSON.stringify({ ok: false, error: err?.message || '保存项目分组失败' }));
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/conversation-folders') {
+      try {
+        const data = readConversationFolders(resolveSidebarOrgStateDir());
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({ ok: true, data }));
+      } catch (err) {
+        res.writeHead(err?.status || 500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || '读取对话文件夹失败' }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/conversation-folders') {
+      try {
+        const payload = await readJsonBody(req);
+        const candidate = (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data))
+          ? payload.data
+          : payload;
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || !Array.isArray(candidate.folders)) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: '对话文件夹数据格式无效' }));
+          return;
+        }
+        const allowEmpty = Boolean(payload?.allowEmpty || candidate?.allowEmpty);
+        const saved = saveConversationFolders(candidate, { allowEmpty, stateDir: resolveSidebarOrgStateDir() });
+        sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({ ok: true, preserved: Boolean(saved.preserved), data: saved.data }));
+      } catch (err) {
+        const errHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+        if (err?.status === 413) errHeaders.Connection = 'close';
+        res.writeHead(err?.status || 400, errHeaders);
+        res.end(JSON.stringify({ ok: false, error: err?.message || '保存对话文件夹失败' }));
       }
       return;
     }
@@ -4033,6 +4260,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftProjectName = createdRes.project.name || '';
               session.draftPendingUploads = [];
               session.draftModelSelection = null;
+              session.draftModelExplicit = false;
               session.draftPromotedConvId = '';
               session.draftPromotedAt = 0;
             } else {
@@ -5432,6 +5660,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           sess.draftProjectName = '';
           sess.draftPendingUploads = [];
           sess.draftModelSelection = null;
+          sess.draftModelExplicit = false;
           sess.draftPromotedConvId = '';
           sess.draftPromotedAt = 0;
         };
@@ -5446,6 +5675,65 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         if (session && actNavSeq > (Number(session.clientNavSeq) || 0)) {
           session.clientNavSeq = actNavSeq;
         }
+
+        const handleIsolatedNewDraftAction = async () => {
+          const draftPid = String(payload?.projectId || '').trim();
+          const draftName = String(payload?.projectName || '').trim();
+          const draftBlank = Boolean(payload?.blankWorkspace === true && !draftPid);
+          const uiPrefs = readRemoteExtendedUiPrefs();
+          const isInheritMode = uiPrefs.newChatModelPolicy === 'inherit';
+          if (session) {
+            session.conversationId = '__new__';
+            session.draftNewIsolated = true;
+            session.draftNewIsolatedAt = Date.now();
+            session.draftBlankWorkspace = draftBlank;
+            session.draftSendPending = false;
+            session.draftSendPendingAt = 0;
+            session.draftSendInflight = false;
+            session.draftProjectId = draftPid;
+            session.draftProjectName = draftName;
+            session.draftPendingUploads = [];
+            session.draftModelSelection = null;
+            session.draftModelExplicit = false;
+            session.draftPromotedConvId = '';
+            session.draftPromotedAt = 0;
+            bumpNavEpoch(session);
+            if (payload?.targetId) session.targetId = effectiveTargetId;
+          }
+          const baseSnap = await fetchSnapshot(effectiveTargetId, {
+            conversationId: '__new__',
+            clientId,
+            convLimit: 100,
+            msgLimit: 0
+          });
+          let initialDraftModel = null;
+          let fallbackDefaultModel = null;
+          if (isInheritMode) {
+            initialDraftModel =
+              session?.lastConvModelSelection ||
+              sanitizeNewChatDefaultModel(payload?.prevModelSelection) ||
+              extractModelSelectionFromSnapshot(baseSnap) ||
+              null;
+            if (session) session.draftModelSelection = initialDraftModel;
+          } else {
+            fallbackDefaultModel = resolveEffectivePresetFallbackModel(uiPrefs);
+          }
+          const draftSnap = buildIsolatedDraftSnapshot(
+            baseSnap,
+            draftPid,
+            draftName,
+            draftBlank,
+            initialDraftModel,
+            fallbackDefaultModel
+          );
+          const usageSummary = (draftSnap && draftSnap.ok !== false && !draftSnap.usageSummary) ? await getCachedUsageSummary() : null;
+          const enriched = enrichSnapshotPayload(draftSnap, config, activeTunnelUrl, clientId, usageSummary);
+          sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+            ok: Boolean(draftSnap && draftSnap.ok !== false),
+            actionResult: { ok: Boolean(draftSnap && draftSnap.ok !== false), id: '__new__', projectId: draftPid, blankWorkspace: draftBlank, isolated: true, deferred: true },
+            snapshot: enriched
+          }));
+        };
 
         if (actionName === 'switch-conversation' && (clientId || payload?.isolated === true)) {
           const nextId = String(payload?.id || '').trim();
@@ -5462,6 +5750,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             const snap = await fetchSnapshot(effectiveTargetId, { clientId, convLimit: 100, msgLimit: 30 });
             if (session && snap && snap.ok !== false && (snap.activeConversationId || snap.sessionId)) {
               session.conversationId = String(snap.activeConversationId || snap.sessionId || '');
+              recordLastConvModelFromSnapshot(session, snap);
             }
             const usageSummary = (snap && snap.ok !== false && !snap.usageSummary) ? await getCachedUsageSummary() : null;
             const enriched = enrichSnapshotPayload(snap, config, activeTunnelUrl, clientId, usageSummary);
@@ -5487,6 +5776,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               convLimit: 100,
               msgLimit: 30
             });
+            if (session) recordLastConvModelFromSnapshot(session, snap);
             const usageSummary = (snap && snap.ok !== false && !snap.usageSummary) ? await getCachedUsageSummary() : null;
             const enriched = enrichSnapshotPayload(snap, config, activeTunnelUrl, clientId, usageSummary);
             sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
@@ -5497,40 +5787,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             return;
           }
           if (payload?.isolated === true) {
-            const draftPid = String(payload?.projectId || '').trim();
-            const draftName = String(payload?.projectName || '').trim();
-            const draftBlank = Boolean(payload?.blankWorkspace === true && !draftPid);
-            if (session) {
-              session.conversationId = '__new__';
-              session.draftNewIsolated = true;
-              session.draftNewIsolatedAt = Date.now();
-              session.draftBlankWorkspace = draftBlank;
-              session.draftSendPending = false;
-              session.draftSendPendingAt = 0;
-              session.draftSendInflight = false;
-              session.draftProjectId = draftPid;
-              session.draftProjectName = draftName;
-              session.draftPendingUploads = [];
-              session.draftModelSelection = null;
-              session.draftPromotedConvId = '';
-              session.draftPromotedAt = 0;
-              bumpNavEpoch(session);
-              if (payload?.targetId) session.targetId = effectiveTargetId;
-            }
-            const baseSnap = await fetchSnapshot(effectiveTargetId, {
-              conversationId: '__new__',
-              clientId,
-              convLimit: 100,
-              msgLimit: 0
-            });
-            const draftSnap = buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, draftBlank, null);
-            const usageSummary = (draftSnap && draftSnap.ok !== false && !draftSnap.usageSummary) ? await getCachedUsageSummary() : null;
-            const enriched = enrichSnapshotPayload(draftSnap, config, activeTunnelUrl, clientId, usageSummary);
-            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
-              ok: Boolean(draftSnap && draftSnap.ok !== false),
-              actionResult: { ok: Boolean(draftSnap && draftSnap.ok !== false), id: '__new__', projectId: draftPid, blankWorkspace: draftBlank, isolated: true, deferred: true },
-              snapshot: enriched
-            }));
+            await handleIsolatedNewDraftAction();
             return;
           }
           clearDraftNew(session);
@@ -5554,40 +5811,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
 
         if (actionName === 'new-conversation') {
           if (payload?.isolated === true) {
-            const draftPid = String(payload?.projectId || '').trim();
-            const draftName = String(payload?.projectName || '').trim();
-            const draftBlank = Boolean(payload?.blankWorkspace === true && !draftPid);
-            if (session) {
-              session.conversationId = '__new__';
-              session.draftNewIsolated = true;
-              session.draftNewIsolatedAt = Date.now();
-              session.draftBlankWorkspace = draftBlank;
-              session.draftSendPending = false;
-              session.draftSendPendingAt = 0;
-              session.draftSendInflight = false;
-              session.draftProjectId = draftPid;
-              session.draftProjectName = draftName;
-              session.draftPendingUploads = [];
-              session.draftModelSelection = null;
-              session.draftPromotedConvId = '';
-              session.draftPromotedAt = 0;
-              bumpNavEpoch(session);
-              if (payload?.targetId) session.targetId = effectiveTargetId;
-            }
-            const baseSnap = await fetchSnapshot(effectiveTargetId, {
-              conversationId: '__new__',
-              clientId,
-              convLimit: 100,
-              msgLimit: 0
-            });
-            const draftSnap = buildIsolatedDraftSnapshot(baseSnap, draftPid, draftName, draftBlank, null);
-            const usageSummary = (draftSnap && draftSnap.ok !== false && !draftSnap.usageSummary) ? await getCachedUsageSummary() : null;
-            const enriched = enrichSnapshotPayload(draftSnap, config, activeTunnelUrl, clientId, usageSummary);
-            sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
-              ok: Boolean(draftSnap && draftSnap.ok !== false),
-              actionResult: { ok: Boolean(draftSnap && draftSnap.ok !== false), id: '__new__', projectId: draftPid, blankWorkspace: draftBlank, isolated: true, deferred: true },
-              snapshot: enriched
-            }));
+            await handleIsolatedNewDraftAction();
             return;
           }
           clearDraftNew(session);
@@ -5693,6 +5917,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             ...(isOrchDraft && Number.isFinite(reqPlannerVal) && reqPlannerVal > 0 ? { plannerValue: reqPlannerVal } : {}),
             ...(isOrchDraft && reqEffortKey ? { effortKey: reqEffortKey } : {})
           };
+          session.draftModelExplicit = true;
           const baseSnap = await fetchSnapshot(effectiveTargetId, {
             conversationId: '__new__',
             clientId,
@@ -5994,6 +6219,9 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         }
         let result;
         try {
+          const draftModelForSend = isDeferredDraftSend
+            ? (session?.draftModelSelection || resolveEffectivePresetFallbackModel(readRemoteExtendedUiPrefs()))
+            : null;
           result = await performAction({
             ...payload,
             clientId,
@@ -6004,7 +6232,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               draftProjectId: draftPidForSend,
               ...(draftPidForSend ? {} : { projectId: '' }),
               restoreDesktop: payload?.restoreDesktop !== false,
-              ...(session?.draftModelSelection ? { draftModelSelection: session.draftModelSelection } : {}),
+              ...(draftModelForSend ? { draftModelSelection: draftModelForSend } : {}),
               ...(draftUploadsForSend.length ? { draftPendingUploads: draftUploadsForSend.map(({ name, mimeType, base64 }) => ({ name, mimeType, base64 })) } : {})
             } : (stagedUploadsForSend.length ? {
               pendingUploads: stagedUploadsForSend.map(({ name, mimeType, base64 }) => ({ name, mimeType, base64 }))
@@ -6111,7 +6339,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                       draftPidForSend,
                       session.draftProjectName || '',
                       Boolean(session.draftBlankWorkspace && !draftPidForSend),
-                      session.draftModelSelection || null
+                      session.draftModelSelection || null,
+                      resolveEffectivePresetFallbackModel(readRemoteExtendedUiPrefs())
                     )
                   : null;
               }
@@ -6172,8 +6401,19 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             String(session.draftProjectId || ''),
             String(session.draftProjectName || ''),
             Boolean(session.draftBlankWorkspace && !session.draftProjectId),
-            session.draftModelSelection || null
+            session.draftModelSelection || null,
+            resolveEffectivePresetFallbackModel(readRemoteExtendedUiPrefs())
           );
+        }
+        if (session && actionName === 'select-model' && result?.ok !== false && !isDeferredDraftSend && !isIsolatedDraftModelAction) {
+          const fromAction = sanitizeNewChatDefaultModel(result?.actionResult);
+          if (fromAction) {
+            session.lastConvModelSelection = fromAction;
+          } else if (result?.snapshot) {
+            recordLastConvModelFromSnapshot(session, result.snapshot);
+          }
+        } else if (session && result?.snapshot) {
+          recordLastConvModelFromSnapshot(session, result.snapshot);
         }
         if (result?.snapshot) {
           const usageSummary = !result.snapshot.usageSummary ? await getCachedUsageSummary() : null;

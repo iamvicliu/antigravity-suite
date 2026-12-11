@@ -2,6 +2,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { resolveSidebarOrgFlags } = require('../../shared/sidebar-organization');
 
 function isCatalogTestEnv() {
   return process.env.AG_METER_TEST_MODE === '1' || process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
@@ -223,6 +224,37 @@ function sanitizeRemoteQuickPromptsList(raw) {
   return out;
 }
 
+function normalizeNewChatModelPolicy(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'inherit' || val === 'inherit_last') return 'inherit';
+  return 'preset';
+}
+
+function sanitizeNewChatDefaultModel(raw) {
+  if (!raw || raw === '__client_default__') return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const label = String(raw.label || raw.model || '').trim().slice(0, 120);
+  const modelId = String(raw.modelId || raw.selectedModelId || '').trim().slice(0, 120);
+  const plannerModelId = String(raw.plannerModelId || '').trim().slice(0, 120);
+  const plannerLabel = String(raw.plannerLabel || '').trim().slice(0, 120);
+  const rawVal = Number(raw.plannerValue || 0);
+  const plannerValue = (Number.isFinite(rawVal) && rawVal > 0) ? Math.round(rawVal) : 0;
+  const effortKey = String(raw.effortKey || '').trim().toLowerCase().slice(0, 16);
+  const orchestrator = Boolean(raw.orchestrator === true || plannerModelId || plannerLabel || plannerValue > 0);
+  if (!label && !modelId && !plannerModelId && !plannerLabel && plannerValue <= 0) {
+    return null;
+  }
+  return {
+    ...(label ? { label } : {}),
+    ...(modelId ? { modelId } : {}),
+    orchestrator,
+    ...(orchestrator && plannerModelId ? { plannerModelId } : {}),
+    ...(orchestrator && plannerLabel ? { plannerLabel } : {}),
+    ...(orchestrator && plannerValue > 0 ? { plannerValue } : {}),
+    ...(orchestrator && effortKey ? { effortKey } : {})
+  };
+}
+
 function sanitizeRemoteSettingsPatch(raw) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   const result = { hasDisplayPatch: false, remoteDisplay: null, hasUiPrefsPatch: false, uiPreferences: null };
@@ -244,7 +276,7 @@ function sanitizeRemoteSettingsPatch(raw) {
     ? src.uiPreferences
     : src;
   const uiPatch = {};
-  for (const boolKey of ['longFold', 'showApiReferenceCost', 'transcriptSearch', 'autoCompact', 'autoAccept', 'quickAutoSendBuiltin']) {
+  for (const boolKey of ['longFold', 'showApiReferenceCost', 'transcriptSearch', 'autoCompact', 'autoAccept', 'quickAutoSendBuiltin', 'enableProjectGroups', 'enableConversationFolders']) {
     if (typeof rawUi[boolKey] === 'boolean') {
       uiPatch[boolKey] = rawUi[boolKey];
     }
@@ -260,6 +292,12 @@ function sanitizeRemoteSettingsPatch(raw) {
     if (cleanPrompts !== undefined) {
       uiPatch.quickPrompts = cleanPrompts;
     }
+  }
+  if (typeof rawUi.newChatModelPolicy === 'string') {
+    uiPatch.newChatModelPolicy = normalizeNewChatModelPolicy(rawUi.newChatModelPolicy);
+  }
+  if (Object.prototype.hasOwnProperty.call(rawUi, 'newChatDefaultModel')) {
+    uiPatch.newChatDefaultModel = sanitizeNewChatDefaultModel(rawUi.newChatDefaultModel);
   }
   if (Object.keys(uiPatch).length > 0) {
     result.hasUiPrefsPatch = true;
@@ -376,7 +414,11 @@ function resolveCachedRemoteExtendedPrefs() {
     autoAccept: false,
     quickAutoSendBuiltin: true,
     quickPool: {},
-    customQuickPrompts: null
+    customQuickPrompts: null,
+    newChatModelPolicy: 'preset',
+    newChatDefaultModel: null,
+    enableProjectGroups: false,
+    enableConversationFolders: false
   };
   try {
     const collector = require('../../../meter-collector');
@@ -384,6 +426,7 @@ function resolveCachedRemoteExtendedPrefs() {
       ? collector.getPluginSettings()
       : null;
     const uiPrefs = res?.uiPreferences;
+    const orgFlags = resolveSidebarOrgFlags(uiPrefs);
     const cleanCustom = Array.isArray(uiPrefs?.quickPrompts)
       ? sanitizeRemoteQuickPromptsList(uiPrefs.quickPrompts)
       : null;
@@ -393,7 +436,11 @@ function resolveCachedRemoteExtendedPrefs() {
       autoAccept: uiPrefs?.autoAccept === true,
       quickAutoSendBuiltin: uiPrefs?.quickAutoSendBuiltin !== false,
       quickPool: sanitizeRemoteQuickPool(uiPrefs?.quickPool),
-      customQuickPrompts: (Array.isArray(cleanCustom) && cleanCustom.length > 0) ? cleanCustom : null
+      customQuickPrompts: (Array.isArray(cleanCustom) && cleanCustom.length > 0) ? cleanCustom : null,
+      newChatModelPolicy: normalizeNewChatModelPolicy(uiPrefs?.newChatModelPolicy),
+      newChatDefaultModel: sanitizeNewChatDefaultModel(uiPrefs?.newChatDefaultModel),
+      enableProjectGroups: orgFlags.enableProjectGroups,
+      enableConversationFolders: orgFlags.enableConversationFolders
     };
   } catch {}
   cachedRemoteExtPrefs = next;
@@ -423,6 +470,8 @@ function resolveCachedRemoteExtendedPrefs() {
     buildRemoteQuickPrompts,
     sanitizeRemoteQuickPool,
     sanitizeRemoteQuickPromptsList,
+    normalizeNewChatModelPolicy,
+    sanitizeNewChatDefaultModel,
     sanitizeRemoteSettingsPatch,
     invalidateRemoteSettingsCache,
     resolveCachedRemoteQuickPrompts,
@@ -453,5 +502,7 @@ module.exports = {
   buildRemoteQuickPrompts,
   sanitizeRemoteQuickPool,
   sanitizeRemoteQuickPromptsList,
+  normalizeNewChatModelPolicy,
+  sanitizeNewChatDefaultModel,
   sanitizeRemoteSettingsPatch
 };

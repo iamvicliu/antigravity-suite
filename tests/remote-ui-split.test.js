@@ -653,3 +653,41 @@ test('iPad/iOS standalone PWA 顶帽防回归: 保留 >=12px z-index:15 顶帽�
   assert.match(html, /ag-boot-bg-style/);
   assert.match(html, /ag-pwa-sampler-probe[\s\S]*height:12px/);
 });
+
+test('手机端与窄三栏归档对话布局（方案 A）：独立下方紧凑横条释放标题宽度且宽屏保持同行', () => {
+  const html = mobileRemote.buildMobileAppHtml();
+
+  // 1. 紧凑归档横条位于 </header> 之后、#conn-banner 之前，默认 hidden
+  const headerCloseIdx = html.indexOf('</header>');
+  const archivedBannerIdx = html.indexOf('id="archived-banner"');
+  const connBannerIdx = html.indexOf('id="conn-banner"');
+  assert.ok(headerCloseIdx > 0, 'HTML 应包含 </header>');
+  assert.ok(archivedBannerIdx > headerCloseIdx, '#archived-banner 应位于 </header> 之后');
+  assert.ok(connBannerIdx > archivedBannerIdx, '#archived-banner 应位于 #conn-banner 之前');
+  assert.match(html, /<div id="archived-banner" class="archived-banner" role="status" hidden>/);
+  assert.match(html, /<button id="btn-restore-archived-banner" class="top-restore-btn archived-banner-btn" type="button">恢复对话<\/button>/);
+
+  // 2. 默认（宽屏桌面）隐藏 .archived-banner；手机端 (<=859px) 与窄三栏 (body.compact-topbar) 隐藏行内标签/按钮并显示横条，同时释放标题第 1 行可用宽度并支持最多 2 行完整展示
+  assert.match(html, /\.archived-banner\{[\s\S]*?display:none;[\s\S]*?background:var\(--topbar-bg\);/);
+  assert.match(html, /\.archived-banner\[hidden\]\{display:none!important\}/);
+  assert.match(
+    html,
+    /@media\s*\(max-width:859px\)\{[\s\S]*?\.title-row\{grid-column:2 \/ -1;[\s\S]*?margin-right:86px\}[\s\S]*?\.title-row \.conv-title\{white-space:normal;[\s\S]*?-webkit-line-clamp:2;[\s\S]*?\.title-row \.conv-archived-pill,\.title-row \.top-restore-btn\{display:none!important\}[\s\S]*?\.archived-banner\{display:flex\}/
+  );
+  assert.match(
+    html,
+    /body\.compact-topbar \.title-row\{grid-column:2 \/ -1;[\s\S]*?body\.compact-topbar \.title-row \.conv-title\{white-space:normal;[\s\S]*?-webkit-line-clamp:2;[\s\S]*?body\.compact-topbar \.title-row \.conv-archived-pill,body\.compact-topbar \.title-row \.top-restore-btn\{display:none!important\}[\s\S]*?body\.compact-topbar \.archived-banner\{display:flex\}/
+  );
+  assert.match(
+    html,
+    /@media\s*\(min-width:860px\) and \(min-height:521px\) and \(hover:hover\) and \(pointer:fine\)\{[\s\S]*?body\.compact-topbar \.title-row\{grid-column:2;margin-right:0\}/
+  );
+
+  // 3. 联动逻辑：快照同步 #archived-banner、抽屉定位与输入框高度预算计入横条、横条恢复按钮复用恢复逻辑
+  assert.match(html, /archivedBannerEl\.hidden\s*=\s*!activeIsArchived/);
+  assert.match(html, /classList\?\.toggle\?\.\('is-archived-conv',\s*activeIsArchived\)/);
+  assert.match(html, /const archivedBannerEl = \$\('archived-banner'\);[\s\S]*?ra\.height > 0[\s\S]*?ra\.bottom > maxBottom/);
+  assert.match(html, /\$\('btn-restore-archived'\)\?\.addEventListener\('click',\s*handleRestoreActiveArchived\)/);
+  assert.match(html, /\$\('btn-restore-archived-banner'\)\?\.addEventListener\('click',\s*handleRestoreActiveArchived\)/);
+  assert.match(html, /const archivedH = readRectH\(\$\('archived-banner'\)\);/);
+});

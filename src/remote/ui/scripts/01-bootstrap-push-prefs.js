@@ -7,6 +7,8 @@
     const TARGET_ID_SESSION_KEY = 'ag_remote_target_id_v1';
     const USAGE_SRC_SESSION_KEY = 'ag_remote_usage_src_v1';
     const USAGE_PERIOD_SESSION_KEY = 'ag_remote_usage_period_v1';
+    const PROJ_USAGE_RANGE_SESSION_KEY = 'ag_remote_proj_usage_range_v1';
+    const PROJ_USAGE_ARCH_SESSION_KEY = 'ag_remote_proj_usage_arch_v1';
     const DRAFT_SESSION_PREFIX = 'ag_remote_draft_v1:';
     const SPEED_STORAGE_KEY = 'ag_remote_speed_v1';
     const MANUAL_LOCK_SESSION_KEY = 'ag_remote_manual_lock_v1';
@@ -1812,6 +1814,30 @@
           actBtn.onclick = null;
         }
       }
+      const defBtn = $('sheet-default-model-btn');
+      if (defBtn) {
+        if (c.showAction) {
+          defBtn.hidden = false;
+          defBtn.disabled = Boolean(c.actionDisabled);
+          defBtn.innerHTML = c.actionHtml || '切到默认';
+          defBtn.classList?.toggle?.('is-secondary', c.actionVariant === 'secondary');
+          if (c.actionTitle) {
+            defBtn.title = String(c.actionTitle);
+            defBtn.setAttribute?.('aria-label', String(c.actionAriaLabel || c.actionTitle));
+          } else {
+            defBtn.title = '';
+            defBtn.removeAttribute?.('aria-label');
+          }
+          defBtn.onclick = typeof c.onActionClick === 'function' ? c.onActionClick : null;
+        } else {
+          defBtn.hidden = true;
+          defBtn.disabled = false;
+          defBtn.classList?.remove?.('is-secondary');
+          defBtn.title = '';
+          defBtn.removeAttribute?.('aria-label');
+          defBtn.onclick = null;
+        }
+      }
     }
 
     let stageCleanupSeq = 0;
@@ -1838,6 +1864,15 @@
         actBtn.hidden = true;
         actBtn.disabled = false;
         actBtn.onclick = null;
+      }
+      const defBtn = $('sheet-default-model-btn');
+      if (defBtn) {
+        defBtn.hidden = true;
+        defBtn.disabled = false;
+        defBtn.classList?.remove?.('is-secondary');
+        defBtn.title = '';
+        defBtn.removeAttribute?.('aria-label');
+        defBtn.onclick = null;
       }
       const listEl = $('sheet-list');
       if (listEl && typeof handleSheetListClick === 'function') {

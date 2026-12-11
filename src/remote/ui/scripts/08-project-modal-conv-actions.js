@@ -28,6 +28,30 @@
       const myNavSeqSnapshot = lastNavActionSeq;
       const prevConvId = selectedConversationId;
       const prevDraftMeta = typeof loadNewDraftMeta === 'function' ? loadNewDraftMeta() : null;
+      let prevModelForNewChat = null;
+      if (latestSnap && !latestSnap.isNewConversation && latestSnap.sessionId && latestSnap.sessionId !== '__new__') {
+        if (latestSnap.orchestratorConfig?.active === true) {
+          const pickedPl = Array.isArray(latestSnap.orchestratorConfig.planners)
+            ? latestSnap.orchestratorConfig.planners.find((p) => p && p.selected)
+            : null;
+          const selMo = Array.isArray(latestSnap.modelOptions) ? latestSnap.modelOptions.find((m) => m && m.selected) : null;
+          prevModelForNewChat = {
+            ...(latestSnap.model ? { label: latestSnap.model } : {}),
+            ...(latestSnap.orchestratorConfig.orchestratorModelId || selMo?.modelId ? { modelId: latestSnap.orchestratorConfig.orchestratorModelId || selMo?.modelId } : {}),
+            orchestrator: true,
+            ...(pickedPl?.modelId || latestSnap.orchestratorConfig.pickedModelId ? { plannerModelId: pickedPl?.modelId || latestSnap.orchestratorConfig.pickedModelId } : {}),
+            ...(pickedPl?.label || latestSnap.orchestratorConfig.pickedLabel ? { plannerLabel: pickedPl?.label || latestSnap.orchestratorConfig.pickedLabel } : {}),
+            ...(Number(pickedPl?.value || latestSnap.orchestratorConfig.pickedValue || 0) > 0 ? { plannerValue: Number(pickedPl?.value || latestSnap.orchestratorConfig.pickedValue) } : {})
+          };
+        } else {
+          const selMo = Array.isArray(latestSnap.modelOptions) ? latestSnap.modelOptions.find((m) => m && m.selected) : null;
+          const lbl = String(selMo?.label || latestSnap.model || '').trim();
+          const mid = String(selMo?.modelId || latestSnap.selectedModelId || '').trim();
+          if (lbl || mid) {
+            prevModelForNewChat = { ...(lbl ? { label: lbl } : {}), ...(mid ? { modelId: mid } : {}), orchestrator: false };
+          }
+        }
+      }
       if (typeof saveNewDraftMeta === 'function') {
         saveNewDraftMeta({ projectId: pid || '', projectName: projectName || '', blankWorkspace: !pid });
       }
@@ -41,6 +65,7 @@
           payload.blankWorkspace = true;
         }
         if (projectName) payload.projectName = projectName;
+        if (prevModelForNewChat) payload.prevModelSelection = prevModelForNewChat;
         const r = await apiAction(payload);
         const isCurrentNav = mySelEpoch === selectedProjectEpoch && lastNavActionSeq === myNavSeqSnapshot + 1;
         if (r?.ok) {
@@ -1102,9 +1127,13 @@
           '<div class="conv-menu-divider"></div>' +
           '<button class="conv-menu-item danger-item" data-conv-act="delete" data-cid="' + cidAttr + '" type="button">' + CONV_TRASH_SVG + '<span>彻底删除…</span></button>';
       }
+      const folderItemHtml = remoteEnableConversationFolders
+        ? '<button class="conv-menu-item" data-conv-act="assign-folder" data-cid="' + cidAttr + '" type="button">' + FOLDER_ICON_SVG + '<span>加入文件夹…</span></button>'
+        : '';
       return '<button class="conv-menu-item" data-conv-act="rename" data-cid="' + cidAttr + '" type="button">' + CONV_EDIT_SVG + '<span>重命名</span></button>' +
         '<button class="conv-menu-item" data-conv-act="toggle-pin" data-cid="' + cidAttr + '" type="button">' + CONV_PIN_OUTLINE_SVG + '<span>' + (c.pinned ? '取消置顶' : '置顶对话') + '</span></button>' +
         '<button class="conv-menu-item" data-conv-act="toggle-unread" data-cid="' + cidAttr + '" type="button">' + (c.unread ? (CONV_MARK_READ_SVG + '<span>标为已读</span>') : (CONV_MARK_UNREAD_SVG + '<span>标记未读</span>')) + '</button>' +
+        folderItemHtml +
         copyIdBtnHtml +
         '<button class="conv-menu-item" data-conv-act="archive" data-cid="' + cidAttr + '" type="button">' + CONV_ARCHIVE_SVG + '<span>归档对话…</span></button>' +
         '<div class="conv-menu-divider"></div>' +
@@ -1117,6 +1146,7 @@
       const bd = $('conv-dialog-backdrop');
       if (!bd) return null;
       const token = String(++convDialogSeq);
+      bd.classList.remove('is-sheet-bottom', 'is-org-sheet');
       bd.dataset.kind = kind;
       bd.dataset.dialogToken = token;
       return { bd, token };
@@ -1131,7 +1161,7 @@
       }
       bd.hidden = true;
       bd.innerHTML = '';
-      bd.classList.remove('is-sheet-bottom');
+      bd.classList.remove('is-sheet-bottom', 'is-org-sheet');
       delete bd.dataset.kind;
       delete bd.dataset.dialogToken;
     }
@@ -1741,9 +1771,588 @@
       if (act === 'rename') openRenameConvDialog(conv);
       else if (act === 'toggle-pin') void togglePinConversation(conv);
       else if (act === 'toggle-unread') void toggleUnreadConversation(conv);
+      else if (act === 'assign-folder') openAssignConvToFoldersDialog(conv);
       else if (act === 'archive') openArchiveConvConfirmDialog(conv);
       else if (act === 'unarchive') void unarchiveConversation(conv);
       else if (act === 'delete') openDeleteConvConfirmDialog(conv);
+    }
+
+    const ORG_GROUP_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
+    const ORG_SEARCH_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
+
+    function wireOrgChecklistUi({ bd, listId, countId, clearId, filterId, emptyId }) {
+      const listEl = $(listId);
+      const countEl = $(countId);
+      const clearEl = $(clearId);
+      const filterEl = $(filterId);
+      const emptyEl = $(emptyId);
+      if (!listEl) return;
+      const syncCheckedState = () => {
+        const items = Array.from(listEl.querySelectorAll('.org-check-item'));
+        let checkedCount = 0;
+        for (const item of items) {
+          const cb = item.querySelector('input[type="checkbox"]');
+          const on = Boolean(cb && cb.checked);
+          item.classList.toggle('is-checked', on);
+          if (on) checkedCount += 1;
+        }
+        if (countEl) countEl.textContent = '已选 ' + checkedCount + ' 项';
+        if (clearEl) clearEl.hidden = checkedCount === 0;
+      };
+      const applyFilter = () => {
+        const kw = String(filterEl?.value || '').trim().toLowerCase();
+        const items = Array.from(listEl.querySelectorAll('.org-check-item'));
+        let visibleCount = 0;
+        for (const item of items) {
+          const hay = String(item.getAttribute('data-search') || '');
+          const matched = !kw || hay.includes(kw);
+          item.hidden = !matched;
+          if (matched) visibleCount += 1;
+        }
+        if (emptyEl) emptyEl.hidden = visibleCount > 0 || items.length === 0;
+      };
+      listEl.addEventListener('change', (ev) => {
+        if (ev.target && ev.target.matches('input[type="checkbox"]')) syncCheckedState();
+      });
+      clearEl?.addEventListener('click', () => {
+        listEl.querySelectorAll('input[type="checkbox"]:checked').forEach((cb) => { cb.checked = false; });
+        syncCheckedState();
+      });
+      filterEl?.addEventListener('input', applyFilter);
+      syncCheckedState();
+      applyFilter();
+    }
+
+    function openProjectGroupEditorDialog(opts = {}) {
+      closeConvActionMenu();
+      const mode = opts.mode || 'create';
+      const existingGroup = mode !== 'create'
+        ? remoteProjectGroupsData.groups.find((g) => g.id === opts.groupId)
+        : null;
+      if (mode !== 'create' && !existingGroup) return;
+      const opened = openConvDialogBackdrop('dialog');
+      if (!opened) return;
+      const { bd, token } = opened;
+      const realProjs = (Array.isArray(latestSnap?.projects) ? latestSnap.projects : [])
+        .filter((p) => p && p.id && !isNonProjectBucket(p.id));
+      const initialSet = new Set(existingGroup ? existingGroup.projectIds : (opts.initialProjectId ? [opts.initialProjectId] : []));
+      const showNameInput = mode === 'create' || mode === 'rename';
+      const showProjChecks = mode === 'create' || mode === 'manage';
+      const titleText = mode === 'create' ? '新建项目分组' : (mode === 'rename' ? '重命名项目分组' : '管理分组项目');
+      const subText = mode === 'manage'
+        ? ('分组：' + existingGroup.name)
+        : (mode === 'create' ? '将相关项目归类收纳，便于快速切换与查看' : '修改分组名称，组内项目保持不变');
+      const projGroupOwnerMap = new Map();
+      remoteProjectGroupsData.groups.forEach((g) => {
+        if (existingGroup && g.id === existingGroup.id) return;
+        g.projectIds.forEach((pid) => projGroupOwnerMap.set(pid, g.name));
+      });
+      const checkSectionHtml = showProjChecks ? (
+        '<div class="org-section-wrap">' +
+          '<div class="org-section-bar">' +
+            '<span class="org-section-title">选择移入本组的项目</span>' +
+            '<span class="org-section-right">' +
+              '<span id="pgrp-selected-count" class="org-count-pill">已选 0 项</span>' +
+              '<button id="pgrp-clear-all" class="org-clear-btn" type="button" hidden>清空</button>' +
+            '</span>' +
+          '</div>' +
+          (realProjs.length >= 5
+            ? '<div class="org-filter-wrap">' +
+                '<span class="org-filter-icon">' + ORG_SEARCH_ICON_SVG + '</span>' +
+                '<input id="pgrp-proj-filter" class="org-filter-input" type="search" placeholder="筛选项目名称…" autocomplete="off" spellcheck="false">' +
+              '</div>'
+            : '') +
+          '<div class="org-check-list" id="pgrp-proj-checklist">' + (
+            realProjs.length
+              ? realProjs.map((p) => {
+                  const owner = projGroupOwnerMap.get(p.id);
+                  const checked = initialSet.has(p.id);
+                  const searchKey = ((p.name || '') + ' ' + p.id + ' ' + (owner || '')).toLowerCase();
+                  return '<label class="org-check-item' + (checked ? ' is-checked' : '') + '" data-search="' + esc(searchKey) + '">' +
+                    '<input class="org-check-input" type="checkbox" value="' + esc(p.id) + '"' + (checked ? ' checked' : '') + '>' +
+                    '<span class="org-check-meta">' +
+                      '<span class="org-check-title">' + esc(p.name || p.id) + '</span>' +
+                      (owner ? '<span class="org-check-sub"><span class="org-owner-tag">当前：' + esc(owner) + '</span><span>勾选将移入本组</span></span>' : '') +
+                    '</span>' +
+                  '</label>';
+                }).join('')
+              : '<div class="empty-tip" style="padding:14px 10px">暂无可分配项目</div>'
+          ) +
+          '<div id="pgrp-filter-empty" class="org-filter-empty" hidden>未找到匹配的项目</div>' +
+          '</div>' +
+        '</div>'
+      ) : '';
+      bd.classList.add('is-org-sheet');
+      bd.innerHTML =
+        '<div class="conv-dialog-card org-dialog-card" role="dialog" aria-modal="true" aria-label="' + esc(titleText) + '">' +
+          '<div class="org-sheet-grab"></div>' +
+          '<div class="conv-dialog-head">' +
+            '<div class="conv-dialog-title-row">' +
+              '<span class="conv-dialog-icon">' + ORG_GROUP_ICON_SVG + '</span>' +
+              '<div class="org-dialog-title-meta">' +
+                '<h2 class="conv-dialog-title">' + esc(titleText) + '</h2>' +
+                '<div class="org-dialog-sub">' + esc(subText) + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<button class="conv-dialog-close" data-conv-dialog-close="1" type="button" aria-label="关闭">✕</button>' +
+          '</div>' +
+          (showNameInput
+            ? '<div class="org-dialog-field">' +
+                '<label class="conv-dialog-label" for="pgrp-name-input">分组名称</label>' +
+                '<input id="pgrp-name-input" class="conv-dialog-input" type="text" maxlength="40" placeholder="输入分组名称（如：核心业务）" value="' + esc(existingGroup?.name || '') + '" autocomplete="off">' +
+              '</div>'
+            : '') +
+          checkSectionHtml +
+          '<div id="pgrp-dialog-err" class="conv-dialog-err" hidden></div>' +
+          '<div class="conv-dialog-actions">' +
+            '<button class="conv-btn-ghost" data-conv-dialog-close="1" type="button">取消</button>' +
+            '<button id="pgrp-dialog-submit" class="conv-btn-primary" type="button">' + (mode === 'create' ? '创建分组' : '保存') + '</button>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      if (showProjChecks) {
+        wireOrgChecklistUi({
+          bd,
+          listId: 'pgrp-proj-checklist',
+          countId: 'pgrp-selected-count',
+          clearId: 'pgrp-clear-all',
+          filterId: 'pgrp-proj-filter',
+          emptyId: 'pgrp-filter-empty'
+        });
+      }
+      const submitBtn = $('pgrp-dialog-submit');
+      const errEl = $('pgrp-dialog-err');
+      const nameInp = $('pgrp-name-input');
+      const handleSubmit = async () => {
+        if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+        const nextName = showNameInput ? String(nameInp?.value || '').trim().slice(0, 40) : existingGroup.name;
+        if (!nextName) {
+          if (errEl) { errEl.textContent = '请输入分组名称'; errEl.hidden = false; }
+          nameInp?.focus?.();
+          return;
+        }
+        const dup = remoteProjectGroupsData.groups.some((g) => g.name.toLowerCase() === nextName.toLowerCase() && (!existingGroup || g.id !== existingGroup.id));
+        if (dup) {
+          if (errEl) { errEl.textContent = '已存在同名分组'; errEl.hidden = false; }
+          nameInp?.focus?.();
+          return;
+        }
+        const selectedPids = showProjChecks
+          ? Array.from(bd.querySelectorAll('#pgrp-proj-checklist input[type="checkbox"]:checked')).map((el) => el.value).filter(Boolean)
+          : (existingGroup ? [...existingGroup.projectIds] : []);
+        const selectedSet = new Set(selectedPids);
+        const nextGroups = remoteProjectGroupsData.groups.map((g) => ({
+          ...g,
+          projectIds: g.projectIds.filter((pid) => !selectedSet.has(pid))
+        }));
+        if (mode === 'create') {
+          nextGroups.push({
+            id: 'grp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+            name: nextName,
+            collapsed: false,
+            projectIds: selectedPids
+          });
+        } else {
+          const target = nextGroups.find((g) => g.id === existingGroup.id);
+          if (target) {
+            target.name = nextName;
+            if (showProjChecks) target.projectIds = selectedPids;
+          }
+        }
+        closeConvDialog(token);
+        await persistRemoteProjectGroups({ ...remoteProjectGroupsData, groups: nextGroups });
+        showToast(mode === 'create' ? ('已创建分组「' + nextName + '」') : '已更新项目分组');
+      };
+      submitBtn?.addEventListener('click', () => { void handleSubmit(); });
+      nameInp?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); void handleSubmit(); }
+      });
+      setTimeout(() => { nameInp?.focus?.(); }, 20);
+    }
+
+    function openProjectGroupActionMenu(groupId) {
+      const idx = remoteProjectGroupsData.groups.findIndex((g) => g.id === groupId);
+      const grp = idx >= 0 ? remoteProjectGroupsData.groups[idx] : null;
+      if (!grp) return;
+      closeConvActionMenu();
+      const opened = openConvDialogBackdrop('sheet');
+      if (!opened) return;
+      const { bd, token } = opened;
+      bd.classList.add('is-sheet-bottom');
+      bd.innerHTML =
+        '<div class="conv-action-sheet" role="dialog" aria-modal="true" aria-label="分组操作">' +
+          '<div class="conv-sheet-grab"></div>' +
+          '<div class="conv-sheet-head"><div class="conv-sheet-title">' + esc(grp.name) + '</div><div class="conv-sheet-sub">' + grp.projectIds.length + ' 个项目</div></div>' +
+          '<button class="conv-menu-item" data-pgrp-sheet-act="manage" type="button"><span>管理组内项目</span></button>' +
+          '<button class="conv-menu-item" data-pgrp-sheet-act="rename" type="button"><span>重命名分组</span></button>' +
+          (idx > 0 ? '<button class="conv-menu-item" data-pgrp-sheet-act="up" type="button"><span>上移分组</span></button>' : '') +
+          (idx < remoteProjectGroupsData.groups.length - 1 ? '<button class="conv-menu-item" data-pgrp-sheet-act="down" type="button"><span>下移分组</span></button>' : '') +
+          '<div class="conv-menu-divider"></div>' +
+          '<button class="conv-menu-item danger-item" data-pgrp-sheet-act="delete" type="button"><span>删除分组（保留项目）</span></button>' +
+          '<div class="conv-menu-divider"></div>' +
+          '<button class="conv-menu-item" data-conv-dialog-close="1" type="button" style="justify-content:center;color:var(--muted);font-weight:600">取消</button>' +
+        '</div>';
+      bd.hidden = false;
+      bd.querySelectorAll('[data-pgrp-sheet-act]').forEach((btn) => {
+        btn.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          const act = btn.getAttribute('data-pgrp-sheet-act');
+          closeConvDialog(token);
+          if (act === 'manage') openProjectGroupEditorDialog({ mode: 'manage', groupId });
+          else if (act === 'rename') openProjectGroupEditorDialog({ mode: 'rename', groupId });
+          else if (act === 'up' || act === 'down') {
+            const list = remoteProjectGroupsData.groups.map((g) => ({ ...g, projectIds: [...g.projectIds] }));
+            const curI = list.findIndex((g) => g.id === groupId);
+            const nextI = curI + (act === 'up' ? -1 : 1);
+            if (curI >= 0 && nextI >= 0 && nextI < list.length) {
+              const [moved] = list.splice(curI, 1);
+              list.splice(nextI, 0, moved);
+              await persistRemoteProjectGroups({ ...remoteProjectGroupsData, groups: list });
+            }
+          } else if (act === 'delete') {
+            const nextGroups = remoteProjectGroupsData.groups.filter((g) => g.id !== groupId);
+            await persistRemoteProjectGroups({ ...remoteProjectGroupsData, groups: nextGroups }, { allowEmpty: nextGroups.length === 0 });
+            showToast('已删除分组「' + grp.name + '」');
+          }
+        });
+      });
+    }
+
+    function openAssignProjectToGroupDialog(pid) {
+      const proj = (latestSnap?.projects || []).find((p) => p && p.id === pid);
+      const projName = proj?.name || pid;
+      closeConvActionMenu();
+      const opened = openConvDialogBackdrop('sheet');
+      if (!opened) return;
+      const { bd, token } = opened;
+      const curGroup = remoteProjectGroupsData.groups.find((g) => g.projectIds.includes(pid));
+      bd.classList.add('is-sheet-bottom');
+      bd.innerHTML =
+        '<div class="conv-action-sheet" role="dialog" aria-modal="true" aria-label="移动项目到分组">' +
+          '<div class="conv-sheet-grab"></div>' +
+          '<div class="conv-sheet-head"><div class="conv-sheet-title">' + esc(projName) + '</div><div class="conv-sheet-sub">' + (curGroup ? ('当前分组：' + esc(curGroup.name)) : '当前：未分组项目') + '</div></div>' +
+          remoteProjectGroupsData.groups.map((g) => {
+            const checked = Boolean(curGroup && curGroup.id === g.id);
+            return '<button class="conv-menu-item' + (checked ? ' accent-item' : '') + '" data-assign-pgrp="' + esc(g.id) + '" type="button"><span>' + (checked ? '✓ ' : '') + esc(g.name) + ' (' + g.projectIds.length + ')</span></button>';
+          }).join('') +
+          (curGroup ? '<button class="conv-menu-item" data-assign-pgrp="__none__" type="button"><span>移出分组（放回未分组）</span></button>' : '') +
+          '<div class="conv-menu-divider"></div>' +
+          '<button class="conv-menu-item accent-item" data-assign-pgrp="__new__" type="button"><span>＋ 新建分组并移入</span></button>' +
+          '<button class="conv-menu-item" data-assign-pgrp="__edit__" type="button"><span>✎ 编辑项目设置</span></button>' +
+          '<div class="conv-menu-divider"></div>' +
+          '<button class="conv-menu-item" data-conv-dialog-close="1" type="button" style="justify-content:center;color:var(--muted);font-weight:600">取消</button>' +
+        '</div>';
+      bd.hidden = false;
+      bd.querySelectorAll('[data-assign-pgrp]').forEach((btn) => {
+        btn.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          const targetGid = btn.getAttribute('data-assign-pgrp');
+          closeConvDialog(token);
+          if (targetGid === '__edit__') {
+            await openEditProjectModal(pid);
+            return;
+          }
+          if (targetGid === '__new__') {
+            openProjectGroupEditorDialog({ mode: 'create', initialProjectId: pid });
+            return;
+          }
+          const nextGroups = remoteProjectGroupsData.groups.map((g) => ({
+            ...g,
+            projectIds: g.projectIds.filter((x) => x !== pid)
+          }));
+          if (targetGid && targetGid !== '__none__') {
+            const target = nextGroups.find((g) => g.id === targetGid);
+            if (target) {
+              target.projectIds.unshift(pid);
+              target.collapsed = false;
+            }
+          }
+          await persistRemoteProjectGroups({ ...remoteProjectGroupsData, groups: nextGroups });
+          showToast(targetGid === '__none__' ? ('已将 ' + projName + ' 移出分组') : ('已更新 ' + projName + ' 所属分组'));
+        });
+      });
+    }
+
+    function openRemoteFolderEditorDialog(opts = {}) {
+      closeConvActionMenu();
+      const mode = opts.mode || 'create';
+      const existingFolder = mode !== 'create'
+        ? remoteConvFoldersData.folders.find((f) => f.id === opts.folderId)
+        : null;
+      if (mode !== 'create' && !existingFolder) return;
+      const opened = openConvDialogBackdrop('dialog');
+      if (!opened) return;
+      const { bd, token } = opened;
+      const allConvs = getMergedConversations(latestSnap || {});
+      const initialSet = new Set(existingFolder ? existingFolder.conversationIds : (opts.initialConvId ? [opts.initialConvId] : []));
+      const showNameInput = mode === 'create' || mode === 'rename';
+      const showConvChecks = mode === 'create' || mode === 'manage';
+      const titleText = mode === 'create' ? '新建对话文件夹' : (mode === 'rename' ? '重命名文件夹' : '管理文件夹对话');
+      const subText = mode === 'manage'
+        ? ('文件夹：' + existingFolder.name)
+        : (mode === 'create' ? '跨项目收纳重点对话，桌面与远程实时同步' : '修改文件夹名称，已收录对话保持不变');
+      const checkSectionHtml = showConvChecks ? (
+        '<div class="org-section-wrap">' +
+          '<div class="org-section-bar">' +
+            '<span class="org-section-title">选择加入文件夹的对话</span>' +
+            '<span class="org-section-right">' +
+              '<span id="rfld-selected-count" class="org-count-pill">已选 0 项</span>' +
+              '<button id="rfld-clear-all" class="org-clear-btn" type="button" hidden>清空</button>' +
+            '</span>' +
+          '</div>' +
+          (allConvs.length >= 5
+            ? '<div class="org-filter-wrap">' +
+                '<span class="org-filter-icon">' + ORG_SEARCH_ICON_SVG + '</span>' +
+                '<input id="rfld-conv-filter" class="org-filter-input" type="search" placeholder="筛选对话标题或所属项目…" autocomplete="off" spellcheck="false">' +
+              '</div>'
+            : '') +
+          '<div class="org-check-list" id="rfld-conv-checklist">' + (
+            allConvs.length
+              ? allConvs.slice(0, 120).map((c) => {
+                  const checked = initialSet.has(c.id);
+                  const searchKey = ((c.title || '') + ' ' + (c.projectName || '') + ' ' + c.id).toLowerCase();
+                  return '<label class="org-check-item' + (checked ? ' is-checked' : '') + '" data-search="' + esc(searchKey) + '">' +
+                    '<input class="org-check-input" type="checkbox" value="' + esc(c.id) + '" data-ctitle="' + esc(c.title || '') + '"' + (checked ? ' checked' : '') + '>' +
+                    '<span class="org-check-meta">' +
+                      '<span class="org-check-title">' + esc(c.title || c.id) + '</span>' +
+                      (c.projectName ? '<span class="org-check-sub"><span class="org-owner-tag">' + esc(c.projectName) + '</span></span>' : '') +
+                    '</span>' +
+                  '</label>';
+                }).join('')
+              : '<div class="empty-tip" style="padding:14px 10px">暂无可添加对话</div>'
+          ) +
+          '<div id="rfld-filter-empty" class="org-filter-empty" hidden>未找到匹配的对话</div>' +
+          '</div>' +
+        '</div>'
+      ) : '';
+      bd.classList.add('is-org-sheet');
+      bd.innerHTML =
+        '<div class="conv-dialog-card org-dialog-card" role="dialog" aria-modal="true" aria-label="' + esc(titleText) + '">' +
+          '<div class="org-sheet-grab"></div>' +
+          '<div class="conv-dialog-head">' +
+            '<div class="conv-dialog-title-row">' +
+              '<span class="conv-dialog-icon">' + FOLDER_ICON_SVG + '</span>' +
+              '<div class="org-dialog-title-meta">' +
+                '<h2 class="conv-dialog-title">' + esc(titleText) + '</h2>' +
+                '<div class="org-dialog-sub">' + esc(subText) + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<button class="conv-dialog-close" data-conv-dialog-close="1" type="button" aria-label="关闭">✕</button>' +
+          '</div>' +
+          (showNameInput
+            ? '<div class="org-dialog-field">' +
+                '<label class="conv-dialog-label" for="rfld-name-input">文件夹名称</label>' +
+                '<input id="rfld-name-input" class="conv-dialog-input" type="text" maxlength="40" placeholder="输入文件夹名称（如：本周重点）" value="' + esc(existingFolder?.name || '') + '" autocomplete="off">' +
+              '</div>'
+            : '') +
+          checkSectionHtml +
+          '<div id="rfld-dialog-err" class="conv-dialog-err" hidden></div>' +
+          '<div class="conv-dialog-actions">' +
+            '<button class="conv-btn-ghost" data-conv-dialog-close="1" type="button">取消</button>' +
+            '<button id="rfld-dialog-submit" class="conv-btn-primary" type="button">' + (mode === 'create' ? '创建文件夹' : '保存') + '</button>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      if (showConvChecks) {
+        wireOrgChecklistUi({
+          bd,
+          listId: 'rfld-conv-checklist',
+          countId: 'rfld-selected-count',
+          clearId: 'rfld-clear-all',
+          filterId: 'rfld-conv-filter',
+          emptyId: 'rfld-filter-empty'
+        });
+      }
+      const submitBtn = $('rfld-dialog-submit');
+      const errEl = $('rfld-dialog-err');
+      const nameInp = $('rfld-name-input');
+      const handleSubmit = async () => {
+        if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+        const nextName = showNameInput ? String(nameInp?.value || '').trim().slice(0, 40) : existingFolder.name;
+        if (!nextName) {
+          if (errEl) { errEl.textContent = '请输入文件夹名称'; errEl.hidden = false; }
+          nameInp?.focus?.();
+          return;
+        }
+        const dup = remoteConvFoldersData.folders.some((f) => f.name.toLowerCase() === nextName.toLowerCase() && (!existingFolder || f.id !== existingFolder.id));
+        if (dup) {
+          if (errEl) { errEl.textContent = '已存在同名文件夹'; errEl.hidden = false; }
+          nameInp?.focus?.();
+          return;
+        }
+        const nextTitles = { ...(remoteConvFoldersData.titleCache || {}) };
+        let nextCids = existingFolder ? [...existingFolder.conversationIds] : [];
+        if (showConvChecks) {
+          nextCids = [];
+          bd.querySelectorAll('#rfld-conv-checklist input[type="checkbox"]:checked').forEach((el) => {
+            if (!el.value) return;
+            nextCids.push(el.value);
+            const t = el.getAttribute('data-ctitle');
+            if (t) nextTitles[el.value] = t;
+          });
+        }
+        const nextFolders = remoteConvFoldersData.folders.map((f) => ({ ...f, conversationIds: [...f.conversationIds] }));
+        if (mode === 'create') {
+          nextFolders.push({
+            id: 'fld_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+            name: nextName,
+            collapsed: false,
+            conversationIds: nextCids
+          });
+        } else {
+          const target = nextFolders.find((f) => f.id === existingFolder.id);
+          if (target) {
+            target.name = nextName;
+            if (showConvChecks) target.conversationIds = nextCids;
+          }
+        }
+        closeConvDialog(token);
+        await persistRemoteConvFolders({ ...remoteConvFoldersData, folders: nextFolders, titleCache: nextTitles });
+        showToast(mode === 'create' ? ('已创建文件夹「' + nextName + '」') : '已更新文件夹');
+      };
+      submitBtn?.addEventListener('click', () => { void handleSubmit(); });
+      nameInp?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); void handleSubmit(); }
+      });
+      setTimeout(() => { nameInp?.focus?.(); }, 20);
+    }
+
+    function openRemoteFolderActionMenu(folderId) {
+      const idx = remoteConvFoldersData.folders.findIndex((f) => f.id === folderId);
+      const fld = idx >= 0 ? remoteConvFoldersData.folders[idx] : null;
+      if (!fld) return;
+      closeConvActionMenu();
+      const opened = openConvDialogBackdrop('sheet');
+      if (!opened) return;
+      const { bd, token } = opened;
+      bd.classList.add('is-sheet-bottom');
+      bd.innerHTML =
+        '<div class="conv-action-sheet" role="dialog" aria-modal="true" aria-label="文件夹操作">' +
+          '<div class="conv-sheet-grab"></div>' +
+          '<div class="conv-sheet-head"><div class="conv-sheet-title">' + esc(fld.name) + '</div><div class="conv-sheet-sub">' + fld.conversationIds.length + ' 条对话</div></div>' +
+          '<button class="conv-menu-item" data-rfld-sheet-act="manage" type="button"><span>管理文件夹对话</span></button>' +
+          '<button class="conv-menu-item" data-rfld-sheet-act="rename" type="button"><span>重命名文件夹</span></button>' +
+          (idx > 0 ? '<button class="conv-menu-item" data-rfld-sheet-act="up" type="button"><span>上移文件夹</span></button>' : '') +
+          (idx < remoteConvFoldersData.folders.length - 1 ? '<button class="conv-menu-item" data-rfld-sheet-act="down" type="button"><span>下移文件夹</span></button>' : '') +
+          '<div class="conv-menu-divider"></div>' +
+          '<button class="conv-menu-item danger-item" data-rfld-sheet-act="delete" type="button"><span>删除文件夹（不删对话）</span></button>' +
+          '<div class="conv-menu-divider"></div>' +
+          '<button class="conv-menu-item" data-conv-dialog-close="1" type="button" style="justify-content:center;color:var(--muted);font-weight:600">取消</button>' +
+        '</div>';
+      bd.hidden = false;
+      bd.querySelectorAll('[data-rfld-sheet-act]').forEach((btn) => {
+        btn.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          const act = btn.getAttribute('data-rfld-sheet-act');
+          closeConvDialog(token);
+          if (act === 'manage') openRemoteFolderEditorDialog({ mode: 'manage', folderId });
+          else if (act === 'rename') openRemoteFolderEditorDialog({ mode: 'rename', folderId });
+          else if (act === 'up' || act === 'down') {
+            const list = remoteConvFoldersData.folders.map((f) => ({ ...f, conversationIds: [...f.conversationIds] }));
+            const curI = list.findIndex((f) => f.id === folderId);
+            const nextI = curI + (act === 'up' ? -1 : 1);
+            if (curI >= 0 && nextI >= 0 && nextI < list.length) {
+              const [moved] = list.splice(curI, 1);
+              list.splice(nextI, 0, moved);
+              await persistRemoteConvFolders({ ...remoteConvFoldersData, folders: list });
+            }
+          } else if (act === 'delete') {
+            const nextFolders = remoteConvFoldersData.folders.filter((f) => f.id !== folderId);
+            await persistRemoteConvFolders({ ...remoteConvFoldersData, folders: nextFolders }, { allowEmpty: nextFolders.length === 0 });
+            showToast('已删除文件夹「' + fld.name + '」');
+          }
+        });
+      });
+    }
+
+    function openAssignConvToFoldersDialog(conv) {
+      const cid = String(conv?.id || '').trim();
+      if (!cid) return;
+      closeConvActionMenu();
+      const opened = openConvDialogBackdrop('dialog');
+      if (!opened) return;
+      const { bd, token } = opened;
+      const folders = remoteConvFoldersData.folders;
+      bd.classList.add('is-org-sheet');
+      bd.innerHTML =
+        '<div class="conv-dialog-card org-dialog-card" role="dialog" aria-modal="true" aria-label="加入文件夹">' +
+          '<div class="org-sheet-grab"></div>' +
+          '<div class="conv-dialog-head">' +
+            '<div class="conv-dialog-title-row">' +
+              '<span class="conv-dialog-icon">' + FOLDER_ICON_SVG + '</span>' +
+              '<div class="org-dialog-title-meta">' +
+                '<h2 class="conv-dialog-title">加入文件夹</h2>' +
+                '<div class="org-dialog-sub">' + esc(conv.title || cid.slice(0, 8)) + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<button class="conv-dialog-close" data-conv-dialog-close="1" type="button" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div class="org-section-wrap">' +
+            '<div class="org-section-bar">' +
+              '<span class="org-section-title">勾选所属文件夹</span>' +
+              '<span class="org-section-right">' +
+                '<span id="rfld-assign-count" class="org-count-pill">已选 0 项</span>' +
+                '<button id="rfld-assign-clear" class="org-clear-btn" type="button" hidden>清空</button>' +
+              '</span>' +
+            '</div>' +
+            (folders.length >= 5
+              ? '<div class="org-filter-wrap">' +
+                  '<span class="org-filter-icon">' + ORG_SEARCH_ICON_SVG + '</span>' +
+                  '<input id="rfld-assign-filter" class="org-filter-input" type="search" placeholder="筛选文件夹名称…" autocomplete="off" spellcheck="false">' +
+                '</div>'
+              : '') +
+            '<div class="org-check-list" id="rfld-assign-list">' + (
+              folders.length
+                ? folders.map((f) => {
+                    const checked = f.conversationIds.includes(cid);
+                    return '<label class="org-check-item' + (checked ? ' is-checked' : '') + '" data-search="' + esc((f.name || '').toLowerCase()) + '">' +
+                      '<input class="org-check-input" type="checkbox" value="' + esc(f.id) + '"' + (checked ? ' checked' : '') + '>' +
+                      '<span class="org-check-meta">' +
+                        '<span class="org-check-title">' + esc(f.name) + '</span>' +
+                        '<span class="org-check-sub"><span class="org-owner-tag">' + f.conversationIds.length + ' 条对话</span></span>' +
+                      '</span>' +
+                    '</label>';
+                  }).join('')
+                : '<div class="empty-tip" style="padding:14px 10px">暂无文件夹，点击下方按钮新建</div>'
+            ) +
+            '<div id="rfld-assign-empty" class="org-filter-empty" hidden>未找到匹配的文件夹</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="conv-dialog-actions">' +
+            '<button id="rfld-assign-new" class="conv-btn-soft" type="button">＋ 新建文件夹</button>' +
+            '<button class="conv-btn-ghost" data-conv-dialog-close="1" type="button">取消</button>' +
+            '<button id="rfld-assign-save" class="conv-btn-primary" type="button">保存</button>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      wireOrgChecklistUi({
+        bd,
+        listId: 'rfld-assign-list',
+        countId: 'rfld-assign-count',
+        clearId: 'rfld-assign-clear',
+        filterId: 'rfld-assign-filter',
+        emptyId: 'rfld-assign-empty'
+      });
+      $('rfld-assign-new')?.addEventListener('click', () => {
+        closeConvDialog(token);
+        openRemoteFolderEditorDialog({ mode: 'create', initialConvId: cid });
+      });
+      $('rfld-assign-save')?.addEventListener('click', async () => {
+        const chosenFids = new Set(Array.from(bd.querySelectorAll('#rfld-assign-list input[type="checkbox"]:checked')).map((el) => el.value));
+        const nextFolders = remoteConvFoldersData.folders.map((f) => {
+          const has = f.conversationIds.includes(cid);
+          const want = chosenFids.has(f.id);
+          let nextCids = [...f.conversationIds];
+          if (want && !has) nextCids.unshift(cid);
+          else if (!want && has) nextCids = nextCids.filter((x) => x !== cid);
+          return { ...f, conversationIds: nextCids };
+        });
+        const nextTitles = { ...(remoteConvFoldersData.titleCache || {}) };
+        if (conv.title) nextTitles[cid] = conv.title;
+        closeConvDialog(token);
+        await persistRemoteConvFolders({ ...remoteConvFoldersData, folders: nextFolders, titleCache: nextTitles });
+        showToast('已更新文件夹归属');
+      });
     }
 
     $('btn-archived-view')?.addEventListener('click', () => {
@@ -1752,11 +2361,13 @@
     });
     $('btn-archive-back')?.addEventListener('click', () => { exitArchivedView(); });
     $('btn-archive-refresh')?.addEventListener('click', () => { void loadArchivedConversations({ force: true }); });
-    $('btn-restore-archived')?.addEventListener('click', () => {
+    const handleRestoreActiveArchived = () => {
       const sid = String(latestSnap?.sessionId || selectedConversationId || '').trim();
       const conv = findConvByIdAny(sid);
       if (conv) void unarchiveConversation({ ...conv, archived: true });
-    });
+    };
+    $('btn-restore-archived')?.addEventListener('click', handleRestoreActiveArchived);
+    $('btn-restore-archived-banner')?.addEventListener('click', handleRestoreActiveArchived);
     $('conv-popover')?.addEventListener('click', (e) => {
       const actBtn = e.target?.closest?.('[data-conv-act]');
       if (!actBtn) return;
@@ -1793,13 +2404,17 @@
       }
     });
 
+    $('btn-new-proj-group')?.addEventListener('click', () => {
+      openProjectGroupEditorDialog({ mode: 'create' });
+    });
+
     const convViewTabsEl = $('conv-view-tabs');
     if (convViewTabsEl) {
       convViewTabsEl.addEventListener('click', (e) => {
         const tab = e.target?.closest?.('.conv-tab');
         if (!tab) return;
         const nextMode = tab.getAttribute('data-conv-view');
-        if (nextMode !== 'projects' && nextMode !== 'recent') return;
+        if (nextMode !== 'projects' && nextMode !== 'recent' && !(nextMode === 'folders' && remoteEnableConversationFolders)) return;
         if (convViewMode === nextMode) return;
         convViewMode = nextMode;
         lastReturnViewMode = nextMode;
@@ -1808,6 +2423,9 @@
         saveConvUiPrefs();
         if (typeof resetConvSearchAndRestoreList === 'function' && convSearchQuery.trim()) {
           resetConvSearchAndRestoreList(false);
+        }
+        if (nextMode === 'folders' && !remoteConvFoldersHydrated) {
+          void hydrateRemoteConvFolders();
         }
         if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
         else {
@@ -2060,6 +2678,109 @@
           void loadArchivedConversations({ force: true });
         } else if (act === 'back-projects') {
           exitArchivedView('projects');
+        }
+        return;
+      }
+
+      const pgrpCreateBtn = e.target?.closest?.('[data-pgrp-create]');
+      if (pgrpCreateBtn) {
+        e.stopPropagation();
+        openProjectGroupEditorDialog({ mode: 'create' });
+        return;
+      }
+
+      const pgrpManageBtn = e.target?.closest?.('[data-pgrp-manage]');
+      if (pgrpManageBtn) {
+        e.stopPropagation();
+        openProjectGroupEditorDialog({ mode: 'manage', groupId: pgrpManageBtn.getAttribute('data-pgrp-manage') || '' });
+        return;
+      }
+
+      const pgrpToggleBtn = e.target?.closest?.('[data-pgrp-toggle]');
+      if (pgrpToggleBtn) {
+        e.stopPropagation();
+        const gid = pgrpToggleBtn.getAttribute('data-pgrp-toggle') || '';
+        const nextGroups = remoteProjectGroupsData.groups.map((g) => (g.id === gid ? { ...g, collapsed: !g.collapsed } : g));
+        await persistRemoteProjectGroups({ ...remoteProjectGroupsData, groups: nextGroups });
+        return;
+      }
+
+      const pgrpMenuBtn = e.target?.closest?.('[data-pgrp-menu]');
+      if (pgrpMenuBtn) {
+        e.stopPropagation();
+        openProjectGroupActionMenu(pgrpMenuBtn.getAttribute('data-pgrp-menu') || '');
+        return;
+      }
+
+      const projMoveGroupBtn = e.target?.closest?.('[data-proj-group-move]');
+      if (projMoveGroupBtn) {
+        e.stopPropagation();
+        const pid = projMoveGroupBtn.getAttribute('data-proj-group-move') || '';
+        if (pid) openAssignProjectToGroupDialog(pid);
+        return;
+      }
+
+      const rfldCreateBtn = e.target?.closest?.('[data-rfld-create]');
+      if (rfldCreateBtn) {
+        e.stopPropagation();
+        openRemoteFolderEditorDialog({ mode: 'create' });
+        return;
+      }
+
+      const rfldSortBtn = e.target?.closest?.('[data-rfld-sort-toggle]');
+      if (rfldSortBtn) {
+        e.stopPropagation();
+        const nextSort = remoteConvFoldersData.sortMode === 'recent' ? 'manual' : 'recent';
+        await persistRemoteConvFolders({ ...remoteConvFoldersData, sortMode: nextSort });
+        showToast(nextSort === 'recent' ? '文件夹已切换为按最近活跃排序' : '文件夹已切换为手动排序');
+        return;
+      }
+
+      const rfldToggleBtn = e.target?.closest?.('[data-rfld-toggle]');
+      if (rfldToggleBtn) {
+        e.stopPropagation();
+        const fid = rfldToggleBtn.getAttribute('data-rfld-toggle') || '';
+        const nextFolders = remoteConvFoldersData.folders.map((f) => (f.id === fid ? { ...f, collapsed: !f.collapsed } : f));
+        await persistRemoteConvFolders({ ...remoteConvFoldersData, folders: nextFolders });
+        return;
+      }
+
+      const rfldManageBtn = e.target?.closest?.('[data-rfld-manage]');
+      if (rfldManageBtn) {
+        e.stopPropagation();
+        openRemoteFolderEditorDialog({ mode: 'manage', folderId: rfldManageBtn.getAttribute('data-rfld-manage') || '' });
+        return;
+      }
+
+      const rfldMenuBtn = e.target?.closest?.('[data-rfld-menu]');
+      if (rfldMenuBtn) {
+        e.stopPropagation();
+        openRemoteFolderActionMenu(rfldMenuBtn.getAttribute('data-rfld-menu') || '');
+        return;
+      }
+
+      const rfldRemoveBtn = e.target?.closest?.('[data-rfld-remove]');
+      if (rfldRemoveBtn) {
+        e.stopPropagation();
+        const cid = rfldRemoveBtn.getAttribute('data-rfld-remove') || '';
+        const fid = rfldRemoveBtn.getAttribute('data-rfld-id') || '';
+        if (cid && fid) {
+          const nextFolders = remoteConvFoldersData.folders.map((f) => (
+            f.id === fid ? { ...f, conversationIds: f.conversationIds.filter((x) => x !== cid) } : f
+          ));
+          await persistRemoteConvFolders({ ...remoteConvFoldersData, folders: nextFolders });
+          showToast('已从文件夹移出');
+        }
+        return;
+      }
+
+      const rfldConvRow = e.target?.closest?.('.rfld-conv-row[data-conv-id]');
+      if (rfldConvRow) {
+        e.stopPropagation();
+        const cid = rfldConvRow.getAttribute('data-conv-id') || '';
+        if (cid) {
+          await switchConversationById(cid);
+          if (typeof closeDrawer === 'function') closeDrawer();
         }
         return;
       }

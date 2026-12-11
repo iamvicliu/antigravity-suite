@@ -3845,6 +3845,7 @@
       costEstimateBySource: payload.costEstimateBySource || null,
       referenceCost,
       summary,
+      projectUsage: payload.projectUsage || null,
       dailyMap: normalizedMap,
       dailyMapBySource
     };

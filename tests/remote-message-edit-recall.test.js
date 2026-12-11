@@ -1224,7 +1224,7 @@ test('桌面增强层 ag-enhancer-overlay.js: 直接调用桥接验证 confirmFi
   assert.equal(rNoLoc.reverted, false);
   assert.equal(revertCalls.length, 0);
 
-  // 4. 恢复有效桌面会话路径 + 显式 confirmFileRollback: true 可正常触发 revertToIndex
+  // 4. 恢复有效桌面会话路径 + 显式 confirmFileRollback: true 可正常触发 revertToIndex（按官方 GTb 语义传入 stepIndex - 1）
   curPathname = `/c/${validCid}`;
   const rOk = await runAction('revert-message', {
     conversationId: validCid,
@@ -1234,9 +1234,11 @@ test('桌面增强层 ag-enhancer-overlay.js: 直接调用桥接验证 confirmFi
   });
   assert.equal(rOk.ok, true);
   assert.equal(rOk.reverted, true);
-  assert.deepEqual(JSON.parse(JSON.stringify(revertCalls)), [{ cid: validCid, stepIdx: 0, opts: { conversationOnly: false } }]);
+  assert.equal(rOk.stepIndex, 0);
+  assert.equal(rOk.revertedToIndex, -1);
+  assert.deepEqual(JSON.parse(JSON.stringify(revertCalls)), [{ cid: validCid, stepIdx: -1, opts: { conversationOnly: false } }]);
 
-  // 5. edit-sent-message 撤回成功但重发失败返回 reverted: true, resendFailed: true
+  // 5. edit-sent-message 撤回成功但重发失败返回 reverted: true, resendFailed: true，且传参同样为 stepIndex - 1
   submitResult = { ok: false, error: 'send failed' };
   const rPartial = await runAction('edit-sent-message', {
     conversationId: validCid,
@@ -1248,6 +1250,7 @@ test('桌面增强层 ag-enhancer-overlay.js: 直接调用桥接验证 confirmFi
   assert.equal(rPartial.reverted, true);
   assert.equal(rPartial.resendFailed, true);
   assert.equal(revertCalls.length, 2);
+  assert.equal(revertCalls.at(-1).stepIdx, 1);
 
   // 6. 生成中：默认拒绝；携带 stopBeforeRevert: true 先点击停止按钮等待退出忙态再执行 revertToIndex
   busyFlag = true;
@@ -1285,8 +1288,10 @@ test('桌面增强层 ag-enhancer-overlay.js: 直接调用桥接验证 confirmFi
   });
   assert.equal(rStopOk.ok, true);
   assert.equal(rStopOk.reverted, true);
+  assert.equal(rStopOk.stepIndex, 4);
+  assert.equal(rStopOk.revertedToIndex, 3);
   assert.equal(stopClickCount, 1);
-  assert.equal(revertCalls.at(-1).stepIdx, 4);
+  assert.equal(revertCalls.at(-1).stepIdx, 3);
 
   // 停止超时应返回 stopFailed: true 且不误调用 revertToIndex
   busyFlag = true;
@@ -1328,6 +1333,139 @@ test('桌面增强层 ag-enhancer-overlay.js: 直接调用桥接验证 confirmFi
   assert.equal(rOobWithFiles.errorCode, 'step_index_out_of_bounds');
   assert.equal(rOobWithFiles.softRecallEligible, false);
   assert.match(rOobWithFiles.error, /不支持对该末尾步骤执行文件回滚/);
+
+  // 8. 多轮消息（如 stepIndex: 1120）编辑重发与撤回传给 revertToIndex 必须为 1119（不会保留旧记录造成重复气泡）
+  stepHandlerObj.revertToIndex = async (cid, stepIdx, opts) => {
+    revertCalls.push({ cid, stepIdx, opts });
+  };
+  submitResult = { ok: true };
+  const rMidRevert = await runAction('revert-message', {
+    conversationId: validCid,
+    stepIndex: 1120,
+    conversationOnly: true
+  });
+  assert.equal(rMidRevert.ok, true);
+  assert.equal(rMidRevert.stepIndex, 1120);
+  assert.equal(rMidRevert.revertedToIndex, 1119);
+  assert.equal(revertCalls.at(-1).stepIdx, 1119);
+
+  const rMidEdit = await runAction('edit-sent-message', {
+    conversationId: validCid,
+    stepIndex: 1120,
+    text: 'resent prompt without duplicate',
+    conversationOnly: true
+  });
+  assert.equal(rMidEdit.ok, true);
+  assert.equal(rMidEdit.resent, true);
+  assert.equal(rMidEdit.stepIndex, 1120);
+  assert.equal(rMidEdit.revertedToIndex, 1119);
+  assert.equal(revertCalls.at(-1).stepIdx, 1119);
+});
+
+test('桌面增强层 ag-enhancer-overlay.js: 桌面端原地编辑重发同样向 revertToIndex 传入 stepIndex - 1', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  const openEditStart = src.indexOf('function openInlineEditForStep(stepEl)');
+  const openEditEnd = src.indexOf('function scanInlineMessageEditButtons()', openEditStart);
+  assert.ok(openEditStart > 0 && openEditEnd > openEditStart);
+
+  const desktopRevertCalls = [];
+  const validCid = '11111111-2222-3333-4444-555555555555';
+  const makeEl = (tag) => {
+    const listeners = new Map();
+    const attrs = new Map();
+    return {
+      tagName: tag.toUpperCase(),
+      className: '',
+      id: '',
+      value: '',
+      textContent: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      children: [],
+      appendChild(c) { this.children.push(c); return c; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      async dispatch(ev) {
+        const res = [];
+        for (const fn of (listeners.get(ev) || [])) res.push(fn({ stopPropagation() {}, preventDefault() {}, key: 'Enter', metaKey: true }));
+        await Promise.all(res);
+      },
+      focus() {}
+    };
+  };
+
+  let mountedBox = null;
+  const fakeStepEl = {
+    appendChild(el) { mountedBox = el; return el; },
+    nextElementSibling: null
+  };
+  const ctx = vm.createContext({
+    Promise,
+    Date,
+    Number,
+    String,
+    Boolean,
+    setTimeout,
+    inlineMessageEditEnabled: true,
+    inlineEditSubmitting: false,
+    INLINE_EDIT_BOX_ID: 'ag-inline-edit-box',
+    tr: (zh) => zh,
+    ensureDocStyle: () => {},
+    closeInlineEditBox: () => { mountedBox = null; },
+    getMeterHostAndShadow: () => ({ host: null }),
+    resolveSurfaceTheme: () => 'dark',
+    getSessionIdFromLocation: () => validCid,
+    isAssistantBusy: () => false,
+    getComposerDraftText: () => '',
+    fillComposerText: async () => true,
+    submitCurrentComposer: async () => ({ ok: true }),
+    showQuickToast: () => {},
+    copyToClipboard: async () => true,
+    showInlineEditRecoveryBanner: () => {},
+    inspectUserStepFiber: () => ({
+      cascadeId: validCid,
+      stepIndex: 1120,
+      rawText: 'original desktop prompt',
+      stepHandler: {
+        revertToIndex: async (cid, stepIdx, opts) => {
+          desktopRevertCalls.push({ cid, stepIdx, opts });
+        }
+      }
+    }),
+    document: {
+      createElement: makeEl
+    }
+  });
+
+  vm.runInContext(src.slice(openEditStart, openEditEnd) + '\nglobalThis.__openInlineEditForStep = openInlineEditForStep;', ctx);
+  ctx.__openInlineEditForStep(fakeStepEl);
+  assert.ok(mountedBox, '应挂载桌面原地编辑框');
+
+  const findByClass = (root, cls) => {
+    if (!root) return null;
+    if (root.className === cls) return root;
+    for (const c of (root.children || [])) {
+      const hit = findByClass(c, cls);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const taEl = findByClass(mountedBox, 'ag-inline-edit-ta');
+  const submitBtn = findByClass(mountedBox, 'ag-inline-edit-submit');
+  assert.ok(taEl && submitBtn);
+  taEl.value = 'updated desktop prompt';
+  await submitBtn.dispatch('click');
+
+  assert.equal(desktopRevertCalls.length, 1);
+  assert.equal(desktopRevertCalls[0].cid, validCid);
+  assert.equal(desktopRevertCalls[0].stepIdx, 1119);
+  assert.deepEqual(JSON.parse(JSON.stringify(desktopRevertCalls[0].opts)), { conversationOnly: true });
 });
 
 test('远程端 UI: 末尾中断步命中 step_index_out_of_bounds 时本地隐藏并支持重新编辑，不隐藏同 stepIndex 新消息且不伪造文件回滚', async () => {

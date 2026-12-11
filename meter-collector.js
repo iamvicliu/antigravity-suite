@@ -18,6 +18,10 @@ const origFsMethods = {
   existsSync: fs.existsSync
 };
 const { safeWriteJsonSync, safeReadJsonSync, withFileLockSync, withFileLockAsync } = require('./meter-storage');
+const {
+  resolveProjectRegistryContextAsync,
+  buildAndPersistProjectUsage
+} = require('./project-usage-registry');
 const { buildCliProxyEnv, detectProxyConfig, parseAndValidateProxyUrl, matchesNoProxy } = require('./meter-proxy');
 const {
   conversationWorkspaces,
@@ -3353,11 +3357,14 @@ function getPluginSettings(options = {}) {
   const email = options?.email || cachedTokenHistory?.planStatus?.email || null;
   const customPlan = resolveAccountCustomPlan(settings, email);
   const uiPrefs = settings.uiPreferences || {};
+  const { resolveSidebarOrgFlags } = require('./src/shared/sidebar-organization');
+  const sidebarOrgFlags = resolveSidebarOrgFlags(uiPrefs, targetDir || undefined);
   const contextPreferences = settings.contextPreferences || {};
   return {
     ok: true,
     customPlan,
     uiPreferences: uiPrefs,
+    sidebarOrgFlags,
     contextPreferences,
     contextScopeMode: settings.contextScopeMode || 'unified',
     contextUnifiedPreference: settings.contextUnifiedPreference || { mode: 'default', limitTokens: null },
@@ -3492,9 +3499,36 @@ function savePluginSettings(payload = {}, options = {}) {
     } else if (typeof incomingUiPrefs.panelLanguage === 'string') {
       incomingUiPrefs.panelLanguage = incomingUiPrefs.panelLanguage.trim();
     }
+    if (Object.prototype.hasOwnProperty.call(incomingUiPrefs, 'newChatModelPolicy')) {
+      incomingUiPrefs.newChatModelPolicy = incomingUiPrefs.newChatModelPolicy === 'inherit' ? 'inherit' : 'preset';
+    }
+    const prevUi = (settings.uiPreferences && typeof settings.uiPreferences === 'object' && !Array.isArray(settings.uiPreferences))
+      ? settings.uiPreferences
+      : {};
+    const prevFlags = (prevUi.featureFlags && typeof prevUi.featureFlags === 'object' && !Array.isArray(prevUi.featureFlags))
+      ? { ...prevUi.featureFlags }
+      : {};
+    const incomingFlags = (incomingUiPrefs.featureFlags && typeof incomingUiPrefs.featureFlags === 'object' && !Array.isArray(incomingUiPrefs.featureFlags))
+      ? { ...incomingUiPrefs.featureFlags }
+      : null;
+    const mergedFlags = incomingFlags ? { ...prevFlags, ...incomingFlags } : { ...prevFlags };
+    let hasFlagMirror = Boolean(incomingFlags);
+    if (typeof incomingUiPrefs.enableProjectGroups === 'boolean') {
+      mergedFlags.showProjectGroups = incomingUiPrefs.enableProjectGroups;
+      hasFlagMirror = true;
+    } else if (incomingFlags && typeof incomingFlags.showProjectGroups === 'boolean') {
+      incomingUiPrefs.enableProjectGroups = incomingFlags.showProjectGroups;
+    }
+    if (typeof incomingUiPrefs.enableConversationFolders === 'boolean') {
+      mergedFlags.showSidebarFolders = incomingUiPrefs.enableConversationFolders;
+      hasFlagMirror = true;
+    } else if (incomingFlags && typeof incomingFlags.showSidebarFolders === 'boolean') {
+      incomingUiPrefs.enableConversationFolders = incomingFlags.showSidebarFolders;
+    }
     const nextUi = {
-      ...(settings.uiPreferences || {}),
+      ...prevUi,
       ...incomingUiPrefs,
+      ...(hasFlagMirror ? { featureFlags: mergedFlags } : {}),
       updatedAt: new Date().toISOString()
     };
     if (nextUi.restartVerification === null) {
@@ -3502,6 +3536,9 @@ function savePluginSettings(payload = {}, options = {}) {
     }
     if (nextUi.quickPrompts === null) {
       delete nextUi.quickPrompts;
+    }
+    if (nextUi.newChatDefaultModel === null || nextUi.newChatDefaultModel === '') {
+      delete nextUi.newChatDefaultModel;
     }
     settings.uiPreferences = nextUi;
   }
@@ -4339,7 +4376,7 @@ function cloneCollectorOptionsForWorker(options = {}) {
   const out = {};
   if (!options || typeof options !== 'object') return out;
   for (const [k, v] of Object.entries(options)) {
-    if (k === '_inWorker' || k === 'fs' || k === 'hostFetcher') continue;
+    if (k === '_inWorker' || k === 'fs' || k === 'hostFetcher' || k === 'callLanguageServer') continue;
     if (typeof v === 'function' || typeof v === 'symbol' || v === undefined) continue;
     out[k] = v;
   }
@@ -5425,6 +5462,50 @@ async function collectTokenHistoryCoreAsync(options = {}, extraContext = {}) {
   for (const b of olderQuotaBuckets.values()) recentModelUsage.push(b);
   const quotaUsageCoverageStartMs = allKnownCallsMinTs !== null ? Math.max(quotaCutoffMs, allKnownCallsMinTs) : null;
 
+  // 按项目统计与持久化登记：合并全部真实 transcript 调用 + 未被 transcript 覆盖的账本历史调用（零重复计算）
+  const projectCalls = [];
+  for (const r of recentRequests) {
+    if (r && r.cascadeId) projectCalls.push(r);
+  }
+  for (const [ledgerKey, c] of finalCallsEntries) {
+    if (!c || matchedLedgerKeys.has(ledgerKey) || !c.cascadeId) continue;
+    const effDate = resolveLedgerCallDate(ledgerKey, c);
+    if (!effDate || !/^\d{4}-\d{2}-\d{2}$/.test(effDate)) continue;
+    const inp = Math.max(0, Number(c.inputTokens ?? c.input_tokens ?? c.input ?? 0) || 0);
+    const cache = Math.max(0, Number(c.cacheTokens ?? c.cacheReadTokens ?? c.cache_read_tokens ?? c.cached ?? 0) || 0);
+    const outp = Math.max(0, Number(c.outputTokens ?? c.output_tokens ?? c.output ?? 0) || 0);
+    const tot = Number(c.totalTokens ?? (inp + cache + outp)) || 0;
+    if (tot <= 0) continue;
+    projectCalls.push({
+      cascadeId: c.cascadeId,
+      source: c.source === 'cli' ? 'cli' : 'desktop',
+      date: effDate,
+      inputTokens: inp,
+      cacheTokens: cache,
+      outputTokens: outp,
+      totalTokens: tot,
+      costUSD: Number(c.costUSD) || 0,
+      created_at: c.created_at || null,
+      timestamp: getCallSortTimestamp(c) || 0
+    });
+  }
+  let projectUsage = null;
+  try {
+    const projectRegistryContext = Object.prototype.hasOwnProperty.call(extraContext, 'projectRegistryContext')
+      ? extraContext.projectRegistryContext
+      : await resolveProjectRegistryContextAsync(options);
+    projectUsage = buildAndPersistProjectUsage({
+      agDir,
+      calls: projectCalls,
+      projectRegistryContext,
+      todayKey,
+      homeDir: options.homeDir,
+      persist: options.persistProjectRegistry !== false
+    });
+  } catch {
+    projectUsage = null;
+  }
+
   const prevAccountEmail = Object.prototype.hasOwnProperty.call(extraContext, 'prevAccountEmail')
     ? extraContext.prevAccountEmail
     : (collectTokenHistoryAsync._lastAccountEmail || null);
@@ -5441,6 +5522,7 @@ async function collectTokenHistoryCoreAsync(options = {}, extraContext = {}) {
     firstUseDate: earliestDate,
     quotaUsageCoverageStartMs,
     quotaUsageAccounting: 'raw_input_cache_output',
+    projectUsage,
     recentModelUsage,
     speedRecords,
     cascadeModelConfigs: compactModelConfigs,
@@ -5608,7 +5690,10 @@ async function collectTokenHistoryAsync(options = {}) {
 
   const thisScanSeq = ++currentScanSequence;
   const runner = (async () => {
-    const livePlanStatus = await fetchUserStatusFromHost(options);
+    const [livePlanStatus, projectRegistryContext] = await Promise.all([
+      fetchUserStatusFromHost(options),
+      resolveProjectRegistryContextAsync(options).catch(() => null)
+    ]);
     const prevAccountEmail = collectTokenHistoryAsync._lastAccountEmail || null;
     const prevArchiveSig = collectTokenHistoryAsync._lastArchiveSig || null;
 
@@ -5617,6 +5702,7 @@ async function collectTokenHistoryAsync(options = {}) {
       const workerResp = await runHistoryWorkerTask({
         options: cloneCollectorOptionsForWorker(options),
         livePlanStatus,
+        projectRegistryContext,
         prevAccountEmail,
         prevArchiveSig
       }, 'collectTokenHistory', options);
@@ -5628,6 +5714,7 @@ async function collectTokenHistoryAsync(options = {}) {
     if (!result) {
       result = await collectTokenHistoryCoreAsync(options, {
         livePlanStatus,
+        projectRegistryContext,
         prevAccountEmail,
         prevArchiveSig,
         isStale: () => !options.agDir && thisScanSeq !== currentScanSequence
@@ -5680,6 +5767,7 @@ if (!isMainThread && workerData && workerData.agCollectorHistoryWorker && parent
         const opts = { ...(payload?.options || {}), _inWorker: true };
         const result = await collectTokenHistoryCoreAsync(opts, {
           livePlanStatus: payload?.livePlanStatus ?? null,
+          projectRegistryContext: payload?.projectRegistryContext ?? null,
           prevAccountEmail: payload?.prevAccountEmail ?? null,
           prevArchiveSig: payload?.prevArchiveSig ?? null
         });
@@ -5732,6 +5820,7 @@ function collectTokenHistory(options = {}) {
     summary: { grandTotalTokens: 0, todayTokens: 0, monthTokens: 0, yearTokens: 0, totalConversations: 0, activeDaysCount: 0 },
     quotaUsageCoverageStartMs: null,
     quotaUsageAccounting: 'raw_input_cache_output',
+    projectUsage: null,
     recentModelUsage: [],
     dailyMap: {},
     dailyMapBySource: { all: {}, desktop: {}, cli: {} }
