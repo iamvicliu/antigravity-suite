@@ -18,8 +18,9 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 
 ### 1. 🇨🇳 Instant Chinese / English UI Toggle (Zero-Token Local Translation)
 
-- Automatically translates menus, dialogs, errors, Thinking blocks, and sidebar chat titles using local cache — **zero model tokens consumed**.
-- Keeps expanded Thinking blocks open during new messages and preserves any chat titles you renamed manually.
+- Automatically translates menus, dialogs, errors, Thinking blocks, and system-generated English chat titles using local cache — **zero model tokens consumed**.
+- In Chinese mode, **Auto-Persist Chinese Chat Titles** is enabled by default (toggleable in **`⚙️` → `🌐 Language & Appearance`**): system-generated English summaries are automatically translated and saved into conversation annotations so desktop titlebars, search, and mobile remote stay permanently synced in Chinese, while manually renamed titles are never overwritten.
+- Keeps expanded Thinking blocks open during new messages.
 - Switch back anytime via **`⚙️` → `🌐 Language & Appearance` → `English`**, taking effect immediately without restarting.
 
 ### 2. 🔔 macOS Dock Unread & Status Alerts

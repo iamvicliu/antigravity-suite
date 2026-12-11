@@ -4566,6 +4566,13 @@
               </div>
               <input id="set-english-labels" type="checkbox" class="settings-checkbox" />
             </label>
+            <label class="settings-pref-row settings-pref-check">
+              <div class="settings-pref-meta">
+                <span class="settings-pref-name">自动将英文对话标题转为中文并保存</span>
+                <span class="settings-pref-desc">中文界面下检测到系统自动生成的英文标题时，自动翻译并写入对话标题（桌面顶栏、搜索与手机远程端永久同步，不会覆盖你手动改过的标题）</span>
+              </div>
+              <input id="set-auto-persist-zh-title" type="checkbox" class="settings-checkbox" checked />
+            </label>
             <div class="settings-pref-row">
               <div class="settings-pref-meta">
                 <span class="settings-pref-name">面板深浅外观</span>
@@ -13359,6 +13366,8 @@ function shouldShowApiRefCost() {
     '在已发消息下方显示编辑按钮；修改后重发会撤回此条之后的全部对话记录并重新生成（默认保留本地代码改动）': 'Show an edit button below sent messages; resending reverts this turn and all later messages before regenerating (keeps local file edits by default)',
     '每轮回复底部用量条': 'Per-Turn Usage Footer',
     '在每条已完成回复下方显示一行精简统计（模型、缓存命中率、Token 与可选参考费用），悬停可看明细': 'Show a compact summary below each completed reply (model, cache hit rate, tokens, and optional ref cost). Hover for details.',
+    '自动将英文对话标题转为中文并保存': 'Auto-Persist Chinese Chat Titles',
+    '中文界面下检测到系统自动生成的英文标题时，自动翻译并写入对话标题（桌面顶栏、搜索与手机远程端永久同步，不会覆盖你手动改过的标题）': 'When in Chinese mode, automatically translate system-generated English titles and save them to conversation annotations (syncs across desktop, search, and mobile; never overwrites manually renamed titles)',
     '额度池同步中…': 'Syncing quota pools…',
     '按当前套餐配额执行': 'Follows active plan quota',
     'Ultra 套餐子档：': 'Ultra Sub-tier:',
@@ -13662,6 +13671,7 @@ function shouldShowApiRefCost() {
     locale: 'zh-CN',
     capsuleLang: 'zh',
     englishLabels: false,
+    autoPersistZhTitle: true,
     newChatModelPolicy: 'preset',
     newChatDefaultModel: null
   };
@@ -14348,6 +14358,10 @@ function shouldShowApiRefCost() {
     if (lsInlineEdit === 'true' || lsInlineEdit === 'false') suiteEnhancerPrefs.inlineMessageEdit = lsInlineEdit !== 'false';
     const lsTurnFooter = localStorage?.getItem?.('ag_suite_turn_footer_stats');
     if (lsTurnFooter === 'true' || lsTurnFooter === 'false') suiteEnhancerPrefs.turnFooterStats = lsTurnFooter === 'true';
+    const lsAutoPersistZhTitle = localStorage?.getItem?.('ag_suite_auto_persist_zh_title');
+    if (lsAutoPersistZhTitle === 'true' || lsAutoPersistZhTitle === 'false') {
+      suiteEnhancerPrefs.autoPersistZhTitle = lsAutoPersistZhTitle !== 'false';
+    }
     const lsQuickAutoSend = localStorage?.getItem?.('ag_suite_quick_builtin_autosend');
     if (lsQuickAutoSend === 'true' || lsQuickAutoSend === 'false') {
       suiteEnhancerPrefs.quickBuiltinAutoSend = lsQuickAutoSend === 'true';
@@ -14571,6 +14585,7 @@ function shouldShowApiRefCost() {
       localStorage?.setItem?.('ag_suite_transcript_search', suiteEnhancerPrefs.transcriptSearch !== false ? 'true' : 'false');
       localStorage?.setItem?.('ag_suite_inline_message_edit', suiteEnhancerPrefs.inlineMessageEdit !== false ? 'true' : 'false');
       localStorage?.setItem?.('ag_suite_turn_footer_stats', suiteEnhancerPrefs.turnFooterStats ? 'true' : 'false');
+      localStorage?.setItem?.('ag_suite_auto_persist_zh_title', suiteEnhancerPrefs.autoPersistZhTitle !== false ? 'true' : 'false');
       localStorage?.setItem?.('ag_suite_quick_builtin_autosend', suiteEnhancerPrefs.quickBuiltinAutoSend ? 'true' : 'false');
       localStorage?.setItem?.('ag_suite_context_display_mode', activeCtxPos);
       localStorage?.setItem?.('ag_suite_show_topbar_speed', suiteEnhancerPrefs.showTopbarSpeed ? 'true' : 'false');
@@ -14625,6 +14640,7 @@ function shouldShowApiRefCost() {
             capsuleLang: curEntry.capsuleLang,
             hansCode: curEntry.hansCode,
             englishLabels: Boolean(suiteEnhancerPrefs.englishLabels),
+            autoPersistZhTitle: suiteEnhancerPrefs.autoPersistZhTitle !== false,
             newChatModelPolicy: suiteEnhancerPrefs.newChatModelPolicy === 'inherit' ? 'inherit' : 'preset',
             newChatDefaultModel: suiteEnhancerPrefs.newChatDefaultModel ? { ...suiteEnhancerPrefs.newChatDefaultModel } : null,
             featureFlags: { ...suiteFeatureFlags },
@@ -15577,6 +15593,7 @@ function shouldShowApiRefCost() {
     const chkTurnFooter = el('set-turn-footer-stats');
     const chkQuickBuiltinAutoSend = el('set-quick-builtin-autosend');
     const chkEngLbl = el('set-english-labels');
+    const chkAutoPersistZhTitle = el('set-auto-persist-zh-title');
     if (chkAuto) chkAuto.checked = Boolean(suiteEnhancerPrefs.autoAccept);
     if (chkGhost) chkGhost.checked = Boolean(suiteEnhancerPrefs.ghostSuggest);
     if (chkCompact) chkCompact.checked = suiteEnhancerPrefs.autoCompact !== false;
@@ -15586,6 +15603,7 @@ function shouldShowApiRefCost() {
     if (chkTurnFooter) chkTurnFooter.checked = Boolean(suiteEnhancerPrefs.turnFooterStats);
     if (chkQuickBuiltinAutoSend) chkQuickBuiltinAutoSend.checked = Boolean(suiteEnhancerPrefs.quickBuiltinAutoSend);
     if (chkEngLbl) chkEngLbl.checked = Boolean(suiteEnhancerPrefs.englishLabels);
+    if (chkAutoPersistZhTitle) chkAutoPersistZhTitle.checked = suiteEnhancerPrefs.autoPersistZhTitle !== false;
     try {
       if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
         document.querySelectorAll('[data-agy-hans-ui]')?.forEach?.(node => node.remove?.());
@@ -15930,6 +15948,9 @@ function shouldShowApiRefCost() {
     }
     if (typeof uiPrefs.turnFooterStats === 'boolean') {
       suiteEnhancerPrefs.turnFooterStats = uiPrefs.turnFooterStats;
+    }
+    if (typeof uiPrefs.autoPersistZhTitle === 'boolean') {
+      suiteEnhancerPrefs.autoPersistZhTitle = uiPrefs.autoPersistZhTitle;
     }
     if (typeof uiPrefs.quickBuiltinAutoSend === 'boolean') {
       suiteEnhancerPrefs.quickBuiltinAutoSend = uiPrefs.quickBuiltinAutoSend;
@@ -17729,6 +17750,12 @@ function shouldShowApiRefCost() {
     suiteEnhancerPrefs.turnFooterStats = Boolean(e?.target?.checked);
     dispatchSuitePrefsChanged();
     void saveSuiteUiPrefs({ turnFooterStats: suiteEnhancerPrefs.turnFooterStats });
+  });
+
+  el('set-auto-persist-zh-title')?.addEventListener('change', e => {
+    suiteEnhancerPrefs.autoPersistZhTitle = Boolean(e?.target?.checked);
+    dispatchSuitePrefsChanged();
+    void saveSuiteUiPrefs({ autoPersistZhTitle: suiteEnhancerPrefs.autoPersistZhTitle });
   });
 
   el('set-new-chat-policy-preset')?.addEventListener('click', () => {

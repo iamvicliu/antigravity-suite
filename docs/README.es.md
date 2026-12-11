@@ -18,8 +18,9 @@ Acceso rápido: [Funciones clave](#funciones-clave) · [Instalación en 1 minuto
 
 ### 1. 🇨🇳 Cambio instantáneo chino simplificado / inglés (sin gastar cuota)
 
-- Traduce menús, diálogos, errores, bloques Thinking y títulos del historial mediante caché local, **sin consumir tokens del modelo**.
-- Mantiene abiertos los bloques Thinking que estés leyendo ante nuevos mensajes y respeta los títulos renombrados manualmente.
+- Traduce menús, diálogos, errores, bloques Thinking y títulos automáticos en inglés mediante caché local, **sin consumir tokens del modelo**.
+- En modo chino, la opción **Guardar automáticamente títulos en chino** viene activada por defecto (configurable en **`⚙️` → `🌐 Idioma y apariencia`**): traduce y guarda los resúmenes en inglés en los metadatos de la conversación para sincronizar escritorio, búsqueda y móvil sin sobrescribir títulos renombrados manualmente.
+- Mantiene abiertos los bloques Thinking que estés leyendo ante nuevos mensajes.
 - Cambia de idioma en cualquier momento desde **`⚙️` → `🌐 Language & Appearance`** sin reiniciar.
 
 ### 2. 🔔 Alertas de no leídos y estado en el Dock de macOS

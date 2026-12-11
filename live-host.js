@@ -393,6 +393,35 @@ async function translateSingleChunkToZh(chunk) {
   return data[0].map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : '')).join('');
 }
 
+function shouldAutoTranslateConversationTitle(rawTitle) {
+  const title = String(rawTitle || '').replace(/\s+/g, ' ').trim();
+  if (!title) return false;
+  if (/[\u4e00-\u9fff]/.test(title)) return false;
+  if (/^https?:\/\/\S+$/i.test(title)) return false;
+  if (/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(title)) return false;
+  if (!/\s/.test(title)) return false;
+  const cleaned = title
+    .split(/\s+/)
+    .filter((tok) => tok && !/[\\/]/.test(tok))
+    .map((tok) => tok.replace(/\.(?:js|mjs|cjs|ts|tsx|jsx|json|md|html|css|py|sh|yml|yaml|swift|cs|txt|log)$/i, ''))
+    .join(' ');
+  const enWords = (cleaned.match(/\b[a-zA-Z]{2,}\b/g) || []).length;
+  return enWords >= 2;
+}
+
+function sanitizeLocalizedConversationTitle(rawZh, sourceTitle = '') {
+  let s = String(rawZh || '').replace(/\s+/g, ' ').trim().slice(0, 120).trim();
+  if (!s) return '';
+  const src = String(sourceTitle || '').replace(/\s+/g, ' ').trim();
+  const srcQuoted = /^["'“‘].*["'”’]$/.test(src);
+  if (!srcQuoted) {
+    s = s.replace(/^(?:"([^"]+)"|'([^']+)'|“([^”]+)”|‘([^’]+)’)$/, (_, a, b, c, d) => (a || b || c || d || '').trim());
+  }
+  s = s.replace(/\s+/g, ' ').trim().slice(0, 120).trim();
+  if (!s || !/[\u4e00-\u9fff]/.test(s) || s === src) return '';
+  return s;
+}
+
 async function translateToZh(rawText) {
   const text = String(rawText || '').trim();
   if (!text) return '';
@@ -1041,28 +1070,33 @@ async function startEmbeddedLiveBridge(options = {}) {
           const toTranslate = [];
           for (const item of rawItems) {
             const id = String(item?.id || '').trim();
-            const title = String(item?.title || '').trim();
-            if (!id) continue;
-            const enWordCount = (title.match(/\b[a-zA-Z]{2,}\b/g) || []).length;
-            if (!title || /[\u4e00-\u9fff]/.test(title) || enWordCount < 3) {
+            const title = String(item?.title || '').replace(/\s+/g, ' ').trim();
+            if (!id || !shouldAutoTranslateConversationTitle(title)) {
               continue;
             }
             if (typeof translationCache[title] === 'string' && translationCache[title]) {
-              titles[id] = translationCache[title];
-            } else {
-              toTranslate.push({ id, title });
+              const cleanedCached = sanitizeLocalizedConversationTitle(translationCache[title], title);
+              if (cleanedCached) {
+                titles[id] = cleanedCached;
+                continue;
+              }
             }
+            toTranslate.push({ id, title });
           }
           let added = false;
           if (toTranslate.length) {
             const results = await mapConcurrent(toTranslate, 4, async ({ id, title }) => {
               const zh = await translateToZh(title);
-              return [id, zh];
+              const cleaned = sanitizeLocalizedConversationTitle(zh, title);
+              if (cleaned && translationCache[title] !== cleaned) {
+                translationCache[title] = cleaned;
+                added = true;
+              }
+              return [id, cleaned];
             });
             for (const [id, zh] of results) {
               if (zh) {
                 titles[id] = zh;
-                added = true;
               }
             }
           }
@@ -1647,5 +1681,7 @@ module.exports = {
   resolveSafeEditablePath,
   resolveSafeLocalPath,
   collectBrainStats,
-  extractTitleFromLocalTranscript
+  extractTitleFromLocalTranscript,
+  shouldAutoTranslateConversationTitle,
+  sanitizeLocalizedConversationTitle
 };
