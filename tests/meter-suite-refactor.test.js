@@ -32114,6 +32114,18 @@ test('需求 40: 聊天区本地文件/文件夹超链接右键菜单、路径�
     assert.equal(revealMissing.ok, false);
     assert.equal(revealMissing.notFound, true);
 
+    const copyFileOk = await postLive('/copy-local-file', { path: sampleFile, dryRun: true });
+    assert.equal(copyFileOk.ok, true);
+    assert.equal(copyFileOk.dryRun, true);
+    assert.equal(copyFileOk.path, path.resolve(sampleFile));
+
+    const copyFileMissing = await postLive('/copy-local-file', { path: path.join(tmpDir, 'missing.txt'), dryRun: true });
+    assert.equal(copyFileMissing.ok, false);
+    assert.equal(copyFileMissing.notFound, true);
+
+    const copyFileBad = await postLive('/copy-local-file', { path: 'https://example.com/a.pdf', dryRun: true });
+    assert.equal(copyFileBad.ok, false);
+
     // 2. 前端右键菜单解析、主题镜像、防溢出定位、复制与自动关闭验证
     const env = createDomEnv();
     env.sandbox.location.href = `${testOrigin}/c/11111111-1111-1111-1111-111111111111`;
@@ -32227,18 +32239,20 @@ test('需求 40: 聊天区本地文件/文件夹超链接右键菜单、路径�
       assert.ok(menuTop >= 10 && menuTop < 750, `菜单垂直位置 (${menuTop}) 应自动防溢出`);
 
       const itemLabels = menu.querySelectorAll('.ag-fctx-item').map((b) => b.getAttribute('data-fctx-action'));
-      assert.deepEqual(itemLabels, ['copy-path', 'copy-folder', 'copy-line-path', 'reveal-finder']);
+      assert.deepEqual(itemLabels, ['copy-path', 'copy-folder', 'copy-line-path', 'copy-file', 'reveal-finder']);
 
       // 切换英文界面时菜单文案同步切换
       env.win.dispatchEvent({ type: 'ag-suite-prefs-changed', detail: { locale: 'en', hansCode: 'en', capsuleLang: 'en' } });
       assert.equal(menu.querySelector('[data-fctx-action="copy-path"] .ag-fctx-item-label')?.textContent, 'Copy Path');
       assert.equal(menu.querySelector('[data-fctx-action="copy-folder"] .ag-fctx-item-label')?.textContent, 'Copy Folder Path');
       assert.equal(menu.querySelector('[data-fctx-action="copy-line-path"] .ag-fctx-item-label')?.textContent, 'Copy Path with Line');
+      assert.equal(menu.querySelector('[data-fctx-action="copy-file"] .ag-fctx-item-label')?.textContent, 'Copy File');
       assert.equal(menu.querySelector('[data-fctx-action="reveal-finder"] .ag-fctx-item-label')?.textContent, 'Reveal in Finder');
 
       // 切回中文并验证 3 项复制 + Toast（含无快捷栏回退 Toast）
       env.win.dispatchEvent({ type: 'ag-suite-prefs-changed', detail: { locale: 'zh-CN', hansCode: 'zh', capsuleLang: 'zh' } });
       assert.equal(menu.querySelector('[data-fctx-action="copy-path"] .ag-fctx-item-label')?.textContent, '复制路径');
+      assert.equal(menu.querySelector('[data-fctx-action="copy-file"] .ag-fctx-item-label')?.textContent, '复制文件');
 
       menu.querySelector('[data-fctx-action="copy-line-path"]').click();
       await new Promise((r) => setTimeout(r, 20));
@@ -32313,7 +32327,11 @@ test('需求 40: 聊天区本地文件/文件夹超链接右键菜单、路径�
       env.doc.dispatchEvent({ type: 'mousedown', target: env.doc.body });
       assert.equal(menu.hidden, true, '点击空白处时应自动关闭右键菜单');
 
-      // 验证「在 Finder 中显示」dryRun 调用链路
+      // 验证「复制文件」与「在 Finder 中显示」dryRun 调用链路
+      const dryCopyFile = await enhancer.copyLocalFileToClipboard(sampleFile, { dryRun: true });
+      assert.equal(dryCopyFile.ok, true);
+      assert.equal(dryCopyFile.path, path.resolve(sampleFile));
+
       const dryReveal = await enhancer.revealLocalPathInFinder(sampleFile, { dryRun: true });
       assert.equal(dryReveal.ok, true);
       assert.equal(dryReveal.path, path.resolve(sampleFile));

@@ -51,6 +51,7 @@ const ALLOWED_ROUTES = [
   '/write-local-file',
   '/stat-local-path',
   '/reveal-local-path',
+  '/copy-local-file',
   '/open-external-url',
   '/remote-info',
   '/remote-tunnel',
@@ -1236,6 +1237,82 @@ async function startEmbeddedLiveBridge(options = {}) {
             }
             res.end(JSON.stringify({ ok: true, path: safePath }));
           });
+          return;
+        }
+        if (req.url === '/copy-local-file') {
+          const safePath = resolveSafeLocalPath(request?.path);
+          res.setHeader('Content-Type', 'application/json');
+          if (!safePath) {
+            res.end(JSON.stringify({ ok: false, error: '路径格式不合法' }));
+            return;
+          }
+          if (!fs.existsSync(safePath)) {
+            res.end(JSON.stringify({ ok: false, notFound: true, error: '目标文件或文件夹不存在（可能已被移动或删除）' }));
+            return;
+          }
+          if (request?.dryRun === true) {
+            res.end(JSON.stringify({ ok: true, path: safePath, dryRun: true }));
+            return;
+          }
+          const execOpts = { timeout: 5000 };
+          if (process.platform === 'darwin') {
+            execFile(
+              '/usr/bin/osascript',
+              [
+                '-e', 'on run argv',
+                '-e', 'set the clipboard to (POSIX file (item 1 of argv))',
+                '-e', 'end run',
+                '--',
+                safePath
+              ],
+              execOpts,
+              (err) => {
+                if (err) {
+                  res.end(JSON.stringify({ ok: false, error: err.message || '写入系统剪贴板失败' }));
+                  return;
+                }
+                res.end(JSON.stringify({ ok: true, path: safePath }));
+              }
+            );
+            return;
+          }
+          if (process.platform === 'win32') {
+            execFile(
+              'powershell.exe',
+              ['-NoProfile', '-NonInteractive', '-Command', 'Set-Clipboard -LiteralPath $args[0]', safePath],
+              { ...execOpts, windowsHide: true },
+              (err) => {
+                if (err) {
+                  res.end(JSON.stringify({ ok: false, error: err.message || '写入系统剪贴板失败' }));
+                  return;
+                }
+                res.end(JSON.stringify({ ok: true, path: safePath }));
+              }
+            );
+            return;
+          }
+          const fileUri = `${require('url').pathToFileURL(safePath).href}\n`;
+          const tryLinuxCopy = (cmds, idx = 0) => {
+            if (idx >= cmds.length) {
+              res.end(JSON.stringify({ ok: false, error: '未检测到 wl-copy 或 xclip，无法复制文件到剪贴板' }));
+              return;
+            }
+            const [bin, args] = cmds[idx];
+            const child = execFile(bin, args, execOpts, (err) => {
+              if (err) {
+                tryLinuxCopy(cmds, idx + 1);
+                return;
+              }
+              res.end(JSON.stringify({ ok: true, path: safePath }));
+            });
+            try {
+              child.stdin?.end(fileUri);
+            } catch {}
+          };
+          tryLinuxCopy([
+            ['wl-copy', ['--type', 'text/uri-list']],
+            ['xclip', ['-selection', 'clipboard', '-t', 'text/uri-list']]
+          ]);
           return;
         }
         if (req.url === '/open-external-url') {
