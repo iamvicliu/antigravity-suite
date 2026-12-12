@@ -1065,6 +1065,9 @@
     let sending = false;
     let stickBottom = true;
     let programmaticScrollTop = null;
+    let isMutatingMessagesDom = false;
+    let smoothScrollUntil = 0;
+    let userScrollIntentUntil = 0;
 
     const $ = (id) => document.getElementById(id);
     const msgEl = $('messages');
@@ -1080,12 +1083,17 @@
       if (host && host.parentNode === msgEl && typeof host.remove === 'function') {
         host.remove();
       }
-      msgEl.innerHTML = htmlStr;
+      isMutatingMessagesDom = true;
+      try {
+        msgEl.innerHTML = htmlStr;
+      } finally {
+        isMutatingMessagesDom = false;
+      }
       if (host && typeof msgEl.appendChild === 'function') {
         msgEl.appendChild(host);
         if (restoreFocus && typeof activeEl.focus === 'function') {
           try {
-            activeEl.focus();
+            try { activeEl.focus({ preventScroll: true }); } catch { activeEl.focus(); }
             if (selStart !== null && selEnd !== null && typeof activeEl.setSelectionRange === 'function') {
               activeEl.setSelectionRange(selStart, selEnd);
             }

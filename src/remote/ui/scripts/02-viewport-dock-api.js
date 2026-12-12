@@ -644,16 +644,35 @@
     });
     syncViewportHeight();
 
+    const markUserScrollIntent = () => {
+      userScrollIntentUntil = Date.now() + 800;
+    };
+    msgEl.addEventListener('wheel', markUserScrollIntent, { passive: true });
+    msgEl.addEventListener('touchstart', markUserScrollIntent, { passive: true });
+    msgEl.addEventListener('touchmove', markUserScrollIntent, { passive: true });
+    msgEl.addEventListener('pointerdown', markUserScrollIntent, { passive: true });
+
     msgEl.addEventListener('scroll', () => {
+      const now = Date.now();
+      const hasUserIntent = now <= userScrollIntentUntil;
+      if (isMutatingMessagesDom) {
+        return;
+      }
       if (programmaticScrollTop !== null && Math.abs(msgEl.scrollTop - programmaticScrollTop) <= 2) {
         programmaticScrollTop = null;
         if (typeof scheduleMessageRailSync === 'function') scheduleMessageRailSync();
         if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
         return;
       }
+      // smooth 跳底动画窗口内且无用户主动交互时，不覆写 stickBottom 也不误触加载更早历史
+      if (!hasUserIntent && now < smoothScrollUntil) {
+        if (typeof scheduleMessageRailSync === 'function') scheduleMessageRailSync();
+        if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
+        return;
+      }
       programmaticScrollTop = null;
-      stickBottom = (msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight) < 80;
-      if (msgEl.scrollTop <= 50 && !stickBottom && msgEl.scrollHeight > msgEl.clientHeight + 40) {
+      stickBottom = (msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight) < 120;
+      if (hasUserIntent && msgEl.scrollTop <= 50 && !stickBottom && msgEl.scrollHeight > msgEl.clientHeight + 40) {
         void loadEarlierMessages();
       }
       if (typeof scheduleMessageRailSync === 'function') scheduleMessageRailSync();

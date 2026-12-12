@@ -5473,10 +5473,22 @@
     };
   }
 
+  const foldAutoInitStateMap = new WeakMap();
+
   function upsertLongFoldControl(targetEl, kind, defaultState, theme, lineCount) {
     if (!targetEl || !targetEl.parentElement) return false;
     const savedState = foldUserStateMap.get(targetEl);
-    const state = (savedState === 'collapsed' || savedState === 'expanded') ? savedState : defaultState;
+    const autoInitState = foldAutoInitStateMap.get(targetEl);
+    let state;
+    if (savedState === 'collapsed' || savedState === 'expanded') {
+      state = savedState;
+    } else if (autoInitState === 'collapsed' && defaultState === 'expanded') {
+      // 历史消息一旦折叠，不再因后续新一轮流式输出自动翻回展开（防止上方高度暴涨顶偏视口）
+      state = 'collapsed';
+    } else {
+      state = defaultState;
+      if (!autoInitState) foldAutoInitStateMap.set(targetEl, state);
+    }
     const isCollapsed = state === 'collapsed';
 
     if (targetEl.getAttribute('data-ag-fold-kind') !== kind) targetEl.setAttribute('data-ag-fold-kind', kind);
@@ -5541,6 +5553,9 @@
     const viewport = getScrollViewport();
     if (!viewport) return 0;
 
+    const prevScrollHeight = viewport.scrollHeight || 0;
+    const wasNearBottom = (prevScrollHeight - (viewport.scrollTop || 0) - (viewport.clientHeight || 0)) <= 64;
+
     ensureDocStyle();
     const { host } = getMeterHostAndShadow();
     const theme = resolveSurfaceTheme(host);
@@ -5570,7 +5585,7 @@
       if (upsertLongFoldControl(pre, 'code', defaultState, theme, lineCount)) count++;
     }
 
-    // 2. 长 Markdown / AI 回复（历史旧轮默认折叠；最新一轮与生成中默认展开并附收起按钮）
+    // 2. 长 Markdown / AI 回复（历史旧轮默认折叠且不随 busy 自动展开；仅最新一轮默认展开并附收起按钮）
     const mdRoots = Array.from(viewport.querySelectorAll('[data-markdown-root]'));
     for (const md of mdRoots) {
       if (
@@ -5588,7 +5603,7 @@
         continue;
       }
       const isLatest = Boolean(latestAgentResponse && latestAgentResponse.contains(md));
-      const defaultState = (isLatest || busy) ? 'expanded' : 'collapsed';
+      const defaultState = isLatest ? 'expanded' : 'collapsed';
       if (upsertLongFoldControl(md, 'markdown', defaultState, theme, lineCount)) count++;
     }
 
@@ -5610,6 +5625,11 @@
         continue;
       }
       if (upsertLongFoldControl(contentEl, 'user', 'expanded', theme, lineCount)) count++;
+    }
+
+    // 若折叠条插入或状态变更引起高度变化，原贴底状态保持贴底不漂移
+    if (wasNearBottom && (viewport.scrollHeight || 0) !== prevScrollHeight) {
+      viewport.scrollTop = viewport.scrollHeight;
     }
 
     return count;
@@ -7591,6 +7611,9 @@
         thinkingReexpandCooldown.clear();
       }
       const triggers = document.querySelectorAll('[data-testid="thinking-collapsible-trigger"]');
+      const viewport = getScrollViewport();
+      const vpRect = viewport?.getBoundingClientRect?.() || null;
+      const wasNearBottom = Boolean(viewport && ((viewport.scrollHeight || 0) - (viewport.scrollTop || 0) - (viewport.clientHeight || 0)) <= 64);
       const now = Date.now();
       let restoredCount = 0;
       for (const trigger of triggers) {
@@ -7598,14 +7621,19 @@
         if (!key) continue;
         const isExpanded = trigger.getAttribute('aria-expanded') === 'true';
         if (isExpanded) {
-          if (!userCollapsedThinkingKeys.has(key)) {
-            keepExpandedThinkingKeys.add(key);
+          // 仅保护用户手动点开（已在 keepExpandedThinkingKeys 中）的思考块，不把原生流式默认展开的思考块自动锁死
+          if (keepExpandedThinkingKeys.has(key) && !userCollapsedThinkingKeys.has(key)) {
             disarmThinkingAutoCollapse(trigger);
             bindThinkingScrollRecorder(trigger, key);
           }
           continue;
         }
         if (keepExpandedThinkingKeys.has(key) && !userCollapsedThinkingKeys.has(key)) {
+          // 若该思考块已经滚出当前视口上方，不强行点击重展以免顶偏正在阅读的底部新消息
+          if (vpRect) {
+            const trRect = trigger.getBoundingClientRect?.();
+            if (trRect && trRect.bottom < vpRect.top) continue;
+          }
           const lastAttempt = thinkingReexpandCooldown.get(key) || 0;
           if (now - lastAttempt < 120) continue;
           thinkingReexpandCooldown.set(key, now);
@@ -7620,6 +7648,9 @@
             const scrollBox = trigger.nextElementSibling;
             if (scrollBox && typeof savedTop === 'number' && savedTop > 0) {
               scrollBox.scrollTop = savedTop;
+            }
+            if (wasNearBottom && viewport) {
+              viewport.scrollTop = viewport.scrollHeight;
             }
             localizeThinkingShells();
             void translateExpandedThoughts();

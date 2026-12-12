@@ -962,14 +962,18 @@
       }
       if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight();
       if (msgEl && stickBottom) {
-        msgEl.scrollTop = msgEl.scrollHeight;
-        programmaticScrollTop = msgEl.scrollTop;
-        if (typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(() => {
-            if (!msgEl || !stickBottom) return;
+        const scrollBannerToBottom = () => {
+          if (!msgEl || !stickBottom) return;
+          if ((msgEl.scrollHeight || 0) > (msgEl.clientHeight || 0)) {
+            setMsgScrollTop(msgEl.scrollHeight);
+          } else {
             msgEl.scrollTop = msgEl.scrollHeight;
             programmaticScrollTop = msgEl.scrollTop;
-          });
+          }
+        };
+        scrollBannerToBottom();
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(scrollBannerToBottom);
         }
       }
     }
@@ -1543,7 +1547,7 @@
           const lines = text ? text.split(/\r?\n/).length : 0;
           if (h > 460 || (h === 0 && text.length > 900 && lines > 14)) {
             const key = 'm:' + msgIdx;
-            const state = foldStateMap.get(key) || ((isLastA || isBusy) ? 'expanded' : 'collapsed');
+            const state = foldStateMap.get(key) || (isLastA ? 'expanded' : 'collapsed');
             pendingFolds.push({ el: mdBody, key, kind: 'markdown', state, lineCount: lines, isUser: false });
           }
         }
@@ -1690,6 +1694,7 @@
           setMsgScrollTop(targetTop);
         } else {
           programmaticScrollTop = targetTop;
+          smoothScrollUntil = Math.max(smoothScrollUntil, Date.now() + 650);
           try {
             msgEl.scrollTo({ top: targetTop, behavior: 'smooth' });
           } catch {
@@ -2140,6 +2145,7 @@
             : Math.max(0, (Number(lastUserEl.offsetTop) || 0) - 10);
           if (typeof msgEl.scrollTo === 'function') {
             programmaticScrollTop = targetTop;
+            programmaticScrollUntil = Math.max(programmaticScrollUntil, Date.now() + 650);
             try {
               msgEl.scrollTo({ top: targetTop, behavior: 'smooth' });
             } catch {
@@ -2168,6 +2174,7 @@
           const targetTop = Math.max(0, (msgEl.scrollHeight || 0) - (msgEl.clientHeight || 0));
           if (typeof msgEl.scrollTo === 'function') {
             programmaticScrollTop = targetTop;
+            programmaticScrollUntil = Math.max(programmaticScrollUntil, Date.now() + 650);
             try {
               msgEl.scrollTo({ top: targetTop, behavior: 'smooth' });
             } catch {

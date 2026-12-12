@@ -2594,8 +2594,11 @@
             renderDomPrompt();
           }
           if (useInlinePrompt && typeof stickBottom !== 'undefined' && stickBottom && typeof msgEl !== 'undefined' && msgEl) {
-            if (typeof programmaticScrollTop !== 'undefined') programmaticScrollTop = msgEl.scrollHeight;
-            msgEl.scrollTop = msgEl.scrollHeight;
+            if (typeof setMsgScrollTop === 'function') {
+              setMsgScrollTop(msgEl.scrollHeight);
+            } else {
+              msgEl.scrollTop = msgEl.scrollHeight;
+            }
           }
           if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
         }
