@@ -101,7 +101,7 @@ async function getCdpTarget() {
     req.on('error', reject);
     req.setTimeout(3000, () => req.destroy(new Error('连接 Antigravity CDP 端口超时')));
   });
-  const target = pages.find(x => x.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(x.url));
+  const target = pages.find(x => x.type === 'page' && /^https?:\/\/127\.0\.0\.1:\d+\//.test(x.url));
   if (!target) throw new Error('未在 Antigravity 中找到主工作区页面。');
   return { target, cdpPort };
 }

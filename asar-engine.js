@@ -203,7 +203,7 @@ async function resolveActiveCdpTarget(options = {}) {
         if (!Array.isArray(pages)) continue;
         if (!validCdpPort) validCdpPort = port;
         const targets = pages.filter(
-          (p) => p && p.type === 'page' && /^https:\/\/127\.0\.0\.1:\d+\//.test(String(p.url || ''))
+          (p) => p && p.type === 'page' && /^https?:\/\/127\.0\.0\.1:\d+\//.test(String(p.url || ''))
         );
         if (targets.length > 0) {
           lastKnownGoodCdpPort = port;

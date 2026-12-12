@@ -396,12 +396,14 @@ function request(origin, method, body, token, signal = null, reqOptions = {}) {
       settled = true;
       resolve(val);
     };
-    const req = https.request(url, {
-      rejectUnauthorized: false,
+    const isHttp = String(url || '').startsWith('http://');
+    const reqOpts = {
       method: method ? 'POST' : 'GET',
       headers: method ? { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-codeium-csrf-token': token } : {},
       ...(signal ? { signal } : {})
-    }, response => {
+    };
+    if (!isHttp) reqOpts.rejectUnauthorized = false;
+    const req = (isHttp ? require('http') : https).request(url, reqOpts, response => {
       const chunks = [];
       let size = 0;
       response.on('error', fail);
@@ -1093,7 +1095,7 @@ function resolveCollectorContextLimits(modelStr, modelId, mergedConfigs, capabil
 }
 
 async function collect(origin, id, options = {}) {
-  if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f\d-]{36}$/i.test(id)) throw new Error('无效本机会话');
+  if (!/^https?:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f\d-]{36}$/i.test(id)) throw new Error('无效本机会话');
   const key = `${origin}/${id}`;
   const supersede = options.supersedePrevious === true;
   const mySeq = supersede ? (++collectSeqCounter) : 0;
@@ -7169,7 +7171,7 @@ const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 function isValidLocalLoopbackOrigin(origin) {
   try {
     const u = new URL(String(origin || ''));
-    if (u.protocol !== 'https:' || u.hostname !== '127.0.0.1') return false;
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.hostname !== '127.0.0.1') return false;
     const p = Number(u.port);
     return Number.isInteger(p) && p >= 1 && p <= 65535;
   } catch {

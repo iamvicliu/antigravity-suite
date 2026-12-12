@@ -2,7 +2,7 @@
   const METER_VERSION = '0.8.5';
 
   'use strict';
-  if (location.protocol !== 'https:' || location.hostname !== '127.0.0.1') return;
+  if ((location.protocol !== 'https:' && location.protocol !== 'http:') || location.hostname !== '127.0.0.1') return;
   globalThis.__AGContextMeter?.dispose();
   const {
     summarize,
