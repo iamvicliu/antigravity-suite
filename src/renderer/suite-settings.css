@@ -136,13 +136,23 @@
       flex-shrink:0;
       flex-wrap:wrap;
     }
-    #btn-test-dock-badge,#btn-dock-open-ax{
+    #btn-test-dock-badge,#btn-dock-open-ax,#btn-dock-launcher-install,#btn-dock-launcher-reveal,#btn-dock-launcher-remove{
       white-space:nowrap;
     }
-    #btn-dock-open-ax[hidden]{
+    #btn-dock-open-ax[hidden],#settings-card-dock-launcher[hidden],#btn-dock-launcher-reveal[hidden],#btn-dock-launcher-remove[hidden]{
       display:none!important;
     }
-    #dock-badge-status-note{
+    .dock-launcher-primary-btn{
+      background:var(--ag-accent-bg,rgba(167,139,250,0.14));
+      border-color:var(--ag-accent-border,rgba(167,139,250,0.34));
+      color:var(--ag-custom-token-accent,var(--ag-token-accent-default,#a78bfa));
+      font-weight:600;
+    }
+    .dock-launcher-primary-btn:hover:not(:disabled){
+      background:var(--ag-accent-bg-hover,rgba(167,139,250,0.24));
+      border-color:var(--ag-accent-border-hover,rgba(167,139,250,0.56));
+    }
+    #dock-badge-status-note,#dock-launcher-status-note{
       flex:none;
       white-space:normal;
       overflow:visible;
@@ -156,20 +166,28 @@
       line-height:1.5;
       text-wrap:pretty;
     }
-    #dock-badge-status-note[data-tone="ok"]{
+    #dock-badge-status-note[data-tone="ok"],#dock-launcher-status-note[data-tone="ok"]{
       background:var(--ag-accent-bg,rgba(167,139,250,0.14));
       border-color:var(--ag-accent-border,rgba(167,139,250,0.34));
       color:var(--ag-text-primary);
     }
-    #dock-badge-status-note[data-tone="warn"]{
+    #dock-badge-status-note[data-tone="warn"],#dock-launcher-status-note[data-tone="warn"]{
       background:var(--ag-bg-subcard);
       border-color:var(--ag-ring-warn,#f59e0b);
       color:var(--ag-text-warn,#fbbf24);
     }
-    #dock-badge-status-note[data-tone="error"]{
+    #dock-badge-status-note[data-tone="error"],#dock-launcher-status-note[data-tone="error"]{
       background:var(--ag-bg-subcard);
       border-color:var(--ag-ring-danger,#ef4444);
       color:var(--ag-text-danger,#f87171);
+    }
+    .dock-launcher-meta-list{
+      display:flex;
+      flex-direction:column;
+      gap:4px;
+      font-size:11.5px;
+      line-height:1.5;
+      color:var(--ag-text-secondary);
     }
     .dock-ax-guide{
       margin-top:8px;

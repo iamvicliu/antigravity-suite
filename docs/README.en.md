@@ -40,6 +40,7 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 
 - **Auto-clear unread, never miss approvals**: Returning to Antigravity clears blue unread badges while keeping red approval badges until resolved (or switch to **Badge Only** in **`⚙️` → `🌐 Language & Appearance`**).
 - **Standalone signed helper (`macOS 13.0+`)**: Uses a dedicated signed helper (`AntigravityDockOverlay.app`) so Accessibility permission persists across official app updates and restarts. Click **Grant Access** in **`⚙️` → `🌐 Language & Appearance`**, enable **`AntigravityDockOverlay`** under System Settings → Accessibility (if missing from the list, click **Reveal in Finder** below and drag it in, or **Copy App Path** and paste with `⌘⇧G`; if an existing entry stops working after a helper update, select it, click `-` to remove, and drag it back), and preview anytime with **Test Alert**.
+- **One-click Dock Enhanced Launcher (zero-patch)**: Pin, refresh, reveal in Finder, or remove (and delete the `~/Applications` bundle) a dedicated purple-badged `Antigravity 增强启动器.app` right next to Antigravity in **`⚙️` → `🌐 Language & Appearance`** → **macOS Dock Enhanced Launcher** (or run `ag-context-meter install-launcher`). Clicking it launches with CDP, prompts to restart if CDP is off, or hot-restarts plugins when already active.
 
 ### 3. 📱 Ultra-Fast Mobile & Desktop Remote Control (Much Faster Than Official)
 

@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const http = require('http');
 const https = require('https');
 const { fileURLToPath } = require('url');
 const { spawn, spawnSync } = require('child_process');
@@ -406,7 +407,7 @@ function request(origin, method, body, token, signal = null, reqOptions = {}) {
       ...(signal ? { signal } : {})
     };
     if (!isHttp) reqOpts.rejectUnauthorized = false;
-    const req = (isHttp ? require('http') : https).request(url, reqOpts, response => {
+    const req = (isHttp ? http : https).request(url, reqOpts, response => {
       const chunks = [];
       let size = 0;
       response.on('error', fail);
@@ -1098,7 +1099,7 @@ function resolveCollectorContextLimits(modelStr, modelId, mergedConfigs, capabil
 }
 
 async function collect(origin, id, options = {}) {
-  if (!/^https?:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f\d-]{36}$/i.test(id)) throw new Error('无效本机会话');
+  if (!isValidLocalLoopbackOrigin(origin) || !STRICT_UUID_RE.test(String(id || ''))) throw new Error('无效本机会话');
   const key = `${origin}/${id}`;
   const supersede = options.supersedePrevious === true;
   const mySeq = supersede ? (++collectSeqCounter) : 0;

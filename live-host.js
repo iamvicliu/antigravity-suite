@@ -33,6 +33,7 @@ const {
 } = require('./src/shared/sidebar-organization');
 const { startMobileRemoteServer, buildRemoteInfo, saveRemoteTunnelConfig, validateTailscaleCustomHost } = require('./mobile-remote');
 const { createMacosDockBadgeManager } = require('./macos-dock-badge');
+const { createMacosDockLauncherManager } = require('./macos-dock-launcher');
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1MB 传输体积上限
 const MAX_RECORD_CALLS = 500; // 单批次最大记录数
@@ -70,6 +71,10 @@ const ALLOWED_ROUTES = [
   '/dock-badge-test',
   '/dock-badge-open-ax',
   '/dock-badge-reveal-app',
+  '/dock-launcher-status',
+  '/dock-launcher-install',
+  '/dock-launcher-remove',
+  '/dock-launcher-reveal',
   '/search-transcripts',
   '/turn-stats',
   '/get-conversation-folders',
@@ -781,6 +786,10 @@ async function startEmbeddedLiveBridge(options = {}) {
   );
   let remoteHandle = null;
   let dockBadge = null;
+  const dockLauncher = options.dockLauncherManager || createMacosDockLauncherManager({
+    appDir: __dirname,
+    ...(options.dockLauncherOptions && typeof options.dockLauncherOptions === 'object' ? options.dockLauncherOptions : {})
+  });
   if (!dockBadgeDisabled) {
     try {
       const initialUiPrefs = getPluginSettings()?.uiPreferences || {};
@@ -1559,6 +1568,49 @@ async function startEmbeddedLiveBridge(options = {}) {
             return;
           }
           const result = await dockBadge.revealOverlayApp();
+          res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/dock-launcher-status') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(dockLauncher.getStatus()));
+          return;
+        }
+        if (req.url === '/dock-launcher-install') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          const result = await dockLauncher.installAndPin();
+          res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/dock-launcher-remove') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          const result = await dockLauncher.removeAndUninstall();
+          res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/dock-launcher-reveal') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          const result = await dockLauncher.revealLauncherApp();
           res.end(JSON.stringify(result));
           return;
         }

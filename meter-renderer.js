@@ -2308,13 +2308,23 @@
       flex-shrink:0;
       flex-wrap:wrap;
     }
-    #btn-test-dock-badge,#btn-dock-open-ax{
+    #btn-test-dock-badge,#btn-dock-open-ax,#btn-dock-launcher-install,#btn-dock-launcher-reveal,#btn-dock-launcher-remove{
       white-space:nowrap;
     }
-    #btn-dock-open-ax[hidden]{
+    #btn-dock-open-ax[hidden],#settings-card-dock-launcher[hidden],#btn-dock-launcher-reveal[hidden],#btn-dock-launcher-remove[hidden]{
       display:none!important;
     }
-    #dock-badge-status-note{
+    .dock-launcher-primary-btn{
+      background:var(--ag-accent-bg,rgba(167,139,250,0.14));
+      border-color:var(--ag-accent-border,rgba(167,139,250,0.34));
+      color:var(--ag-custom-token-accent,var(--ag-token-accent-default,#a78bfa));
+      font-weight:600;
+    }
+    .dock-launcher-primary-btn:hover:not(:disabled){
+      background:var(--ag-accent-bg-hover,rgba(167,139,250,0.24));
+      border-color:var(--ag-accent-border-hover,rgba(167,139,250,0.56));
+    }
+    #dock-badge-status-note,#dock-launcher-status-note{
       flex:none;
       white-space:normal;
       overflow:visible;
@@ -2328,20 +2338,28 @@
       line-height:1.5;
       text-wrap:pretty;
     }
-    #dock-badge-status-note[data-tone="ok"]{
+    #dock-badge-status-note[data-tone="ok"],#dock-launcher-status-note[data-tone="ok"]{
       background:var(--ag-accent-bg,rgba(167,139,250,0.14));
       border-color:var(--ag-accent-border,rgba(167,139,250,0.34));
       color:var(--ag-text-primary);
     }
-    #dock-badge-status-note[data-tone="warn"]{
+    #dock-badge-status-note[data-tone="warn"],#dock-launcher-status-note[data-tone="warn"]{
       background:var(--ag-bg-subcard);
       border-color:var(--ag-ring-warn,#f59e0b);
       color:var(--ag-text-warn,#fbbf24);
     }
-    #dock-badge-status-note[data-tone="error"]{
+    #dock-badge-status-note[data-tone="error"],#dock-launcher-status-note[data-tone="error"]{
       background:var(--ag-bg-subcard);
       border-color:var(--ag-ring-danger,#ef4444);
       color:var(--ag-text-danger,#f87171);
+    }
+    .dock-launcher-meta-list{
+      display:flex;
+      flex-direction:column;
+      gap:4px;
+      font-size:11.5px;
+      line-height:1.5;
+      color:var(--ag-text-secondary);
     }
     .dock-ax-guide{
       margin-top:8px;
@@ -4641,6 +4659,22 @@
               </div>
               <input id="set-dock-badge-autoclear" type="checkbox" class="settings-checkbox" checked />
             </label>
+          </div>
+        </div>
+
+        <div id="settings-card-dock-launcher" class="settings-card-box">
+          <div class="settings-card-hdr">
+            <span class="settings-card-title">macOS 程序坞增强启动器</span>
+            <div class="settings-card-hdr-actions">
+              <button id="btn-dock-launcher-install" class="switch-pill-btn dock-launcher-primary-btn" type="button" title="生成带紫色闪电角标的独立启动器并固定到 macOS 程序坞（紧邻 Antigravity 右侧）">⚡ 一键添加到程序坞</button>
+              <button id="btn-dock-launcher-reveal" class="switch-pill-btn" type="button" hidden title="在访达（Finder）中定位 Antigravity 增强启动器.app">在访达中定位</button>
+              <button id="btn-dock-launcher-remove" class="switch-pill-btn" type="button" hidden title="从程序坞移出启动图标，并同步删除 ~/Applications/Antigravity 增强启动器.app">移出程序坞</button>
+            </div>
+          </div>
+          <div id="dock-launcher-status-note" class="settings-status-note">正在检查 macOS 程序坞增强启动器状态…</div>
+          <div class="dock-launcher-meta-list">
+            <div class="dock-launcher-meta-item">图标样式：沿用 Antigravity 图标 + 右下角紫色闪电徽章，便于与原版图标区分</div>
+            <div class="dock-launcher-meta-item">点击行为：未运行时带调试端口启动 · 无端口时弹窗重启 · 运行中时一键热重启插件（移出程序坞时会同步删除 ~/Applications 启动器应用）</div>
           </div>
         </div>
 
@@ -13193,6 +13227,16 @@ function shouldShowApiRefCost() {
     '待审批与高危拦截用红色优先提醒，普通新回复用蓝色；关闭后全部显示为红色': 'Approvals and high-risk blocks highlight in red with priority, while normal unread replies use blue; when off, all alerts show in red',
     '切回窗口自动清除普通未读': 'Auto-Clear Normal Unread on Focus',
     '切回 Antigravity 窗口即自动清除普通新回复提醒；待审批与高危红标会保留，直到你处理完成': 'Automatically clears normal unread alerts when returning to Antigravity; red approval and high-risk alerts stay until resolved',
+    'macOS 程序坞增强启动器': 'macOS Dock Enhanced Launcher',
+    '⚡ 一键添加到程序坞': '⚡ Pin to Dock',
+    '刷新图标与脚本': 'Refresh Icon & Script',
+    '移出程序坞': 'Remove from Dock',
+    '生成带紫色闪电角标的独立启动器并固定到 macOS 程序坞（紧邻 Antigravity 右侧）': 'Create a standalone launcher with a purple lightning badge and pin it next to Antigravity in the macOS Dock',
+    '在访达（Finder）中定位 Antigravity 增强启动器.app': 'Reveal Antigravity 增强启动器.app in Finder',
+    '从程序坞移出启动图标，并同步删除 ~/Applications/Antigravity 增强启动器.app': 'Remove from the Dock and delete ~/Applications/Antigravity 增强启动器.app',
+    '正在检查 macOS 程序坞增强启动器状态…': 'Checking macOS Dock launcher status…',
+    '图标样式：沿用 Antigravity 图标 + 右下角紫色闪电徽章，便于与原版图标区分': 'Icon: Antigravity icon with a purple lightning badge in the bottom-right corner',
+    '点击行为：未运行时带调试端口启动 · 无端口时弹窗重启 · 运行中时一键热重启插件（移出程序坞时会同步删除 ~/Applications 启动器应用）': 'Click behavior: launches with CDP when closed · prompts to restart if CDP is off · hot-restarts plugins when running (removing also deletes ~/Applications bundle)',
     '🖥️ 终端与通用': '🖥️ Terminal & General',
     '🎨 外观与主题': '🎨 Appearance & Theme',
     '💎 套餐与订阅': '💎 Plan & Subscription',
@@ -15221,6 +15265,14 @@ function shouldShowApiRefCost() {
     feedbackTone: ''
   };
 
+  let dockLauncherState = {
+    lastRes: null,
+    busy: false,
+    overrideZh: '',
+    overrideEn: '',
+    overrideTone: ''
+  };
+
   function normalizeDockBadgeStyle(raw) {
     return String(raw || '').trim().toLowerCase() === 'badge' ? 'badge' : 'capsule';
   }
@@ -15583,6 +15635,154 @@ function shouldShowApiRefCost() {
     }
   }
 
+  function setDockLauncherStatusNote(zhText, enText, tone = '') {
+    dockLauncherState.overrideZh = zhText || '';
+    dockLauncherState.overrideEn = enText || zhText || '';
+    dockLauncherState.overrideTone = tone || '';
+    const noteEl = el('dock-launcher-status-note');
+    if (noteEl) {
+      noteEl.textContent = suiteTr(dockLauncherState.overrideZh, dockLauncherState.overrideEn);
+      if (tone) noteEl.setAttribute('data-tone', tone);
+      else noteEl.removeAttribute('data-tone');
+    }
+  }
+
+  function syncDockLauncherControls() {
+    const cardEl = el('settings-card-dock-launcher');
+    const st = dockLauncherState.lastRes;
+    const supported = st && typeof st.supported === 'boolean' ? st.supported : isMacDockPlatformHint();
+    if (cardEl) {
+      cardEl.hidden = !supported;
+      if (supported) cardEl.removeAttribute?.('hidden');
+    }
+    const installed = Boolean(st && st.installed);
+    const pinned = Boolean(st && st.pinned);
+    const btnInstall = el('btn-dock-launcher-install');
+    const btnReveal = el('btn-dock-launcher-reveal');
+    const btnRemove = el('btn-dock-launcher-remove');
+    if (btnInstall) {
+      btnInstall.textContent = pinned
+        ? suiteTr('刷新图标与脚本', 'Refresh Icon & Script')
+        : suiteTr('⚡ 一键添加到程序坞', '⚡ Pin to Dock');
+      btnInstall.classList?.toggle?.('dock-launcher-primary-btn', !pinned);
+      if (typeof btnInstall.classList?.toggle !== 'function' && typeof btnInstall.getAttribute === 'function' && typeof btnInstall.setAttribute === 'function') {
+        const curCls = btnInstall.getAttribute('class') || 'switch-pill-btn';
+        if (!pinned) {
+          if (!/\bdock-launcher-primary-btn\b/.test(curCls)) {
+            btnInstall.setAttribute('class', `${curCls} dock-launcher-primary-btn`.trim());
+          }
+        } else {
+          btnInstall.setAttribute('class', curCls.replace(/\bdock-launcher-primary-btn\b/g, '').replace(/\s+/g, ' ').trim());
+        }
+      }
+      btnInstall.disabled = dockLauncherState.busy || !supported;
+    }
+    if (btnReveal) {
+      btnReveal.hidden = !installed;
+      if (installed) btnReveal.removeAttribute?.('hidden');
+      btnReveal.disabled = dockLauncherState.busy || !installed;
+    }
+    if (btnRemove) {
+      const showRemove = installed || pinned;
+      btnRemove.hidden = !showRemove;
+      if (showRemove) btnRemove.removeAttribute?.('hidden');
+      btnRemove.disabled = dockLauncherState.busy || !showRemove;
+    }
+  }
+
+  function renderDockLauncherStatusPayload(res) {
+    dockLauncherState.lastRes = res || null;
+    if (!isMacDockPlatformHint() || res?.supported === false) {
+      setDockLauncherStatusNote(
+        '当前电脑不是 macOS：程序坞增强启动器仅在 Mac 上可用',
+        'Not running on macOS: Dock launcher is only available on Mac',
+        ''
+      );
+      return;
+    }
+    if (!res) {
+      const hasBridge = typeof window !== 'undefined' && (Boolean(window.__AGContextMeterLive?.port) || typeof window.contextMeterAPI?.dockLauncherStatus === 'function');
+      if (!hasBridge) {
+        setDockLauncherStatusNote(
+          '尚未连接到后台服务：连接 Antigravity 后可一键检测并添加到程序坞',
+          'Not connected to background helper yet: connect to Antigravity to check or pin to Dock',
+          ''
+        );
+      } else {
+        setDockLauncherStatusNote(
+          '暂未能读取程序坞启动器状态，请点击按钮重试或检查后台日志',
+          'Unable to read Dock launcher status right now. Retry or check helper logs.',
+          'warn'
+        );
+      }
+      return;
+    }
+    if (res.ok === false) {
+      setDockLauncherStatusNote(
+        res.error || '操作未完成，请稍后重试',
+        res.error || 'Operation did not complete. Please retry.',
+        'error'
+      );
+      return;
+    }
+    if (res.pinned && res.installed) {
+      setDockLauncherStatusNote(
+        `✦ 已固定到程序坞（紧邻 Antigravity 右侧）· 应用路径：${res.appPath || '~/Applications/Antigravity 增强启动器.app'}`,
+        `✦ Pinned to Dock (next to Antigravity) · Bundle: ${res.appPath || '~/Applications/Antigravity 增强启动器.app'}`,
+        'ok'
+      );
+      return;
+    }
+    if (res.installed && !res.pinned) {
+      setDockLauncherStatusNote(
+        '⚪ 已生成启动器应用，但尚未固定在程序坞中；点击「⚡ 一键添加到程序坞」即可固定并刷新 Dock',
+        '⚪ Launcher bundle exists but is not pinned in the Dock yet; click "⚡ Pin to Dock" to pin it.',
+        'warn'
+      );
+      return;
+    }
+    setDockLauncherStatusNote(
+      '⚪ 尚未在程序坞固定启动图标。点击右上角按钮将自动生成启动器并固定到原版 Antigravity 图标右侧（Dock 会短暂刷新，不影响当前窗口）。',
+      '⚪ Not pinned in Dock yet. Click the button above to create the launcher and pin it next to Antigravity (the Dock refreshes briefly without closing windows).',
+      ''
+    );
+  }
+
+  function renderDockLauncherStatusNote() {
+    if (dockLauncherState.lastRes !== null) {
+      renderDockLauncherStatusPayload(dockLauncherState.lastRes);
+      syncDockLauncherControls();
+      return;
+    }
+    if (dockLauncherState.overrideZh) {
+      const noteEl = el('dock-launcher-status-note');
+      if (noteEl) {
+        noteEl.textContent = suiteTr(dockLauncherState.overrideZh, dockLauncherState.overrideEn);
+      }
+    }
+    syncDockLauncherControls();
+  }
+
+  async function refreshDockLauncherStatus() {
+    const hasLivePort = typeof window !== 'undefined' && Boolean(window.__AGContextMeterLive?.port);
+    const hasIpc = typeof window !== 'undefined' && typeof window.contextMeterAPI?.dockLauncherStatus === 'function';
+    if (!hasLivePort && !hasIpc) {
+      renderDockLauncherStatusPayload(null);
+      syncDockLauncherControls();
+      return null;
+    }
+    try {
+      const res = await invokeHostBridge('/dock-launcher-status', {}, 'dockLauncherStatus');
+      renderDockLauncherStatusPayload(res);
+      syncDockLauncherControls();
+      return res || null;
+    } catch {
+      renderDockLauncherStatusPayload(null);
+      syncDockLauncherControls();
+      return null;
+    }
+  }
+
   function syncEnhancerPrefControls() {
     const chkAuto = el('set-auto-accept');
     const chkGhost = el('set-ghost-suggest');
@@ -15657,6 +15857,7 @@ function shouldShowApiRefCost() {
     renderQuickBuiltinPool();
     renderQuickPromptsEditor();
     renderDockBadgeStatusNote();
+    renderDockLauncherStatusNote();
     dispatchSuitePrefsChanged();
     applySuiteShadowLocale();
     try {
@@ -17277,6 +17478,8 @@ function shouldShowApiRefCost() {
       applySuiteFeatureFlags();
       syncDockBadgeControls();
       void refreshDockBadgeStatus();
+      syncDockLauncherControls();
+      void refreshDockLauncherStatus();
     } else if (target === 'remote') {
       renderRemoteSettingsChannels();
       syncRemoteDisplayCheckboxes();
@@ -17563,6 +17766,7 @@ function shouldShowApiRefCost() {
             renderRemoteSettingsChannels();
           }
           renderDockBadgeStatusNote();
+          renderDockLauncherStatusNote();
           applySuiteShadowLocale();
         }
       });
@@ -18077,6 +18281,74 @@ function shouldShowApiRefCost() {
     }
   });
 
+  el('btn-dock-launcher-install')?.addEventListener('click', async () => {
+    if (dockLauncherState.busy) return;
+    dockLauncherState.busy = true;
+    syncDockLauncherControls();
+    setDockLauncherStatusNote(
+      '正在生成程序坞增强启动器并刷新 Dock，请稍候…',
+      'Creating Dock launcher and refreshing the Dock…',
+      ''
+    );
+    try {
+      const res = await invokeHostBridge('/dock-launcher-install', {}, 'dockLauncherInstall');
+      renderDockLauncherStatusPayload(res);
+    } catch {
+      setDockLauncherStatusNote(
+        '配置程序坞启动器失败，请确认后台服务在线后重试',
+        'Failed to configure Dock launcher. Ensure the helper service is running and retry.',
+        'error'
+      );
+    } finally {
+      dockLauncherState.busy = false;
+      syncDockLauncherControls();
+    }
+  });
+
+  el('btn-dock-launcher-reveal')?.addEventListener('click', async () => {
+    if (dockLauncherState.busy) return;
+    try {
+      const res = await invokeHostBridge('/dock-launcher-reveal', {}, 'dockLauncherReveal');
+      if (!res || res.ok === false) {
+        setDockLauncherStatusNote(
+          res?.error || '未能在访达中定位启动器',
+          res?.error || 'Unable to reveal launcher in Finder.',
+          'warn'
+        );
+      }
+    } catch {
+      setDockLauncherStatusNote(
+        '未能在访达中定位启动器，请确认启动器已创建',
+        'Unable to reveal launcher in Finder.',
+        'warn'
+      );
+    }
+  });
+
+  el('btn-dock-launcher-remove')?.addEventListener('click', async () => {
+    if (dockLauncherState.busy) return;
+    dockLauncherState.busy = true;
+    syncDockLauncherControls();
+    setDockLauncherStatusNote(
+      '正在移出程序坞并同步删除启动器应用…',
+      'Removing from Dock and deleting launcher bundle…',
+      ''
+    );
+    try {
+      const res = await invokeHostBridge('/dock-launcher-remove', {}, 'dockLauncherRemove');
+      renderDockLauncherStatusPayload(res);
+    } catch {
+      setDockLauncherStatusNote(
+        '移出程序坞失败，请确认后台服务在线后重试',
+        'Failed to remove launcher from Dock. Retry when the helper service is running.',
+        'error'
+      );
+    } finally {
+      dockLauncherState.busy = false;
+      syncDockLauncherControls();
+    }
+  });
+
   [
     ['set-feat-tokens', 'showTopbarTokens'],
     ['set-feat-cli', 'showTopbarCli'],
@@ -18170,6 +18442,7 @@ function shouldShowApiRefCost() {
   syncEnhancerPrefControls();
   applySuiteFeatureFlags();
   syncDockBadgeControls();
+  syncDockLauncherControls();
   renderQuickBuiltinPool();
   renderQuickPromptsEditor();
   renderTerminalGrid();
@@ -18181,6 +18454,7 @@ function shouldShowApiRefCost() {
   if (isRealShadowDomTree() && typeof window !== 'undefined' && window.__AGContextMeterLive?.port) {
     void checkSuiteRepoUpdate({ fetchRemote: true });
     void refreshDockBadgeStatus();
+    void refreshDockLauncherStatus();
   }
   globalThis.__AGContextMeter = window.__AGContextMeter = {
     version: typeof METER_VERSION !== 'undefined' ? METER_VERSION : '0.8.2',
