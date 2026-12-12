@@ -311,7 +311,9 @@
         if (!projMap.has(pid)) {
           projMap.set(pid, {
             id: pid,
-            name: c.projectName || (pid === 'ungrouped' ? '未归属项目' : pid),
+            name: (pid === 'outside-of-project' || pid === 'standalone')
+              ? '独立对话'
+              : (c.projectName || (pid === 'ungrouped' ? '未归属项目' : pid)),
             conversationCount: 0,
             runningCount: 0,
             waitingCount: 0,
@@ -1180,6 +1182,9 @@
             });
             const collapsed = projSortMode ? true : (!isEmptyProj && (Boolean(collapsedProjMap[p.id]) || autoCollapsed));
             const isUngroupedProj = isNonProjectBucket(p.id);
+            const isAutomationProj = Boolean(p.isAutomation);
+            const isStandaloneProj = p.id === 'outside-of-project' || p.id === 'standalone';
+            const displayProjName = isStandaloneProj ? '独立对话' : p.name;
             const insideEmptySec = Boolean(renderOpts.insideEmptySec);
             const groupCls = 'proj-group' + (isCurrentProj ? ' is-current' : '') + (isUngroupedProj ? ' is-ungrouped' : '') + (isEmptyProj ? ' is-empty' : '') + (autoCollapsed ? ' is-auto-collapsed' : '');
             const groupAttrs = (!isUngroupedProj && !insideEmptySec)
@@ -1193,14 +1198,15 @@
               ? '<span class="proj-drag-handle" data-proj-drag-handle="' + esc(p.id) + '" title="拖拽调整项目顺序" aria-hidden="true">≡</span>'
               : '';
             const fixedTagHtml = (isUngroupedProj && projSortMode) ? '<span class="proj-fixed-tag">固定垫底</span>' : '';
-            const moveGroupBtnHtml = (remoteEnableProjectGroups && !isUngroupedProj && !projSortMode)
-              ? '<button class="proj-move-group-btn" data-proj-group-move="' + esc(p.id) + '" type="button" title="项目分组与编辑" aria-label="项目 ' + esc(p.name) + ' 分组与设置">⋯</button>'
+            const moveGroupBtnHtml = (remoteEnableProjectGroups && !isUngroupedProj && !isAutomationProj && !projSortMode)
+              ? '<button class="proj-move-group-btn" data-proj-group-move="' + esc(p.id) + '" type="button" title="项目分组与编辑" aria-label="项目 ' + esc(displayProjName) + ' 分组与设置">⋯</button>'
               : '';
-            const editBtnHtml = (!remoteEnableProjectGroups && !isUngroupedProj && !projSortMode)
-              ? '<button class="proj-edit-btn" data-edit-proj="' + esc(p.id) + '" type="button" title="编辑项目设置" aria-label="编辑项目 ' + esc(p.name) + '">' + PROJ_EDIT_ICON_SVG + '</button>'
+            const editBtnHtml = (!remoteEnableProjectGroups && !isUngroupedProj && !isAutomationProj && !projSortMode)
+              ? '<button class="proj-edit-btn" data-edit-proj="' + esc(p.id) + '" type="button" title="编辑项目设置" aria-label="编辑项目 ' + esc(displayProjName) + '">' + PROJ_EDIT_ICON_SVG + '</button>'
               : '';
-            const newBtnHtml = !isUngroupedProj
-              ? '<button class="proj-new-btn" data-new-proj="' + esc(p.id) + '" type="button" title="在 ' + esc(p.name) + ' 中新建对话" aria-label="在 ' + esc(p.name) + ' 中新建对话">+</button>'
+            const canNewChatInBucket = !isAutomationProj && (!isUngroupedProj || isStandaloneProj);
+            const newBtnHtml = canNewChatInBucket
+              ? '<button class="proj-new-btn" data-new-proj="' + esc(p.id) + '" type="button" title="在 ' + esc(displayProjName) + ' 中新建对话" aria-label="在 ' + esc(displayProjName) + ' 中新建对话">+</button>'
               : '';
             const projMoreHtml = list.length < projTotal
               ? '<button class="conv-more-btn" data-proj-more="' + esc(p.id) + '" type="button">加载该项目更多对话 (' + list.length + '/' + projTotal + ')</button>'
@@ -1214,7 +1220,7 @@
                 '<button class="proj-toggle" data-proj-toggle="' + esc(p.id) + '" type="button"' + expandedAttr + '>' +
                   '<span class="proj-chev">' + chevChar + '</span>' +
                   '<span class="proj-icon">' + FOLDER_ICON_SVG + '</span>' +
-                  '<span class="proj-name">' + esc(p.name) + '</span>' +
+                  '<span class="proj-name">' + esc(displayProjName) + '</span>' +
                   statDot +
                   '<span class="proj-count">' + projTotal + '</span>' +
                 '</button>' +

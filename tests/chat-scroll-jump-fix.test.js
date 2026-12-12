@@ -65,3 +65,20 @@ test('云端会话 Steps 分页回退与乐观消息独立保活契约', () => {
   assert.ok(s04.includes('if (realOrdered.some((m) => m && m.id === opt.id)) continue;'), '防止同帧重复渲染乐观消息');
   assert.ok(s09.includes('pushPendingOptimisticMsg(optTargetConvId'), 'sendInput 应写入独立乐观保活队列');
 });
+
+test('双端项目名与新建按钮优化: 独立对话中文显示+新建按钮、定时自动化 UUID 友好命名且隐藏误导按钮', () => {
+  const catSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/remote/server/catalog.js'), 'utf8');
+  const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/remote/ui/scripts/05-drawer-conversations.js'), 'utf8');
+  const enhSrc = fs.readFileSync(path.join(REPO_ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+
+  assert.ok(catSrc.includes('bucket.name = `定时任务 · ${shortLabel}`;'));
+  assert.ok(catSrc.includes('bucket.isAutomation = true;'));
+  assert.ok(catSrc.includes("if (pid === 'outside-of-project' || pid === 'standalone') {\n        bucket.name = '独立对话';"));
+
+  assert.ok(drawerSrc.includes('const isAutomationProj = Boolean(p.isAutomation);'));
+  assert.ok(drawerSrc.includes('const canNewChatInBucket = !isAutomationProj && (!isUngroupedProj || isStandaloneProj);'));
+  assert.ok(drawerSrc.includes("const displayProjName = isStandaloneProj ? '独立对话' : p.name;"));
+
+  assert.ok(enhSrc.includes('const isRawUuidProj ='));
+  assert.ok(enhSrc.includes('!isRawUuidProj ? `<button type="button" class="ag-pg-pnew"'));
+});

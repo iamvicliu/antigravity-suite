@@ -1699,7 +1699,7 @@ function createSessionCatalogStore() {
       const rawPrevPid = String(prev?.projectId || '').trim();
       const prevPid = !isSyntheticProjectId(rawPrevPid) ? rawPrevPid : '';
       let projectId = trajPid || wsPid || isolatedWsPid || snapPid || prevPid;
-      if ((projectId === 'outside-of-project' || projectId === 'standalone') && !projectNameMap.has(projectId)) {
+      if (projectId === 'outside-of-project' || projectId === 'standalone') {
         projectNameMap.set(projectId, '独立对话');
       }
       const projArchived = Boolean(projectId && archivedProjectIds?.has(projectId));
@@ -1823,22 +1823,31 @@ function createSessionCatalogStore() {
         snap = { ...snap, busy: false };
       }
 
-      const cleanScName = (!isSyntheticProjectName(sc?.projectName) && (!snapPid || snapPid === projectId))
+      const isRawUuidStr = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || '').trim());
+      const cleanScName = (!isSyntheticProjectName(sc?.projectName) && !isRawUuidStr(sc?.projectName) && sc?.projectName !== 'outside-of-project' && sc?.projectName !== 'standalone' && (!snapPid || snapPid === projectId))
         ? String(sc.projectName).trim()
         : '';
-      const cleanPrevName = (!isSyntheticProjectName(prev?.projectName) && prevPid && prevPid === projectId)
+      const cleanPrevName = (!isSyntheticProjectName(prev?.projectName) && !isRawUuidStr(prev?.projectName) && prev?.projectName !== 'outside-of-project' && prev?.projectName !== 'standalone' && prevPid && prevPid === projectId)
         ? String(prev.projectName).trim()
         : '';
-      const projectName = String(
-        projectsMeta.get(projectId)?.name ||
-        projectNameMap.get(projectId) ||
-        cleanScName ||
-        cleanPrevName ||
-        (projectId ? projectId : '未归属项目')
-      );
+      const rawMappedName = projectNameMap.get(projectId);
+      const cleanMappedName = (rawMappedName && !isRawUuidStr(rawMappedName) && rawMappedName !== 'outside-of-project' && rawMappedName !== 'standalone')
+        ? rawMappedName
+        : '';
+      const projectName = (projectId === 'outside-of-project' || projectId === 'standalone')
+        ? '独立对话'
+        : String(
+            projectsMeta.get(projectId)?.name ||
+            cleanMappedName ||
+            cleanScName ||
+            cleanPrevName ||
+            (projectId ? projectId : '未归属项目')
+          );
 
-      if (projectId && !archived && !excludedProjectIds.has(projectId) && !projectNameMap.has(projectId)) {
-        projectNameMap.set(projectId, projectName);
+      if (projectId && !archived && !excludedProjectIds.has(projectId) && !isRawUuidStr(projectName)) {
+        if (!projectNameMap.has(projectId) || projectNameMap.get(projectId) === projectId) {
+          projectNameMap.set(projectId, projectName);
+        }
       }
 
       const liveStepCount = Math.max(0, Number(t?.stepCount ?? sc?.stepCount ?? 0) || 0);
@@ -1996,7 +2005,8 @@ function createSessionCatalogStore() {
 
     for (const c of allActiveConvs) {
       const pid = c.projectId || 'ungrouped';
-      const bucket = ensureProjBucket(pid, c.projectName || '未归属项目');
+      const fallbackLabel = (pid === 'outside-of-project' || pid === 'standalone') ? '独立对话' : (c.projectName || '未归属项目');
+      const bucket = ensureProjBucket(pid, fallbackLabel);
       bucket.conversationCount += 1;
       if (c.status === 'running') bucket.runningCount += 1;
       if (c.status === 'waiting') bucket.waitingCount += 1;
@@ -2004,6 +2014,28 @@ function createSessionCatalogStore() {
       const cUpdated = Number(c.updatedAt) || 0;
       if (cUpdated > bucket.lastActiveAt) bucket.lastActiveAt = cUpdated;
       if (cUpdated > bucket.lastConvUpdatedAt) bucket.lastConvUpdatedAt = cUpdated;
+      if (!bucket._sampleTitle && c.title) bucket._sampleTitle = String(c.title).trim();
+    }
+
+    // 兜底美化：不在官方项目表且以裸 UUID 作为项目名的分组（多为定时自动化任务），转为可读名称并标记 isAutomation
+    const RAW_UUID_PROJ_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    for (const [pid, bucket] of projectStats.entries()) {
+      const sampleTitle = bucket._sampleTitle || '';
+      delete bucket._sampleTitle;
+      if (pid === 'outside-of-project' || pid === 'standalone') {
+        bucket.name = '独立对话';
+        continue;
+      }
+      if (!projectsMeta.has(pid) && RAW_UUID_PROJ_RE.test(pid) && (!bucket.name || RAW_UUID_PROJ_RE.test(bucket.name))) {
+        const shortLabel = sampleTitle
+          ? (sampleTitle.length > 18 ? `${sampleTitle.slice(0, 18)}…` : sampleTitle)
+          : pid.slice(0, 8);
+        bucket.name = `定时任务 · ${shortLabel}`;
+        bucket.isAutomation = true;
+        for (const c of allActiveConvs) {
+          if (c.projectId === pid) c.projectName = bucket.name;
+        }
+      }
     }
 
     // 同步维护持久化权威 projectOrder：始终基于已持久化顺序做增量对账（绝不重排已知项目、绝不静默截断）；

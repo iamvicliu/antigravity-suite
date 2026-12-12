@@ -19269,13 +19269,20 @@
                 + `</div>`;
             }).join('') + moreBtnHtml)
       }</div>` : '';
+      const isRawUuidProj = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pid) && (!pName || pName === pid);
+      const sampleAutoTitle = isRawUuidProj && pConvs[0] ? resolveGroupConvTitle(pConvs[0]) : '';
+      const displayPName = (pid === 'outside-of-project' || pid === 'standalone' || pName === 'outside-of-project' || pName === 'standalone')
+        ? tr('独立对话', 'Standalone')
+        : (isRawUuidProj
+            ? tr(`定时任务 · ${sampleAutoTitle ? (sampleAutoTitle.length > 16 ? sampleAutoTitle.slice(0, 16) + '…' : sampleAutoTitle) : pid.slice(0, 8)}`, `Automation · ${sampleAutoTitle ? sampleAutoTitle.slice(0, 16) : pid.slice(0, 8)}`)
+            : pName);
       return `<div class="ag-pg-prow" data-pg-act="toggle-proj" data-pid="${escapeHtml(pid)}" data-expanded="${expanded ? 'true' : 'false'}" data-collapsed="${expanded ? 'false' : 'true'}">`
         + `<span class="ag-pg-caret">${chevronSvgIcon()}</span>`
         + `<span class="ag-pg-picon">${folderSvgIcon(15)}</span>`
-        + `<span class="ag-pg-pname" title="${escapeHtml(pName)}">${escapeHtml(pName)}</span>`
+        + `<span class="ag-pg-pname" title="${escapeHtml(displayPName)}">${escapeHtml(displayPName)}</span>`
         + (!expanded && pBest !== 'idle' ? `<span class="ag-sf-fdot" data-state="${escapeHtml(pBest)}"></span>` : '')
-        + `<button type="button" class="ag-pg-more" data-pg-act="proj-move" data-pid="${escapeHtml(pid)}" title="${escapeHtml(tr('移至项目分组', 'Move to group'))}" aria-label="${escapeHtml(tr('移至项目分组', 'Move to group'))}">${dotsSvgIcon()}</button>`
-        + `<button type="button" class="ag-pg-pnew" data-pg-act="new-chat" data-pid="${escapeHtml(pid)}" title="${escapeHtml(tr('在该项目新建对话', 'New chat in project'))}" aria-label="${escapeHtml(tr('新建对话', 'New chat'))}">${plusSvgIcon()}</button>`
+        + (!isRawUuidProj ? `<button type="button" class="ag-pg-more" data-pg-act="proj-move" data-pid="${escapeHtml(pid)}" title="${escapeHtml(tr('移至项目分组', 'Move to group'))}" aria-label="${escapeHtml(tr('移至项目分组', 'Move to group'))}">${dotsSvgIcon()}</button>` : '')
+        + (!isRawUuidProj ? `<button type="button" class="ag-pg-pnew" data-pg-act="new-chat" data-pid="${escapeHtml(pid)}" title="${escapeHtml(tr('在该项目新建对话', 'New chat in project'))}" aria-label="${escapeHtml(tr('新建对话', 'New chat'))}">${plusSvgIcon()}</button>` : '')
         + `</div>${convsHtml}`;
     };
 
