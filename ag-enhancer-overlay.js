@@ -8021,7 +8021,8 @@
         sidebarRawTitleMap.set(id, reactTitle);
       }
 
-      if (sidebarUserRenamedIds.has(id) || !shouldAutoTranslateSidebarTitle(reactTitle)) {
+      const hasCustomAnnotationTitle = Boolean(cascadeSummaryMap.get(id)?.hasAnnotationTitle);
+      if (sidebarUserRenamedIds.has(id) || hasCustomAnnotationTitle || !shouldAutoTranslateSidebarTitle(reactTitle)) {
         if (domTitle !== reactTitle) {
           updateSingleTextSafely(span, reactTitle);
           appliedCount++;

@@ -1689,10 +1689,12 @@ function createSessionCatalogStore() {
         ? true
         : ((t && !projArchived) ? false : Boolean(prev?.archived));
 
+      const annotationTitle = String(t?.annotations?.title || '').trim();
       const snapTitle = String(sc?.title || '').trim();
       const isUsefulSnapTitle = Boolean(snapTitle && snapTitle !== id.slice(0, 8));
-      const trajTitle = String(t?.annotations?.title || t?.summary || '').trim();
-      const title = (isUsefulSnapTitle ? snapTitle : '') || trajTitle || prev?.title || snapTitle || id.slice(0, 8);
+      const trajSummary = String(t?.summary || '').trim();
+      // 官方/用户自定义的 annotations.title 优先于侧栏 DOM 快照，避免临时机翻污染远程端会话名
+      const title = annotationTitle || (isUsefulSnapTitle ? snapTitle : '') || trajSummary || prev?.title || snapTitle || id.slice(0, 8);
 
       const modMs = parseIsoTimestampMs(t?.lastModifiedTime);
       const scTimeMs = parseIsoTimestampMs(sc?.timeKey);

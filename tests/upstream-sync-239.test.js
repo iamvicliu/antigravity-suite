@@ -109,3 +109,13 @@ test('antigravity-hans-overlay: 2.39.0 词条、防误译边界与本地强约�
   assert.ok(!src.includes('["Turbo", "极速"]'));
   assert.ok(src.includes('[data-uri]'));
 });
+
+test('remote catalog & enhancer: 自定义英文 annotations.title 优先于侧栏快照且跳过 DOM 机翻', () => {
+  const catalogSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/remote/server/catalog.js'), 'utf8');
+  assert.match(catalogSrc, /const annotationTitle = String\(t\?\.annotations\?\.title \|\| ''\)\.trim\(\);/);
+  assert.match(catalogSrc, /const title = annotationTitle \|\| \(isUsefulSnapTitle \? snapTitle : ''\)/);
+
+  const enhancerSrc = fs.readFileSync(path.join(REPO_ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  assert.match(enhancerSrc, /const hasCustomAnnotationTitle = Boolean\(cascadeSummaryMap\.get\(id\)\?\.hasAnnotationTitle\);/);
+  assert.match(enhancerSrc, /if \(sidebarUserRenamedIds\.has\(id\) \|\| hasCustomAnnotationTitle \|\| !shouldAutoTranslateSidebarTitle\(reactTitle\)\)/);
+});
