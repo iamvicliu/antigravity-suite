@@ -19,7 +19,7 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 ### 1. 🇨🇳 Instant Chinese / English UI Toggle (Zero-Token Local Translation)
 
 - Automatically translates menus, dialogs, errors, Thinking blocks, and system-generated English chat titles using local cache — **zero model tokens consumed**.
-- In Chinese mode, **Auto-Persist Chinese Chat Titles** is enabled by default (toggleable in **`⚙️` → `🌐 Language & Appearance`**): system-generated English summaries are automatically translated and saved into conversation annotations so desktop titlebars, search, and mobile remote stay permanently synced in Chinese, while manually renamed titles are never overwritten.
+- In Chinese mode, **Auto-Persist Chinese Chat Titles** is enabled by default (toggleable in **`⚙️` → `🌐 Language & Appearance`**): system-generated English summaries are automatically translated and saved into official conversation titles so desktop titlebars, search, and mobile remote stay synced in Chinese, while manually renamed titles (including custom English titles) are never overwritten or auto-translated.
 - Keeps expanded Thinking blocks open during new messages.
 - Switch back anytime via **`⚙️` → `🌐 Language & Appearance` → `English`**, taking effect immediately without restarting.
 
@@ -52,7 +52,10 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 - **Scan and go, feels like a native app**: Scan the QR code under **`📱 Remote`** and add to your iOS/Android Home Screen for full-screen use, swipe between chats, one-tap copy for replies and code blocks, send images/files, and receive Web Push alerts with Home Screen badges (with optional content privacy hiding).
 - **Zero-lag multi-chat switching**: Direct millisecond connection on local Wi-Fi and fast encrypted routing outside; switch smoothly across long conversations without interrupting active desktop tasks.
 - **Tap real question & permission cards on mobile**: Answer single-select, multi-select, custom write-in questions, and permission prompts directly from your phone — standard prompts start collapsed as a compact bar so you can read the transcript first (preserving drafts across collapse/expand), while high-risk approvals expand by default with a manual collapse toggle — **even when your desktop window is open on a different conversation**.
-- **Complete workspace & conversation control**: Browse and reorder grouped projects (manual sort preserves full order, while standard browse auto-collapses empty projects to the bottom; projects inactive for 48 hours auto-collapse by default except active/running/waiting or manually expanded ones), create or edit multi-folder workspaces, and persist the last active remote conversation across restarts without snapping back to desktop focus; a unified **Remote Settings** entry in the bottom-right of the left sidebar consolidates System/Light/Dark appearance alongside 5 tabs (Appearance & Input, Display, Chat & Sidebar, Desktop Sync, Notifications & Channels) for configuring composer quick-chip visibility/rules and synced prompt libraries, input placeholder rules, send-key behavior, reading font density, per-device display overrides, and synced desktop automation (`autoCompact` / `autoAccept`); mobile uses a compact topbar (context & merged **Quota / Usage / Projects** drawer under the channel pill with source filtering, input/cache/output breakdown, daily/weekly/monthly usage trends, and a **Projects** tab backed by persistent per-project registration covering active, archived, and historical chats with time-range, archive-toggle, and expandable per-chat breakdown, plus swipe-safe scrolling), while iPad/tablet and desktop support independent left/right sidebar pinning (**Docked / Drawer** toggle with automatic anti-squeeze fallback); use each chat row's `⋯` menu (or long-press on mobile) to rename, pin/unpin, mark unread/read, copy conversation ID, archive with confirmation and restore from the archived view, or permanently delete after high-risk confirmation; includes project-filtered cross-project full-text search (`Cmd/Ctrl + K`), `/` slash-command & `@` context-mention autocomplete, **selection Quote follow-up** on assistant replies (attaching a per-conversation quote bar above the composer), **BTW Side Question** panel (or `/btw`), and **Subagents & Background Tasks countdown** drawer; preview files/code/pages, switch models & reasoning depth, **edit & resend or recall already-sent messages** (reverts conversation turns only by default to preserve local file edits, with two-step confirmation for optional file rollback), and send/edit/cancel queued messages (adaptive multi-column desktop/tablet view; `Enter` for newline, `Cmd/Ctrl + Enter` to send, customizable in Settings).
+- **Workspaces, projects & standalone chats**: Group and reorder projects (empty projects and projects inactive for 48 hours auto-collapse by default), create or edit multi-folder projects, start new chats directly inside Standalone Chats, view friendly names for scheduled automation runs, and access cloud chats seamlessly; mobile remembers your last active conversation across restarts without snapping back to desktop focus.
+- **File/media preview & edit/recall**: Preview documents, code, and web pages plus **stream audio and video directly** (with seek support); switch models and reasoning depth, **edit & resend or recall sent messages** (reverts conversation turns only by default to keep local file edits, with two-step confirmation for optional file rollback), and manage queued messages (adaptive multi-column tablet/desktop view with dockable sidebars; `Enter` for newline, `Cmd/Ctrl + Enter` to send, customizable in Settings).
+- **Quick follow-ups, search & task tracking**: Each chat row's `⋯` menu (or long-press on mobile) supports rename, pin, unread/read toggle, copy chat ID, archive/restore, and confirmed permanent delete; includes project-filtered cross-project full-text search (`Cmd/Ctrl + K`), `/` & `@` autocomplete, **selection Quote follow-up**, **BTW Side Question** (`/btw`), and a live **Subagents & Background Tasks countdown** drawer.
+- **Compact mobile topbar & unified Remote Settings**: Mobile merges context and **Quota / Usage / Projects** into a compact drawer (source filters, input/cache/output breakdown, daily/weekly/monthly trends, and persistent per-project totals including archived chats); the bottom-right sidebar entry opens unified **Remote Settings** (appearance, synced composer shortcuts, send-key & per-device display overrides, plus synced auto-compaction and Safe Auto-Accept switches).
 
 ### 4. ⚡ Composer Shortcuts & Prompt Optimization
 
@@ -71,8 +74,8 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 </p>
 
 - **Compact early before chats freeze**: Warns ahead of long-context slowdowns with a one-click **`⚡ /compact`** action and default idle auto-compaction (toggle anytime in **`⚙️` → `⚡ Chat & Efficiency`**).
-- **Quotas & telemetry at a glance**: Shows context usage, **Gemini 4 / Claude** 5-hour and weekly quota reset timers, live output speed, and estimated API cost by default, with **Token Stats / By Project / API Cost** views inside the Usage panel (persistently tracking active, archived, and historical conversations per project with range/source/archive filters and expandable per-chat details) — or switch to a minimal layout in **`⚙️` → `🌐 Language & Appearance`** (configure plans in **`⚙️` → `📊 Plan & Subscription`**).
-- **Strict safety boundaries**: Destructive commands are highlighted with red warning frames and blocked until you confirm; **even with Safe Auto-Accept enabled, high-risk commands, interactive question cards, and permission prompts are never clicked automatically**.
+- **Quotas & telemetry at a glance**: Shows context usage, **Gemini 4 & Claude / GPT** 5-hour and weekly quota reset timers (automatically falling back to weekly quota when the 5-hour window is disabled, with new models grouped into their shared pools), live output speed, and estimated API cost by default, with **Token Stats / By Project / API Cost** views inside the Usage panel (summarizing active, archived, and historical chats per project with range/source filters and expandable details) — or switch to a minimal layout in **`⚙️` → `🌐 Language & Appearance`** (configure plans in **`⚙️` → `📊 Plan & Subscription`**).
+- **Strict safety boundaries**: Destructive commands (such as recursive delete, forced git reset, sudo, or modifying/deleting password vault items) are highlighted with red warning frames and blocked until you confirm; **even with Safe Auto-Accept enabled, high-risk commands, interactive question cards, and permission prompts are never clicked automatically**.
 
 ### 6. 🧰 Handy Desktop Tools & One-Click Upgrade
 
@@ -86,8 +89,8 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 | **Auto folding** | **`⚙️` → `⚡ Chat & Efficiency`** | Enables **long message & code block folding** for older replies (latest stays open), synced with mobile |
 | **Floating message navigator** | Right edge of chat | Jump to top, bottom, or previous/next turn in one click |
 | **Inline document editing** | Preview sidebar `Edit` + `⌘S` | Edit Markdown specs or source files directly and refresh cleanly |
-| **File link right-click context menu** | Right-click file/folder links in chat | Preview decoded local paths, copy full path, folder path, or `path:line`, or reveal directly in Finder |
-| **Project groups & chat folders (dual toggles)** | Desktop sidebar / Mobile drawer / **`⚙️` → `Feature Modules`** | Both default OFF for a clean out-of-the-box UI (existing non-empty folders auto-preserved on upgrade) and sync across desktop & mobile: **Project Groups** organize projects with zero-indent collapsible headers; **Chat Folders** bookmark cross-project chats in a dedicated mobile tab, both backed by anti-wipe dual local backups |
+| **File link right-click context menu** | Right-click file/folder links in chat | Preview full decoded local path, grouped into **Reveal in Finder / Open with Default App** and **Copy File (paste directly into messaging apps) / Copy File Path** (includes `path:line` when line numbers are present) |
+| **Project groups & chat folders (dual toggles)** | Desktop sidebar / Mobile drawer / **`⚙️` → `🌐 Language & Appearance` → `Desktop Feature Toggles`** | Both default OFF for a clean out-of-the-box UI (existing non-empty folders auto-preserved on upgrade) and sync across desktop & mobile: **Project Groups** fold projects by category; **Chat Folders** bookmark cross-project chats in a dedicated mobile tab, both backed by anti-wipe dual local backups |
 | **Unified settings & themes** | Top-right **`⚙️`** | Centralized controls with 5 built-in themes synced to mobile |
 
 - **Zero-restart updates**: When GitHub has a new release, **`⚙️`** lights up a red dot — click **Update Now** (or run `ag-context-meter update`) to apply live (`git clone` installs only).
@@ -96,7 +99,7 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 
 ## 1-Minute Install (macOS)
 
-Compatible with **macOS** + **Google Antigravity (`2.32.x–2.36+`)** and **Node.js `22.4.0+`**.
+Compatible with **macOS** + **Google Antigravity (`2.32.x–2.39+`)** and **Node.js `22.4.0+`**.
 
 ```bash
 git clone https://github.com/iamvicliu/antigravity-suite.git ~/.local/share/antigravity-suite
@@ -133,8 +136,8 @@ ag-context-meter status
 
 ```bash
 # Step 1: Disable auto-loading and remove suite files
-ag-context-meter auto-off
-rm -f ~/Library/LaunchAgents/com.$(id -un).ag-live-helper.plist
+~/.local/bin/ag-context-meter auto-off 2>/dev/null || true
+rm -f ~/Library/LaunchAgents/com.$(id -un).ag-live-helper.plist ~/Library/Logs/antigravity-hans.log
 rm -rf ~/Applications/"Antigravity 增强启动器.app" ~/.local/bin/ag-context-meter ~/.local/share/antigravity-suite ~/.local/share/antigravity-context-viewer
 ```
 *(The launcher name `Antigravity 增强启动器.app` is preserved verbatim so deletion works cleanly if created.)*
@@ -148,9 +151,9 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 
 ## Security Principles
 
-- **Untouched official app**: All legacy bundle-patching and binary-patching code has been completely removed; enhancements mount strictly in memory without altering official binaries or Apple signatures, guarded by automated compliance tests.
+- **Untouched official app**: Enhancements mount strictly in memory at runtime without altering official binaries or Apple code signatures, guarded by automated compliance tests.
 - **Channel controls & rotating passcode**: Every remote request validates a 48-character random passcode (rotatable anytime in **`⚙️` → `📱 Remote`**); disabled channels refuse connections, browser tabs isolate state independently, and custom tunnel tokens stay strictly local.
-- **Local data & `$HOME` boundary**: Caches stay on your Mac; remote file browsing and editing are strictly confined to `$HOME` and registered workspaces, blocking system directories and sensitive folders (`.ssh`, `.gnupg`, `1Password`, `Antigravity.app`).
+- **Local settings & strict directory boundaries**: Preferences and translation caches stay on your Mac (when auto-translation is enabled, only English Thinking/title snippets are sent to Google Translate; disable it for zero external requests). Remote access is strictly read-only for file previews (confined to registered workspaces and session artifact folders, with new-project browsing confined to `$HOME`), while inline editing is desktop-sidebar only; system directories and sensitive folders (`.ssh`, `.gnupg`, `1Password`, `Antigravity.app`) are always blocked.
 
 ---
 
@@ -170,8 +173,8 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 <summary>🔧 Technical details, high-risk rules & Cloudflare custom domains</summary>
 
 - **Compaction & quota mechanics**: Context ring calibrates to the `512K` compaction budget, while composer alerts highlight at `240K / 328K` or cache drops with idle `/compact` support.
-- **Remote rendering & tunnels**: Supports safe GFM Markdown (`#L109` anchors, `Preview / Source / Refresh`), clickable `<agent-embed>` artifact links that open in the isolated HTML/SVG sandbox drawer (with theme sync and host-proxied Tailwind inlining for mobile networks), 3-tier `Orchestrator` model picker (`Extra High` reasoning), right-edge message rail, bottom auto-collapse for empty projects (excluding archived conversations), and multi-folder project management. For self-hosted Cloudflare tunnels or reverse-proxied external custom domains, enable tokenless External Hosted mode (requires no built-in `cloudflared` or tunnel token) or map **Public Hostname** to `http://127.0.0.1:18765` (if QR lands on `*.cloudflareaccess.com` or `/#/NoAuth`, switch back to the no-login Quick Tunnel).
-- **High-risk interception list**: Flags `rm -rf`, `git reset --hard`, `git clean -f`, `git push`, `sudo`, `kill -9`, `DROP/DELETE`, and `op item`.
+- **Remote rendering & tunnels**: Supports safe GFM Markdown (`#L109` anchors, `Preview / Source / Refresh`), clickable `<agent-embed>` artifact links that open in the isolated HTML/SVG sandbox drawer (with theme sync and host-proxied Tailwind inlining for mobile networks), HTTP Range audio/video streaming, 3-tier `Orchestrator` model picker (`Extra High` reasoning), right-edge message rail, bottom auto-collapse for empty projects (excluding archived conversations), and multi-folder project management. For self-hosted Cloudflare tunnels or reverse-proxied external custom domains, enable tokenless External Hosted mode (requires no built-in `cloudflared` or tunnel token) or map **Public Hostname** to `http://127.0.0.1:18765` (if QR lands on `*.cloudflareaccess.com` or `/#/NoAuth`, switch back to the no-login Quick Tunnel).
+- **High-risk interception list**: Flags `rm -rf`, `git reset --hard`, `git clean -f`, `git push`, `sudo`, `kill -9`, `DROP/DELETE`, and `op item delete/edit/create`.
 - **External lock wait-queue & auto-resume (optional)**: Disabled by default until configured; when `lockWaitQueue` (or `AG_LOCK_WAITQ_ENABLED=1`, `AG_LOCKS_DIR`, `AG_WAITQ_DIR`) is set, the remote host watches `.lock` releases, enforces global FIFO and idle-session gates, auto-resumes queued conversations, and surfaces a topbar Queue drawer with push alerts.
 - **Tests**: Run `npm run test:suite` to verify all unit, UI, privacy, and Google compliance gates.
 
@@ -181,4 +184,4 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 
 Thanks to core contributors **[@hubo1989](https://github.com/hubo1989)** (QR pairing, 4-channel remote gating, Cloudflare tunnel integration, settings unification & `v2.32+` compatibility) and **[@Shens](https://github.com/Shens)** (remote UX & performance, multi-project lossless history, queued messages, interactive approvals, macOS daemon & Node manager compatibility).
 
-For upstream acknowledgements and troubleshooting details, see **[Simplified Chinese README](../README.md)**. Released under the [MIT License](../LICENSE).
+This is an independent open-source community enhancement suite and is not affiliated with Google or the official Antigravity team. For upstream acknowledgements and troubleshooting details, see **[Simplified Chinese README](../README.md)**. Released under the [MIT License](../LICENSE).

@@ -33450,7 +33450,7 @@ test('长消息、长 Markdown 与长代码块折叠：设置同步、桌面端�
     'src/renderer/main.js 应兼容单值 stepIndex 并阻断旧步 scan 覆盖');
 
   for (const [docPath, tokens] of [
-    [path.join(ROOT, 'README.md'), ['右键复制文件路径', '长消息与代码块折叠']],
+    [path.join(ROOT, 'README.md'), ['右键文件快捷菜单', '长消息与代码块折叠']],
     [path.join(ROOT, 'docs', 'README.en.md'), ['right-click context menu', 'long message & code block folding']],
     [path.join(ROOT, 'docs', 'README.ja.md'), ['右クリックメニュー', '長文＆コードブロック折りたたみ']],
     [path.join(ROOT, 'docs', 'README.ko.md'), ['우클릭 메뉴', '긴 메시지·코드 블록 접기']],
