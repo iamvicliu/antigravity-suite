@@ -87,7 +87,7 @@
 | **长消息与代码块折叠** | **`⚙️` → `⚡ 对话与效率`** | 超长代码块与历史长回复自动折叠（最新回复保持展开），双端同步 |
 | **悬浮消息导航** | 对话区右侧悬浮条 | 一键回顶部、到底部或跳到上一轮 / 下一轮 |
 | **文档原地改保存** | 右侧预览栏 `编辑` + `⌘S` | 看 `.md` 方案或代码时直接修改保存，点 **`完成`** 立刻刷新 |
-| **右键复制文件路径** | 右键聊天区文件/文件夹链接 | 顶部预览解码后的本地路径，一键复制完整路径、所在文件夹路径、含行号路径，或在访达（Finder）中直接定位显示 |
+| **右键文件快捷菜单** | 右键聊天区文件/文件夹链接 | 顶部预览解码后的本地路径，按功能分组提供「在 Finder 中显示 / 用系统默认软件打开」与「复制文件（可直接粘贴发微信/飞书）/ 复制文件路径（带行号自动附含行号路径）」 |
 | **项目分组管理与对话文件夹（双开关）** | 桌面端左侧栏 / 远程抽屉 / **`⚙️` → `功能模块开关`** | 两项均默认关闭按需开启（已有非空文件夹的老用户自动保留开启），可单开或全开且双端实时同步：`项目分组` 按业务/主体归组折叠项目（远程「项目」零缩进分组头），`对话文件夹` 跨项目收藏重点对话（远程独立「文件夹」分页），均内置防误清空与本地双备份 |
 | **统一设置与配色** | 右上角 **`⚙️`** | 所有开关集中管理，内置 5 套主题配色，深浅外观自动联动手机端 |
 
@@ -97,7 +97,7 @@
 
 ## 二、1 分钟安装（二选一）
 
-适用于 **macOS + Google Antigravity（兼容 `2.32.x ～ 2.36+`）**。
+适用于 **macOS + Google Antigravity（兼容 `2.32.x ～ 2.39+`）**。
 
 ### 方式 1：复制一句话发给你的 AI 助手（最省心）
 
@@ -247,7 +247,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 | **[elviscjn-cjn/antigravity-context-viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer)** | [@elviscjn-cjn](https://github.com/elviscjn-cjn)、[@Jia131313](https://github.com/Jia131313)、[@Azreal2021](https://github.com/Azreal2021)、[@MoiraToki](https://github.com/MoiraToki)、[@nocoo](https://github.com/nocoo) | 基础框架、顶部上下文圆环看板、Token 与热力图统计、费用估算与双周期配额 |
 | **[akelabs/antigravity-pulse](https://github.com/akelabs/antigravity-pulse)** | [@akelabs](https://github.com/akelabs) | 输入框底部状态条：输出速率、缓存命中与窗口倒计时 |
 | **[n2ns/antigravity-panel](https://github.com/n2ns/antigravity-panel)** | [@n2ns](https://github.com/n2ns) | 模型额度监控、安全自动确认与缓存体积监控思路 |
-| **[yiheng8023/antigravity-chinese](https://github.com/yiheng8023/antigravity-chinese)** | [@yiheng8023](https://github.com/yiheng8023) | 适配 `2.32+ ～ 2.36+` 的中文词条与动态翻译规则 |
+| **[yiheng8023/antigravity-chinese](https://github.com/yiheng8023/antigravity-chinese)** | [@yiheng8023](https://github.com/yiheng8023) | 适配 `2.32+ ～ 2.39+` 的中文词条、防误译保护与动态翻译规则 |
 | **[wycocoyu/agy-context-dashboard](https://github.com/wycocoyu/agy-context-dashboard)** | [@wycocoyu](https://github.com/wycocoyu) | 轻量状态栏排布与存活进程凭证校验思路 |
 | **[oil-oil/agy-fast-io](https://github.com/oil-oil/agy-fast-io)** | [@oil-oil](https://github.com/oil-oil) | 桌面端 Fast IO 提速规则规范 |
 

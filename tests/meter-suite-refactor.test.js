@@ -32259,20 +32259,22 @@ test('需求 40: 聊天区本地文件/文件夹超链接右键菜单、路径�
       assert.ok(menuTop >= 10 && menuTop < 750, `菜单垂直位置 (${menuTop}) 应自动防溢出`);
 
       const itemLabels = menu.querySelectorAll('.ag-fctx-item').map((b) => b.getAttribute('data-fctx-action'));
-      assert.deepEqual(itemLabels, ['copy-path', 'copy-folder', 'copy-line-path', 'copy-file', 'reveal-finder']);
+      assert.deepEqual(itemLabels, ['reveal-finder', 'open-default', 'copy-file', 'copy-path', 'copy-line-path']);
 
       // 切换英文界面时菜单文案同步切换
       env.win.dispatchEvent({ type: 'ag-suite-prefs-changed', detail: { locale: 'en', hansCode: 'en', capsuleLang: 'en' } });
-      assert.equal(menu.querySelector('[data-fctx-action="copy-path"] .ag-fctx-item-label')?.textContent, 'Copy Path');
-      assert.equal(menu.querySelector('[data-fctx-action="copy-folder"] .ag-fctx-item-label')?.textContent, 'Copy Folder Path');
-      assert.equal(menu.querySelector('[data-fctx-action="copy-line-path"] .ag-fctx-item-label')?.textContent, 'Copy Path with Line');
-      assert.equal(menu.querySelector('[data-fctx-action="copy-file"] .ag-fctx-item-label')?.textContent, 'Copy File');
       assert.equal(menu.querySelector('[data-fctx-action="reveal-finder"] .ag-fctx-item-label')?.textContent, 'Reveal in Finder');
+      assert.equal(menu.querySelector('[data-fctx-action="open-default"] .ag-fctx-item-label')?.textContent, 'Open with Default App');
+      assert.equal(menu.querySelector('[data-fctx-action="copy-file"] .ag-fctx-item-label')?.textContent, 'Copy File');
+      assert.equal(menu.querySelector('[data-fctx-action="copy-path"] .ag-fctx-item-label')?.textContent, 'Copy File Path');
+      assert.equal(menu.querySelector('[data-fctx-action="copy-line-path"] .ag-fctx-item-label')?.textContent, 'Copy Path with Line');
 
-      // 切回中文并验证 3 项复制 + Toast（含无快捷栏回退 Toast）
+      // 切回中文并验证文案 + Toast（含无快捷栏回退 Toast）
       env.win.dispatchEvent({ type: 'ag-suite-prefs-changed', detail: { locale: 'zh-CN', hansCode: 'zh', capsuleLang: 'zh' } });
-      assert.equal(menu.querySelector('[data-fctx-action="copy-path"] .ag-fctx-item-label')?.textContent, '复制路径');
+      assert.equal(menu.querySelector('[data-fctx-action="reveal-finder"] .ag-fctx-item-label')?.textContent, '在 Finder 中显示');
+      assert.equal(menu.querySelector('[data-fctx-action="open-default"] .ag-fctx-item-label')?.textContent, '用系统默认软件打开');
       assert.equal(menu.querySelector('[data-fctx-action="copy-file"] .ag-fctx-item-label')?.textContent, '复制文件');
+      assert.equal(menu.querySelector('[data-fctx-action="copy-path"] .ag-fctx-item-label')?.textContent, '复制文件路径');
 
       menu.querySelector('[data-fctx-action="copy-line-path"]').click();
       await new Promise((r) => setTimeout(r, 20));
@@ -32301,7 +32303,7 @@ test('需求 40: 聊天区本地文件/文件夹超链接右键菜单、路径�
       const fallbackToast = env.doc.getElementById('ag-file-ctx-toast');
       assert.ok(fallbackToast && !fallbackToast.hidden && (fallbackToast.textContent || '').includes('已复制路径'), '无快捷栏时应弹出独立浮动 Toast 提示');
 
-      // 无行号目录胶囊：不应显示「复制含行号路径」，且复制所在文件夹直接复制目录本身
+      // 无行号目录胶囊：不应显示「复制含行号路径」与已精简掉的「复制所在文件夹路径」
       env.doc.dispatchEvent({
         type: 'contextmenu',
         target: dirPill,
@@ -32312,11 +32314,12 @@ test('需求 40: 聊天区本地文件/文件夹超链接右键菜单、路径�
         stopImmediatePropagation() {}
       });
       assert.equal(menu.querySelector('[data-fctx-action="copy-line-path"]'), null, '无行号时不应显示复制含行号路径');
-      menu.querySelector('[data-fctx-action="copy-folder"]').click();
+      assert.equal(menu.querySelector('[data-fctx-action="copy-folder"]'), null, '应精简移除复制所在文件夹路径');
+      menu.querySelector('[data-fctx-action="copy-path"]').click();
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(copiedTexts.at(-1), '/Users/me/Github/extension-manager-mv3');
 
-      // 无结尾斜杠的真实存在目录，通过 /stat-local-path 自动识别为目录并直接复制自身
+      // 无结尾斜杠的真实存在目录，点击复制文件路径正确复制目录路径
       env.doc.dispatchEvent({
         type: 'contextmenu',
         target: noSlashRealDirPill,
@@ -32327,7 +32330,7 @@ test('需求 40: 聊天区本地文件/文件夹超链接右键菜单、路径�
         stopImmediatePropagation() {}
       });
       await new Promise((r) => setTimeout(r, 30));
-      menu.querySelector('[data-fctx-action="copy-folder"]').click();
+      menu.querySelector('[data-fctx-action="copy-path"]').click();
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(copiedTexts.at(-1), path.resolve(subDir));
 

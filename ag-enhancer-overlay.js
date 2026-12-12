@@ -8751,7 +8751,8 @@
     copyFile: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>',
     copyFolder: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>',
     copyLine: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="9" x2="20" y2="9"></line><line x1="4" y1="15" x2="20" y2="15"></line><line x1="10" y1="3" x2="8" y2="21"></line><line x1="16" y1="3" x2="14" y2="21"></line></svg>',
-    revealFinder: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>'
+    revealFinder: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>',
+    openDefault: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>'
   };
   const FILE_CTX_CHAT_ROOT_SEL = '[data-testid="autoscroll-viewport"], [data-testid="agent-response"], [data-testid="user-message"], [data-markdown-root]';
   const FILE_CTX_EXCLUDE_SEL = `#${QUICK_BAR_ID}, #${CHAT_NAV_ID}, #${METER_HOST_ID}, #${FILE_EDITOR_CONTROLS_ID}, #${FILE_EDITOR_WRAP_ID}, #${FILE_CTX_MENU_ID}, #${TRANSCRIPT_SEARCH_MODAL_ID}, #${NATIVE_SEARCH_PANEL_ID}, #${INLINE_EDIT_BOX_ID}, #ag-sidebar-folders-section, #ag-folder-action-menu, #ag-folder-picker-popover, #ag-folder-modal-backdrop, [data-ag-enhancer], .ag-fold-bar, [data-ag-fold-ui="1"], .surface-composer, [data-testid="conversation-row-sidebar"], [data-testid="conversation-list-sidebar"], [data-testid="settings-sidebar"], .settings-modal-backdrop, [aria-label="File Viewer header"], [aria-label="文件查看器标题栏"], [data-testid="quote-scope-pill"]`;
@@ -8995,6 +8996,28 @@
     return res || { ok: false, error: errText };
   }
 
+  async function openLocalPathWithDefaultApp(localPath, opts = {}) {
+    const clean = String(localPath || '').trim();
+    if (!clean) return { ok: false, error: '无效的本地路径' };
+    const dryRun = Boolean(opts && opts.dryRun);
+    const res = await postToLiveHost('/open-local-file', { path: clean, dryRun });
+    if (res && res.ok) {
+      if (!dryRun) {
+        const shortName = formatShortToastPath(clean);
+        notifyEnhancerToast(tr(`已用系统默认软件打开：${shortName}`, `Opened with default app: ${shortName}`));
+      }
+      return res;
+    }
+    const errText = res?.error || tr('本地桥接服务未连接', 'Local bridge offline');
+    if (!dryRun) {
+      notifyEnhancerToast(
+        tr(`无法打开文件：${errText}`, `Failed to open: ${errText}`),
+        { isError: true }
+      );
+    }
+    return res || { ok: false, error: errText };
+  }
+
   async function revealLocalPathInFinder(localPath, opts = {}) {
     const clean = String(localPath || '').trim();
     if (!clean) return { ok: false, error: '无效的本地路径' };
@@ -9068,6 +9091,10 @@
       const res = await copyLocalFileToClipboard(info.path);
       return Boolean(res && res.ok);
     }
+    if (actionId === 'open-default') {
+      const res = await openLocalPathWithDefaultApp(info.path);
+      return Boolean(res && res.ok);
+    }
     if (actionId === 'reveal-finder') {
       const res = await revealLocalPathInFinder(info.path);
       return Boolean(res && res.ok);
@@ -9126,43 +9153,7 @@
     const listEl = document.createElement('div');
     listEl.className = 'ag-fctx-list';
 
-    const resolvedFolder = resolveFolderCopyPathForInfo(info);
-    const items = [
-      {
-        id: 'copy-path',
-        icon: FILE_CTX_ICONS.copyPath,
-        label: tr('复制路径', 'Copy Path'),
-        hint: '',
-        title: info.path
-      },
-      {
-        id: 'copy-folder',
-        icon: FILE_CTX_ICONS.copyFolder,
-        label: tr('复制所在文件夹路径', 'Copy Folder Path'),
-        hint: '',
-        title: resolvedFolder
-      }
-    ];
-    if (info.pathWithLine) {
-      items.push({
-        id: 'copy-line-path',
-        icon: FILE_CTX_ICONS.copyLine,
-        label: tr('复制含行号路径', 'Copy Path with Line'),
-        hint: `:${info.lineSuffix}`,
-        title: info.pathWithLine
-      });
-    }
-
     const canReveal = Boolean(window.__AGContextMeterLive?.port && window.__AGContextMeterLive?.token);
-    if (canReveal) {
-      items.push({
-        id: 'copy-file',
-        icon: FILE_CTX_ICONS.copyFile,
-        label: tr('复制文件', 'Copy File'),
-        hint: '',
-        title: info.path
-      });
-    }
     const isMac = typeof navigator === 'undefined' || !/win|linux/i.test(String(navigator.platform || navigator.userAgent || ''));
     const appendMenuButton = (item) => {
       const btn = document.createElement('button');
@@ -9198,12 +9189,8 @@
       listEl.appendChild(btn);
     };
 
-    for (const item of items) appendMenuButton(item);
+    // 第一组：打开与定位（在 Finder 中显示 → 用系统默认软件打开）
     if (canReveal) {
-      const sep = document.createElement('div');
-      sep.className = 'ag-fctx-sep';
-      sep.setAttribute('role', 'separator');
-      listEl.appendChild(sep);
       appendMenuButton({
         id: 'reveal-finder',
         icon: FILE_CTX_ICONS.revealFinder,
@@ -9213,7 +9200,47 @@
         hint: '',
         title: info.path
       });
+      appendMenuButton({
+        id: 'open-default',
+        icon: FILE_CTX_ICONS.openDefault,
+        label: tr('用系统默认软件打开', 'Open with Default App'),
+        hint: '',
+        title: info.path
+      });
+      const sep = document.createElement('div');
+      sep.className = 'ag-fctx-sep';
+      sep.setAttribute('role', 'separator');
+      listEl.appendChild(sep);
     }
+
+    // 第二组：复制（复制文件 → 复制文件路径，带行号时附复制含行号路径）
+    const copyItems = [];
+    if (canReveal) {
+      copyItems.push({
+        id: 'copy-file',
+        icon: FILE_CTX_ICONS.copyFile,
+        label: tr('复制文件', 'Copy File'),
+        hint: '',
+        title: info.path
+      });
+    }
+    copyItems.push({
+      id: 'copy-path',
+      icon: FILE_CTX_ICONS.copyPath,
+      label: tr('复制文件路径', 'Copy File Path'),
+      hint: '',
+      title: info.path
+    });
+    if (info.pathWithLine) {
+      copyItems.push({
+        id: 'copy-line-path',
+        icon: FILE_CTX_ICONS.copyLine,
+        label: tr('复制含行号路径', 'Copy Path with Line'),
+        hint: `:${info.lineSuffix}`,
+        title: info.pathWithLine
+      });
+    }
+    for (const item of copyItems) appendMenuButton(item);
 
     menu.appendChild(listEl);
   }

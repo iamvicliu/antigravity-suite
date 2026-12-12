@@ -57,6 +57,7 @@ const ALLOWED_ROUTES = [
   '/write-local-file',
   '/stat-local-path',
   '/reveal-local-path',
+  '/open-local-file',
   '/copy-local-file',
   '/open-external-url',
   '/remote-info',
@@ -1209,6 +1210,40 @@ async function startEmbeddedLiveBridge(options = {}) {
           execFile(cmd, args, execOpts, (err) => {
             if (err) {
               res.end(JSON.stringify({ ok: false, error: err.message || '打开系统文件管理器失败' }));
+              return;
+            }
+            res.end(JSON.stringify({ ok: true, path: safePath }));
+          });
+          return;
+        }
+        if (req.url === '/open-local-file') {
+          const safePath = resolveSafeLocalPath(request?.path);
+          res.setHeader('Content-Type', 'application/json');
+          if (!safePath) {
+            res.end(JSON.stringify({ ok: false, error: '路径格式不合法' }));
+            return;
+          }
+          if (!fs.existsSync(safePath)) {
+            res.end(JSON.stringify({ ok: false, notFound: true, error: '目标文件或文件夹不存在（可能已被移动或删除）' }));
+            return;
+          }
+          if (request?.dryRun === true) {
+            res.end(JSON.stringify({ ok: true, path: safePath, dryRun: true }));
+            return;
+          }
+          const execOpts = { timeout: 5000 };
+          let cmd = '';
+          let args = [safePath];
+          if (process.platform === 'darwin') {
+            cmd = '/usr/bin/open';
+          } else if (process.platform === 'win32') {
+            cmd = 'explorer.exe';
+          } else {
+            cmd = 'xdg-open';
+          }
+          execFile(cmd, args, execOpts, (err) => {
+            if (err) {
+              res.end(JSON.stringify({ ok: false, error: err.message || '使用系统默认软件打开失败' }));
               return;
             }
             res.end(JSON.stringify({ ok: true, path: safePath }));
