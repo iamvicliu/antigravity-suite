@@ -1058,7 +1058,7 @@ function resolveCollectorContextLimits(modelStr, modelId, mergedConfigs, capabil
   if (!physicalMaxTokens) {
     if (upper.includes('GPT_OSS') || upper.includes('GPT-OSS') || upper.includes('120B')) physicalMaxTokens = 131072;
     else if (upper.includes('CLAUDE') || upper.includes('OPUS') || upper.includes('SONNET')) physicalMaxTokens = /5[._-]5|M40[0-5]/.test(upper) ? 1000000 : 200000;
-    else if (upper.includes('GEMINI') || upper.includes('NEON') || upper.includes('CARBON') || upper.includes('ARGON') || upper.includes('HYDROGEN') || upper.includes('ORCHESTRATOR') || upper.includes('FLASH') || /M41[789]|M427|M43[78]|M52[5-8]|M53[2-7]|M667|M669|M681|M31[89]|M320/.test(upper)) physicalMaxTokens = 1048576;
+    else if (upper.includes('GEMINI') || upper.includes('NEON') || upper.includes('CARBON') || upper.includes('ARGON') || upper.includes('HYDROGEN') || upper.includes('ORCHESTRATOR') || upper.includes('FLASH') || /M41[789]|M427|M43[78]|M52[5-9]|M53[0-7]|M578|M66[7-9]|M670|M681|M31[89]|M32[0-2]/.test(upper)) physicalMaxTokens = 1048576;
     else if (combined) physicalMaxTokens = 256000;
   }
 

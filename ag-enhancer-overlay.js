@@ -1028,6 +1028,7 @@
 
   function resolveProtoFraction(obj) {
     if (!obj || typeof obj !== 'object') return null;
+    if (obj.disabled === true) return null;
     if (typeof obj.remainingFraction === 'number' && Number.isFinite(obj.remainingFraction)) {
       return Math.max(0, Math.min(1, obj.remainingFraction));
     }
@@ -1077,6 +1078,8 @@
     const pickTighter = (existing, incoming) => {
       if (!existing) return incoming;
       if (!incoming) return existing;
+      if (existing.disabled && !incoming.disabled) return incoming;
+      if (!existing.disabled && incoming.disabled) return existing;
       if (typeof incoming.remainingFraction === 'number') {
         if (existing.remainingFraction === null || existing.remainingFraction === undefined || incoming.remainingFraction < existing.remainingFraction) {
           return incoming;
@@ -1108,12 +1111,15 @@
         if (!b || typeof b !== 'object') continue;
         const win = String(b.window || '').toLowerCase();
         const bid = String(b.bucketId || '').toLowerCase();
-        const frac = resolveProtoFraction(b);
+        const isDisabled = b.disabled === true;
+        const frac = isDisabled ? null : resolveProtoFraction(b);
         const resetTime = b.resetTime || null;
-        if (frac === null && !resetTime) continue;
+        if (!isDisabled && frac === null && !resetTime) continue;
 
-        const bucketInfo = { remainingFraction: frac, resetTime };
-        grpTightest = pickTighter(grpTightest, bucketInfo);
+        const bucketInfo = { remainingFraction: frac, resetTime, disabled: isDisabled };
+        if (!isDisabled) {
+          grpTightest = pickTighter(grpTightest, bucketInfo);
+        }
         if (win === '5h' || bid.includes('5h')) {
           grpFiveHour = pickTighter(grpFiveHour, bucketInfo);
           result[targetKey].fiveHour = pickTighter(result[targetKey].fiveHour, bucketInfo);
@@ -1142,8 +1148,11 @@
     const weekly = summaryItem?.weekly || null;
     if (!configPool && !fiveHour && !weekly) return null;
 
-    // 顶栏胶囊与池主指标取各有效窗口中剩余比例最低（最紧）的值
-    const candidates = [fiveHour, weekly, configPool].filter(
+    const fiveHourDisabled = Boolean(fiveHour?.disabled);
+    // 顶栏胶囊与池主指标取各有效（未 disabled）窗口中剩余比例最低（最紧）的值
+    const activeFiveHour = fiveHourDisabled ? null : fiveHour;
+    const activeWeekly = weekly?.disabled ? null : weekly;
+    const candidates = [activeFiveHour, activeWeekly, configPool].filter(
       (item) => item && typeof item.remainingFraction === 'number' && Number.isFinite(item.remainingFraction)
     );
     let tightest = null;
@@ -1156,7 +1165,7 @@
     const remainingFraction = tightest
       ? tightest.remainingFraction
       : (configPool?.remainingFraction ?? null);
-    const resetTime = tightest?.resetTime || fiveHour?.resetTime || weekly?.resetTime || configPool?.resetTime || null;
+    const resetTime = tightest?.resetTime || activeFiveHour?.resetTime || activeWeekly?.resetTime || configPool?.resetTime || null;
     const sampleLabel = configPool?.sampleLabel || fallbackLabel;
 
     return {
@@ -1164,7 +1173,8 @@
       resetTime,
       sampleLabel,
       fiveHour,
-      weekly
+      weekly,
+      fiveHourDisabled
     };
   }
 
@@ -2838,6 +2848,16 @@
 
     const renderWindowRow = (label, bucket) => {
       if (!bucket) return '';
+      if (bucket.disabled) {
+        return `
+        <div class="ag-qp-subrow" style="opacity:0.62">
+          <div class="ag-qp-subhead">
+            <span class="ag-qp-sublabel">${escapeHtml(label)}</span>
+            <span class="ag-qp-subpct" style="color:var(--ag-text-muted,#8e8e93)">${escapeHtml(tr('已由周限额接管', 'Paused (weekly active)'))}</span>
+          </div>
+        </div>
+      `;
+      }
       const bFrac = bucket.remainingFraction;
       const bPctInt = typeof bFrac === 'number' ? Math.max(0, Math.min(100, bFrac * 100)) : 0;
       const bColor = getQuotaColor(bFrac);
@@ -3053,9 +3073,9 @@
     const formatPoolTooltip = (label, pool, fallbackFrac) => {
       const hasDual = Boolean(pool?.fiveHour || pool?.weekly);
       if (hasDual) {
-        const s5 = pool?.fiveHour ? `5h ${formatPctOne(pool.fiveHour.remainingFraction)}` : '';
-        const sw = pool?.weekly ? `${tr('周', 'Wk')} ${formatPctOne(pool.weekly.remainingFraction)}` : '';
-        const detail = [s5, sw].filter(Boolean).join(' · ');
+        const s5 = pool?.fiveHour && !pool.fiveHour.disabled ? `5h ${formatPctOne(pool.fiveHour.remainingFraction)}` : '';
+        const sw = pool?.weekly && !pool.weekly.disabled ? `${tr('周', 'Wk')} ${formatPctOne(pool.weekly.remainingFraction)}` : '';
+        const detail = [s5, sw].filter(Boolean).join(' · ') || formatPctOne(fallbackFrac);
         const tightReset = pool?.resetTime ? formatResetCountdownZh(pool.resetTime) : tr('未知', 'Unknown');
         return `${label}: ${detail}（${tightReset}）`;
       }

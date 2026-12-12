@@ -38285,7 +38285,7 @@ test('Antigravity 2.36 系统原生右键菜单纯内存汉化与回退保护回
   const copySub = [...rConvo.menu].find(x => x.id === 'copy');
   assert.deepEqual([...copySub.submenu].map(x => x.label), ['对话名称', '对话 ID']);
   const forkSub = [...rConvo.menu].find(x => x.id === 'fork');
-  assert.deepEqual([...forkSub.submenu].map(x => x.label), ['在当前工作区派生']);
+  assert.deepEqual([...forkSub.submenu].map(x => x.label), ['在当前工作区分叉会话']);
   const splitSub = [...rConvo.menu].find(x => x.id === 'split');
   assert.deepEqual([...splitSub.submenu].map(x => x.label), ['向右拆分']);
   assert.ok(clickedIds.includes('convo-new-group'));

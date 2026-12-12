@@ -44,6 +44,8 @@
     'm527': 'Gemini 4 Hydrogen (Low)',
     'model_placeholder_m528': 'Gemini 4 Hydrogen (XHigh)',
     'm528': 'Gemini 4 Hydrogen (XHigh)',
+    'model_placeholder_m529': 'Gemini 4 Hydrogen',
+    'm529': 'Gemini 4 Hydrogen',
     'model_placeholder_m532': 'Gemini 4 Neon (High)',
     'placeholder-m532': 'Gemini 4 Neon (High)',
     'm532': 'Gemini 4 Neon (High)',
@@ -159,10 +161,10 @@
 
   function getSharedQuotaGroupKey(raw, extraHint = '') {
     const pk = getModelPoolKey(raw, extraHint);
-    if (pk === 'gemini-4-neon' || pk === 'gemini-4-hydrogen' || pk === 'gemini-3.8-flash') return 'shared_gemini_main';
+    if (pk === 'gemini-4-neon' || pk === 'gemini-4-hydrogen' || pk === 'gemini-3.8-flash' || pk === 'gemini-4-argon' || pk === 'gemini-4-carbon') {
+      return 'shared_gemini_main';
+    }
     if (pk === 'claude-opus-5-5' || pk === 'claude-sonnet-5-5' || pk === 'gpt-oss-120b') return 'shared_3p_pool';
-    if (pk === 'gemini-4-argon') return 'shared_gemini_argon';
-    if (pk === 'gemini-4-carbon') return 'shared_gemini_carbon';
     return pk && pk !== 'unknown' ? `shared_${pk}` : 'unknown';
   }
 
@@ -292,7 +294,7 @@
         isResetPassed: true
       };
     }
-    const totalSec = Math.ceil(diffMs / 1000);
+    const totalSec = Math.floor(diffMs / 1000);
     const days = Math.floor(totalSec / 86400);
     const hours = Math.floor((totalSec % 86400) / 3600);
     const mins = Math.floor((totalSec % 3600) / 60);
@@ -313,7 +315,7 @@
     };
   }
 
-  const DECORATIVE_BADGE_TAG_RE = /^(new|beta|preview|alpha|experimental|recommended|最新|预览|預覽|推荐|推薦|新增)$/i;
+  const DECORATIVE_BADGE_TAG_RE = /^(new|beta|preview|alpha|experimental|recommended|hot|updated|fast|最新|预览|預覽|推荐|推薦|新增|热门|熱門|已更新)$/i;
 
   function isDecorativeBadgeTagTitle(tagTitle) {
     return DECORATIVE_BADGE_TAG_RE.test(String(tagTitle || '').trim());
@@ -475,11 +477,11 @@
     const qi = matched.quotaInfo || {};
     const parsed = parseQuotaFraction(qi, { unavailable: avail.noPermission, schemaKind: 'codeium_quota_info' });
     const poolNames = {
-      'gemini-4-argon': 'Gemini 4 Argon 配额池（周限额）',
-      'gemini-4-neon': 'Gemini 4 Neon / Hydrogen / 3.8 Flash 共享池',
-      'gemini-4-hydrogen': 'Gemini 4 Hydrogen / 3.8 Flash 共享池',
-      'gemini-3.8-flash': 'Gemini 3.8 Flash / Hydrogen 共享池',
-      'gemini-4-carbon': 'Gemini 4 Carbon 配额池',
+      'gemini-4-argon': 'Gemini 4 Argon / Gemini 共享池',
+      'gemini-4-neon': 'Gemini 4 Neon / Gemini 共享池',
+      'gemini-4-hydrogen': 'Gemini 4 Hydrogen / Gemini 共享池',
+      'gemini-3.8-flash': 'Gemini 3.8 Flash / Gemini 共享池',
+      'gemini-4-carbon': 'Gemini 4 Carbon / Gemini 共享池',
       'claude-opus-5-5': 'Claude / GPT-OSS 第三方共享池',
       'claude-sonnet-5-5': 'Claude / GPT-OSS 第三方共享池',
       'gpt-oss-120b': 'Claude / GPT-OSS 第三方共享池'
@@ -549,6 +551,23 @@
 
     // 2. 模型或额度池耗尽 (Quota Exhausted)
     const canceledMatch = /(?:\bcontext cancel(?:l)?ed\b|\buser cancel(?:l)?ed\b|request was aborted|AbortError)/i.test(error);
+    const rolling5hMatch = /(?:rolling\s*5[- ]?hour\s*(?:usage\s*)?limit|5\s*小时滚动限额)/i.test(error);
+    if (rolling5hMatch) {
+      const resetTimeZh = modelQuota?.resetTime ? formatResetTimeZh(modelQuota.resetTime) : null;
+      const poolName = modelQuota?.poolName || (currentModel ? `${currentModel} 专属配额` : '模型配额');
+      return {
+        kind: 'quota_exhausted',
+        title: '5 小时限额已达上限',
+        badgeText: '5H 限额',
+        detail: `${poolName}触发 5 小时滚动限额${resetTimeZh ? `，预计 ${resetTimeZh} 重置` : ''}。可稍后重试或切换其他可用模型`,
+        serviceLimit: null,
+        retryAfterSec: null,
+        resetTime: modelQuota?.resetTime || null,
+        resetTimeZh,
+        modelOrPool: poolName,
+        diagnostic
+      };
+    }
     const explicitQuotaMatch = /(?:quota\s*(?:exceeded|reached|limit|exhausted)|out\s+of\s+quota|exhausted.*(?:capacity|quota)|resource_exhausted.*(?:quota|capacity|billing)|free\s+tier\s+quota|daily\s+quota|weekly\s+quota)/i.test(error);
     const quotaZeroEvidence = !canceledMatch && Boolean(modelQuota && typeof modelQuota.remainingFraction === 'number' && modelQuota.remainingFraction <= 0.0001);
 
@@ -4106,11 +4125,13 @@
         return wk === targetKey || ws === targetShort;
       });
       if (!candidates.length) return null;
-      const priced = candidates.filter(b => b.remainingFraction !== null && b.remainingFraction !== undefined && Number.isFinite(Number(b.remainingFraction)));
+      const active = candidates.filter(b => !b.disabled);
+      const pool = active.length ? active : candidates;
+      const priced = pool.filter(b => b.remainingFraction !== null && b.remainingFraction !== undefined && Number.isFinite(Number(b.remainingFraction)));
       if (priced.length) {
         return priced.slice().sort((a, b) => Number(a.remainingFraction) - Number(b.remainingFraction))[0];
       }
-      return candidates[0];
+      return pool[0];
     };
     return {
       bucket5h: findWindow('5h', '5h'),
@@ -4119,25 +4140,33 @@
   }
 
   /**
-   * 统一选择主限额窗口（5h > 24h/daily > 7d/weekly 平局序）
+   * 统一选择主限额窗口（5h > 24h/daily > 7d/weekly 平局序；自动忽略 disabled 桶并在 5h 关闭时回退周额度）
    */
   function selectPrimaryQuotaBucket(buckets = [], preferredMode = 'auto') {
     const list = Array.isArray(buckets) ? buckets.filter(Boolean) : [];
     if (!list.length) return { primaryBucket: null, selectionReason: 'none' };
+    const activeList = list.filter(b => !b.disabled);
+    const workingList = activeList.length ? activeList : list;
     const mode = String(preferredMode || 'auto').trim().toLowerCase();
     if (mode === '5h' || mode === 'weekly') {
       const pair = resolveQuotaWindowBucketPair(list);
       const picked = mode === '5h' ? pair.bucket5h : pair.bucket7d;
-      if (picked && picked.remainingFraction !== null && picked.remainingFraction !== undefined && Number.isFinite(Number(picked.remainingFraction))) {
+      if (picked && !picked.disabled && picked.remainingFraction !== null && picked.remainingFraction !== undefined && Number.isFinite(Number(picked.remainingFraction))) {
         return {
           primaryBucket: picked,
-          selectionReason: list.length === 1 ? 'single_window' : (mode === '5h' ? 'user_5h' : 'user_weekly')
+          selectionReason: workingList.length === 1 ? 'single_window' : (mode === '5h' ? 'user_5h' : 'user_weekly')
+        };
+      }
+      if (mode === '5h' && pair.bucket5h?.disabled && pair.bucket7d && !pair.bucket7d.disabled) {
+        return {
+          primaryBucket: pair.bucket7d,
+          selectionReason: 'five_hour_disabled_weekly_fallback'
         };
       }
     }
-    const priced = list.filter(b => b.remainingFraction !== null && b.remainingFraction !== undefined && Number.isFinite(Number(b.remainingFraction)));
+    const priced = workingList.filter(b => b.remainingFraction !== null && b.remainingFraction !== undefined && Number.isFinite(Number(b.remainingFraction)));
     if (!priced.length) {
-      return { primaryBucket: list[0], selectionReason: list.length === 1 ? 'single_window' : 'unpriced_fallback' };
+      return { primaryBucket: workingList[0], selectionReason: workingList.length === 1 ? 'single_window' : 'unpriced_fallback' };
     }
     const sorted = priced.slice().sort((a, b) => {
       const diff = Number(a.remainingFraction) - Number(b.remainingFraction);
@@ -4189,7 +4218,10 @@
         : extractModelsFromGroupDescription(desc);
       const bucketList = Array.isArray(g.buckets) ? g.buckets : [];
       const buckets = bucketList.map((b, bIdx) => {
-        const parsedFrac = parseQuotaFraction(b, { unavailable: Boolean(b && b.disabled), schemaKind: 'quota_summary_bucket' });
+        const isDisabled = Boolean(b && b.disabled);
+        const parsedFrac = isDisabled
+          ? { fraction: null, hasValue: false, isExhausted: false, source: 'disabled' }
+          : parseQuotaFraction(b, { unavailable: false, schemaKind: 'quota_summary_bucket' });
         const resetMeta = formatQuotaResetMeta(b.resetTime || b.reset_time || null, nowMs);
         const wMeta = inferGroupBucketLabel(b.window || '', b.bucketId || b.id || `bucket-${bIdx}`);
         return {
@@ -4197,8 +4229,9 @@
           windowKey: wMeta.key,
           windowShort: wMeta.short,
           windowLabel: wMeta.label,
+          disabled: isDisabled,
           remainingFraction: parsedFrac.fraction,
-          percentText: formatQuotaPercentText(parsedFrac.fraction),
+          percentText: isDisabled ? '已暂停' : formatQuotaPercentText(parsedFrac.fraction),
           isExhausted: parsedFrac.isExhausted,
           fractionSource: parsedFrac.source,
           hasResetTime: resetMeta.hasResetTime,
@@ -4486,7 +4519,9 @@
         }
       }
 
-      // 从 buckets 中统一选出主窗口（更紧缩优先 + 5h/7d 确定性平局规则）
+      // 从 buckets 中统一选出主窗口（更紧缩优先 + 5h/7d 确定性平局规则 + 5h disabled 回退周额度）
+      const windowPair = resolveQuotaWindowBucketPair(pool.buckets);
+      pool.fiveHourDisabled = Boolean(windowPair.bucket5h?.disabled);
       const { primaryBucket: pb, selectionReason } = selectPrimaryQuotaBucket(pool.buckets);
       pool.selectionReason = selectionReason;
       if (pb && pb.remainingFraction !== null && pb.remainingFraction !== undefined) {
@@ -4509,6 +4544,25 @@
         } else {
           pool.status = 'available';
           pool.statusLabel = '正常可用';
+        }
+        // 当 5H 桶因周限额耗尽被 disabled 时，同步回退池内残留 100% 的模型行状态
+        if (pool.fiveHourDisabled && pb.windowKey === 'weekly' && (pb.isExhausted || pb.remainingFraction === 0) && Array.isArray(pool.models)) {
+          for (const m of pool.models) {
+            if (!m || m.noPermission) continue;
+            m.remainingFraction = 0;
+            m.percentText = '0%';
+            m.isExhausted = true;
+            m.status = 'exhausted';
+            m.statusLabel = '额度耗尽';
+            if (pb.hasResetTime) {
+              m.hasResetTime = pb.hasResetTime;
+              m.resetTimeIso = pb.resetTimeIso;
+              m.resetAtMs = pb.resetAtMs;
+              m.resetTimeText = pb.resetTimeText;
+              m.countdownText = pb.countdownText;
+              m.isResetPassed = pb.isResetPassed;
+            }
+          }
         }
       } else if (pb) {
         pool.primaryBucket = pb;

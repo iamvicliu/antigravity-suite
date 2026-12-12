@@ -1,14 +1,15 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-25T14:52:32.616Z",
+  "updatedAt": "2026-12-12T00:08:00.000Z",
   "upstreams": [
     {
       "repo": "elviscjn-cjn/antigravity-context-viewer",
       "branch": "main",
-      "absorbedSha": "c057717d1fc2cbe15ae0ce59287877d054eed4c2",
-      "version": "v0.9.3",
+      "absorbedSha": "3648d1a29e62f0f4e5f66395d5c0f24496f6a088",
+      "version": "v1.0.16",
       "role": "基础框架、顶部上下文圆环看板、Token 分类统计、52 周热力图与 API 折算费用",
       "mergeStrategy": "定向提取新模型上下文配额、API 价格表与前端渲染修复，禁止合入 app.asar 改盘与解锁逻辑",
+      "lastEvaluationNote": "2026-12-12 已核对：静态模型映射(89条)与价格表已完全持平；已吸收 2.39.0 5H 滚动限额错误分类、重置倒计时向下取整、装饰标签扩展；明确跳过 app.asar/原生插件改盘与 SetCloudCodeURL 代理；留存备忘（高耦合暂不硬合）：#193 大账本流式切片与 checkedDbSig 磁盘签名快路径、models.dev 动态价格拉取。",
       "localTargets": [
         "meter-core.js",
         "meter-collector.js",
@@ -25,10 +26,11 @@
     {
       "repo": "akelabs/antigravity-pulse",
       "branch": "main",
-      "absorbedSha": "5dbab2be4240d3d304e80e7245df89229c9b052b",
-      "version": "v1.3.2",
+      "absorbedSha": "846ee93d20b065cf90893f5bd600ec4fb80a0e29",
+      "version": "v1.3.4",
       "role": "输入框底部实时能量胶囊 (tok/s、上下文占比、缓存命中与 5h 倒计时)",
       "mergeStrategy": "仅提取胶囊渲染、速率计算与选择器适配逻辑，禁止合入任何直接改写 workbench.html 或 app.asar 的安装脚本",
+      "lastEvaluationNote": "2026-12-12 已核对：v1.3.2->v1.3.4 仅文档变更，动态模型命名与 /compact 重置本地均已具备，仅同步基线。",
       "localTargets": [
         "agy-context-capsule.js"
       ],
@@ -40,10 +42,11 @@
     {
       "repo": "n2ns/antigravity-panel",
       "branch": "main",
-      "absorbedSha": "5caad5a634c053abce5da3eaacf24c0bf8270d74",
-      "version": "v2.8.5",
+      "absorbedSha": "ceb6f35ae70e29ffe9dd5df8bacc3c9274087ca9",
+      "version": "v2.9.1",
       "role": "模型配额倒计时、Auto-Accept 安全自动确认与 Brain 缓存监控设计",
       "mergeStrategy": "由 Agent 审阅上游功能演进与交互优化后，移植兼容到 Desktop 2.0 悬浮层",
+      "lastEvaluationNote": "2026-12-12 已核对：已吸收 5H 额度桶 disabled:true 时回退周额度（meter-core.js 与 ag-enhancer-overlay.js）、Argon/Carbon 并入 Gemini 共享池及 m529 占位模型映射；未碰 runAutoAcceptTick()。",
       "localTargets": [
         "ag-enhancer-overlay.js",
         "live-host.js"
@@ -53,10 +56,11 @@
     {
       "repo": "yiheng8023/antigravity-chinese",
       "branch": "main",
-      "absorbedSha": "3ebffe291bfbdd6ea718ea6ff4b8f616cd6cc7d1",
-      "version": "v3.3.64",
-      "role": "适配 Antigravity 2.32.1 的精确词条与安全动态正则规则",
+      "absorbedSha": "e0c3a8bff7cbd5d8bbd5376213f546219c4106a9",
+      "version": "v3.3.71",
+      "role": "适配 Antigravity 2.39.0 的精确词条、安全动态正则与防误译保护规则",
       "mergeStrategy": "增量提取新增精确词条与安全正则并去重合并，保留本地 [data-uri] 路径保护等跳过规则后更新补丁指纹",
+      "lastEvaluationNote": "2026-12-12 已增量合入 v3.3.65-v3.3.71（351 条 2.36-2.39 词条 + 15 条 Swarm 词条、@ 提及 MCP 子分类与 FastPick 搜索结果防误译保护、前台浮层首帧优先与去重扫描），完整保留本地 [data-uri]/套件容器/Turbo=无限 等强约定，指纹更新至 app-2.39.0-20261212-r42。",
       "localTargets": [
         "antigravity-hans-overlay.js",
         "install.js"
@@ -69,10 +73,11 @@
     {
       "repo": "wycocoyu/agy-context-dashboard",
       "branch": "main",
-      "absorbedSha": "c497f19062deca10086850cc603a4f93f8611f7e",
-      "version": "v1.0.3",
+      "absorbedSha": "8a1df9bd98d39880ec2a69a777f20d2ab10beafa",
+      "version": "v1.0.31",
       "role": "轻量级状态栏信息排布与指标展示参考",
       "mergeStrategy": "审阅展示指标与视觉细节，按需合并到顶部/底部状态条并避免重复展示",
+      "lastEvaluationNote": "2026-12-12 已核对：上游聚焦独立 12 语言包、独立更新器修补与卡片动效，与本仓路线已分化无需合并；留存参考思路：额度周期时间基准线（v1.0.28 #266）。",
       "localTargets": [
         "meter-renderer.js",
         "agy-context-capsule.js"

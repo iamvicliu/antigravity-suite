@@ -1,6 +1,6 @@
 (() => {
   if (typeof window === 'undefined') return;
-  const PATCH_FINGERPRINT = 'app-2.36.0-20261129-r41';
+  const PATCH_FINGERPRINT = 'app-2.39.0-20261212-r42';
   const fingerprint = window.__antigravityZhPatchRequestedFingerprint || PATCH_FINGERPRINT;
   if (window.__antigravityZhPatchInstalled === true && window.__observedDocument === document && window.__antigravityZhPatchFingerprint === fingerprint) return;
   const updating = window.__antigravityZhPatchInstalled === true && window.__observedDocument === document;
@@ -4191,7 +4191,23 @@
     ["Scrub through progress", "拖动查看进度"],
     ["Filter by worker", "按执行成员筛选"],
     ["All workers", "所有执行成员"],
-    ["Frames", "画面列表"]
+    ["Frames", "画面列表"],
+    // v3.3.66-v3.3.71 (Antigravity 2.35.2-2.39.0) Swarm 关系图与 GIF 导出增量词条
+    ["Graph view", "关系图视图"],
+    ["Hive", "蜂巢视图"],
+    ["Mentions", "提及视图"],
+    ["Threads as cells, with each worker where it works", "将线程显示为蜂巢单元，呈现每位执行者的工作位置"],
+    ["Export graph replay as an animated GIF", "将关系图回放导出为 GIF 动图"],
+    ["Export GIF", "导出 GIF"],
+    ["Exporting…", "正在导出…"],
+    ["Close preview", "关闭预览"],
+    ["Exported swarm graph replay", "导出的 Swarm 关系图回放"],
+    ["Right-click image to save, or open in a new tab.", "右键图片即可保存，或在新标签页中打开。"],
+    ["Open in new tab", "在新标签页中打开"],
+    ["Waiting", "等待中"],
+    ["Killed", "已终止"],
+    ["Waiting: turn ended, asleep on the board until a post wakes it", "等待中：本轮已结束，收到新消息后唤醒"],
+    ["Killed: removed from the swarm", "已终止：已从 Swarm 移除"]
   ];
   for (const [k, v] of swarmExactPhrases) {
     if (!phrases.has(k)) phrases.set(k, v);
@@ -4424,6 +4440,365 @@
     ["Exit inspect element mode (Esc)", "退出元素检查模式（Esc）"]
   ];
   for (const [k, v] of desktop2351V3364ExactPhrases) {
+    phrases.set(k, v);
+    lowerPhrases.set(k.toLowerCase(), v);
+  }
+
+  // v3.3.65-v3.3.71 (Antigravity 2.35.2-2.39.0) 会话分叉、语音选择、权限菜单、浏览器数据与云端自动化增量精确词条
+  const desktop236To239V3371ExactPhrases = [
+    ["Close split view and go to forked conversation", "关闭分栏视图并前往分叉会话"],
+    ["Create fork in current workspace", "在当前工作区分叉会话"],
+    ["Create fork in new workspace", "在新工作区分叉会话"],
+    ["Create fork in shared workspace", "在共享工作区分叉会话"],
+    ["Creating Fork...", "正在分叉会话…"],
+    ["Creating the forked conversation...", "正在创建分叉会话…"],
+    ["Export Artifact", "导出产物"],
+    ["Failed to export artifact", "导出产物失败"],
+    ["Saved!", "已保存！"],
+    ["Failed to fork conversation", "无法分叉会话"],
+    ["Fork conversation", "分叉会话"],
+    ["Fork Conversation", "分叉会话"],
+    ["Fork Environment Notice", "会话分叉环境提示"],
+    ["Fork warning", "分叉警告"],
+    ["Forked conversation", "分叉会话"],
+    ["Forked from", "分叉自"],
+    ["Rewinds the conversation only. Files in this workspace stay as they are now.", "仅从较早的会话节点分叉。此工作区中的文件保持现状。"],
+    ["Enter a side question after /btw", "请在 /btw 后输入旁路提问内容"],
+    ["Couldn't load Google Drive link title", "无法加载 Google Drive 链接标题"],
+    ["You don't have access to this Google Drive file, so its title couldn't be added. The link was kept as-is.", "您没有权限访问此 Google Drive 文件，因此未能添加标题，链接已按原样保留。"],
+    ["Timed out fetching the Google Drive file's title. The link was kept as-is.", "获取 Google Drive 文件标题超时，链接已按原样保留。"],
+    ["Couldn't fetch the Google Drive file's title. The link was kept as-is.", "无法获取此 Google Drive 文件的标题，链接已按原样保留。"],
+    ["Applies to /btw and messages sent after this turn", "适用于 /btw 旁路提问和本轮结束后发送的消息"],
+    ["Applies to messages sent after this turn", "适用于本轮结束后发送的消息"],
+    ["The server returned no conversation to fork into", "服务器未返回分叉会话"],
+    ["The server returned no conversation to fork into.", "服务器未返回分叉会话。"],
+    ["Fork in Current Folder", "在当前文件夹分叉会话"],
+    ["Fork in New Git Worktree", "在新 Git 工作树中分叉会话"],
+    ["Fork in Current Workspace", "在当前工作区分叉会话"],
+    ["Fork in Shared Workspace", "在共享工作区分叉会话"],
+    ["Fork in New Workspace", "在新工作区分叉会话"],
+    ["Rewinds the conversation only. Files in this folder stay as they are now.", "仅从较早的会话节点分叉。此文件夹中的文件保持现状。"],
+    ["Creates a git worktree of this repository, with a working copy of its own.", "为此仓库创建独立的 Git 工作树和工作副本。"],
+    ["Creating worktree for the forked conversation...", "正在为分叉会话创建工作树…"],
+    ["Creating git worktree for the forked conversation...", "正在为分叉会话创建 Git 工作树…"],
+    ["Creating workspace for the forked conversation...", "正在为分叉会话创建工作区…"],
+    ["Forked conversation ready", "分叉会话已就绪"],
+    ["Deleted conversation", "已删除的会话"],
+    ["Original conversation", "原会话"],
+    ["Original conversation was deleted", "原会话已删除"],
+    ["The conversation this was forked from is no longer available.", "此会话的来源会话已无法访问。"],
+    ["Close split view", "关闭分屏视图"],
+    ["Couldn't load older messages. Try again.", "无法加载较早的消息，请重试。"],
+    ["Searching older messages", "正在搜索较早的消息"],
+    ["Loading messages", "正在加载消息"],
+    ["Loading newer messages", "正在加载较新的消息"],
+    ["Loading messages…", "正在加载消息…"],
+    ["Loading newer messages…", "正在加载较新的消息…"],
+    ["View archived in the sidebar (Customize Sidebar).", "在侧栏的「自定义侧栏」中查看已归档的会话。"],
+    ["Open Link in New Tab", "在新标签页打开链接"],
+    ["Open Link in External Browser", "在外部浏览器中打开链接"],
+    ["Copy Link Address", "复制链接地址"],
+    ["Open Image in New Tab", "在新标签页打开图片"],
+    ["Copy Image Address", "复制图片地址"],
+    ["Organization prepaid AI credits are empty", "组织的预付 AI 积分已用完"],
+    ["Your organization is out of prepaid credits. Add credits or ask your admin to continue.", "组织的预付积分已用完。请添加积分或联系管理员后继续。"],
+    ["Get more access", "获取更多用量"],
+    ["Pay-as-you-go usage is not enabled", "尚未启用按量付费"],
+    ["Pay-as-you-go usage is not enabled for your organization. Turn on pay-as-you-go billing or ask your admin to continue.", "你的组织尚未启用按量付费。请启用按量计费或联系管理员后继续。"],
+    ["Please verify your account to continue using Antigravity.", "请验证账号后继续使用 Antigravity。"],
+    ["Access restricted", "访问受限"],
+    ["Window hidden for privacy", "窗口因隐私保护已隐藏"],
+    ["No active computer session", "没有正在运行的计算机会话"],
+    ["Starting computer view…", "正在启动计算机画面…"],
+    ["Move to Project", "移至项目"],
+    ["Move to Workspace", "移至工作区"],
+    ["New Project...", "新建项目…"],
+    ["New Workspace...", "新建工作区…"],
+    ["Remove from Project", "移出项目"],
+    ["Remove from Workspace", "移出工作区"],
+    ["A password or secure field is on screen", "屏幕上显示着密码或其他受保护的字段"],
+    ["This app is excluded from computer view", "计算机画面不显示此应用"],
+    ["This page is excluded from computer view", "计算机画面不显示此网页"],
+    ["Window title matches a privacy rule", "窗口标题命中了隐私规则"],
+    ["MCP tools", "MCP 工具"],
+    ["Plugin permissions", "插件权限"],
+    ["Changes plugins can make without asking.", "插件无需询问即可进行的更改。"],
+    ["Allowed by you", "你已允许"],
+    ["Nothing is always allowed. You'll be asked before this plugin makes changes.", "当前没有设为始终允许的操作。此插件进行更改前会先征求你的同意。"],
+    ["Included with plugin", "插件自带"],
+    ["These come with the plugin and can't be revoked.", "这些权限由插件自带，无法撤销。"],
+    ["Run commands in sandbox; ask before sensitive operations.", "在沙箱中运行命令，执行敏感操作前请求批准。"],
+    ["Sign-in is currently unavailable.", "暂时无法登录。"],
+    ["Your connection expired. Enter your server hostname to reconnect.", "连接已过期。请输入服务器主机名以重新连接。"],
+    ["Your connection expired. Enter your server URL to reconnect.", "连接已过期。请输入服务器网址以重新连接。"],
+    ["Enter your server hostname to connect an account.", "请输入服务器主机名以连接账号。"],
+    ["Enter your server URL to connect an account.", "请输入服务器网址以连接账号。"],
+    ["Reconnect account", "重新连接账号"],
+    ["Disconnect account", "断开账号连接"],
+    ["If your server requires an OAuth redirect URI, register:", "如果服务器要求 OAuth 重定向 URI，请注册以下地址："],
+    ["Copy OAuth redirect URI", "复制 OAuth 重定向 URI"],
+    ["Plugins are unavailable until your organization's policy loads.", "正在加载组织策略，加载完成后才能使用插件。"],
+    ["Plugins are disabled by your organization.", "你的组织已停用插件。"],
+    ["The plugin marketplace is disabled by your organization.", "你的组织已停用插件市场。"],
+    ["Ask anything", "问点什么"],
+    ["Conversation input", "会话输入区"],
+    ["Subagent needs approval", "子智能体需要批准"],
+    ["Question waiting", "有问题等待回答"],
+    ["Unread message", "有未读消息"],
+    ["Application Menu", "应用菜单"],
+    ["Connect an account so the agent can run automations.", "请连接账号，以便智能体运行自动化任务。"],
+    ["Refreshing credentials...", "正在刷新凭据…"],
+    ["Account connection was not completed.", "账号连接未完成。"],
+    ["Cloud automation credentials expired — re-authorize to resume scheduled runs.", "云端自动化的凭据已过期，重新授权后可恢复定时运行。"],
+    ["Cloud automation credentials expire soon — renew to keep runs going.", "云端自动化的凭据即将过期，请续期以继续运行任务。"],
+    ["Cloud automation", "云端自动化"],
+    ["Cloud trigger", "云端触发器"],
+    ["Organization prepaid wallet is empty", "组织预付钱包余额不足"],
+    ["Your organization has run out of Antigravity funds. Prompt generation is paused until your administrator adds funds.", "你的组织已用完 Antigravity 预付款。管理员充值后，才能继续生成回复。"],
+    ["Model selection", "模型选择"],
+    ["Default uses server-managed routing and Orchestrator quota. Custom pins specific models for orchestration and execution.", "默认模式由服务器分配模型，并使用编排器配额。自定义模式可分别指定编排模型和执行模型。"],
+    ["Orchestrator model selection", "编排器模型选择"],
+    ["Default (Gemini Pro)", "默认（Gemini Pro）"],
+    ["Offloads routine steps to a faster executor. Same quality, fewer tokens used.", "将常规步骤交给更快的执行模型，在保持质量的同时减少 Token 消耗。"],
+    ["Show Automations", "显示自动化"],
+    ["Show Plugins", "显示插件"],
+    ["Subtitle", "副标题"],
+    ["Show Project", "显示项目"],
+    ["Show Worktree", "显示工作树"],
+    ["Show Workspace", "显示工作区"],
+    ["Show Project + Worktree", "显示项目和工作树"],
+    ["Show Workspace + Worktree", "显示工作区和工作树"],
+    ["Search tabs, files and more", "搜索标签页、文件等内容"],
+    ["Your Cloud setting", "您的云端设置"],
+    ["From settings", "沿用设置"],
+    ["Only this conversation uses this preset.", "此权限预设仅用于当前会话。"],
+    ["Search settings", "搜索设置"],
+    ["Connection is secure", "连接安全"],
+    ["Not secure", "不安全"],
+    ["Your connection to this site is not secure", "与此网站的连接不安全"],
+    ["Your connection to this site is not fully secure", "与此网站的连接并非完全安全"],
+    ["Connection security information is not available for this page", "无法获取此页面的连接安全信息"],
+    ["Your information (for example, passwords or credit card numbers) is private when it is sent to this site.", "你向此网站发送的信息（例如密码或信用卡号）在传输过程中受到保护。"],
+    ["You should not enter any sensitive information on this site (for example, passwords or credit cards), because it could be stolen by attackers.", "请勿在此网站输入密码或信用卡信息等敏感内容，以免被攻击者窃取。"],
+    ["Attackers might be able to see the images you're looking at on this site and trick you by modifying them.", "攻击者可能看到你在此网站浏览的图片，并通过篡改图片欺骗你。"],
+    ["You're viewing a blank page", "你正在查看空白页面"],
+    ["You're viewing a local or shared file", "你正在查看本地文件或共享文件"],
+    ["Certificate is valid", "证书有效"],
+    ["Certificate is not valid", "证书无效"],
+    ["Issued to", "颁发给"],
+    ["Issued by", "颁发者"],
+    ["Valid until", "有效期至"],
+    ["Protocol", "协议"],
+    ["The certificate has expired or is not yet valid.", "证书已过期或尚未生效。"],
+    ["The certificate is not issued by a trusted authority.", "证书并非由受信任的机构颁发。"],
+    ["The certificate is not valid for this site.", "此证书对当前网站无效。"],
+    ["The certificate has been revoked.", "证书已被吊销。"],
+    ["This site cannot provide a secure connection.", "此网站无法提供安全连接。"],
+    ["This site uses an unsupported TLS protocol or cipher suite.", "此网站使用了不受支持的 TLS 协议或密码套件。"],
+    ["Configure what the agent can do in local and cloud conversations.", "配置智能体在本地和云端会话中可以执行的操作。"],
+    ["Controls permissions for cloud conversations.", "管理云端会话的权限。"],
+    ["No recent downloads", "暂无最近的下载"],
+    ["Close downloads", "关闭下载面板"],
+    ["Interrupted", "已中断"],
+    ["Show in folder", "在文件夹中显示"],
+    ["Cancel download", "取消下载"],
+    ["Remove from list", "从列表中移除"],
+    ["Not available on your plan", "当前方案不可用"],
+    ["Upgrade for access", "升级以使用"],
+    ["Higher limits on AI Pro", "AI Pro 提供更高额度"],
+    ["Start paid Pro for Argon & Neon", "开通付费 Pro 以使用 Argon 和 Neon"],
+    ["Higher limits on AI Ultra", "AI Ultra 提供更高额度"],
+    ["Upgrade to AI Ultra", "升级至 AI Ultra"],
+    ["Upgrade for highest rate limits", "升级以获得最高请求速率上限"],
+    ["Open in External Browser", "在外部浏览器中打开"],
+    ["Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota.", "在发送按钮旁显示上下文窗口的使用情况。点击可查看用量明细和模型额度。"],
+    ["Delete all Remote Agents data", "删除所有远程智能体数据"],
+    ["Permanently delete your remote conversations, projects, scheduled tasks, connected plugins and settings. Data in the desktop app and your Google account are not affected.", "永久删除你的远程会话、项目、定时任务、已连接插件和设置。此操作仅影响远程智能体，桌面应用和 Google 账号中的数据不受影响。"],
+    ["Cloud Agents Data", "云端智能体数据"],
+    ["Delete all Cloud Agents data", "删除所有云端智能体数据"],
+    ["Delete All Cloud Agents Data?", "删除所有云端智能体数据？"],
+    ["Permanently delete your cloud conversations, projects, scheduled tasks, connected plugins and settings. Data in the desktop app and your Google account are not affected.", "永久删除你的云端会话、项目、定时任务、已连接插件和设置。桌面应用和 Google 账号中的数据不受影响。"],
+    ["Configure global network secrets and environment variables for your cloud environments.", "为云端环境配置全局网络密钥和环境变量。"],
+    ["Configure global network secrets for your cloud environments.", "为云端环境配置全局网络密钥。"],
+    ["Configure global network secrets and environment variables for your remote environments.", "为远程环境配置全局网络密钥和环境变量。"],
+    ["Configure global network secrets for your remote environments.", "为远程环境配置全局网络密钥。"],
+    ["Manage project resources and settings.", "管理项目资源和设置。"],
+    ["Manage project resources, agent settings, and permissions.", "管理项目资源、智能体设置和权限。"],
+    ["Manage project resources.", "管理项目资源。"],
+    ["A bash script run in your cloud environment after cloning repositories (or configure interactively in chat with /env-setup).", "克隆仓库后，在云端环境中运行的 Bash 脚本。也可在对话中通过 /env-setup 交互配置。"],
+    ["Network secrets", "网络密钥"],
+    ["Environment variables", "环境变量"],
+    ["Never exposed inside your environment. Injected by the proxy only on requests to allowed hosts.", "密钥不会暴露在环境中。只有请求发往允许的主机时，代理才会注入密钥。"],
+    ["Available directly inside your environment. Code running in the environment can read these values.", "环境中可直接使用这些变量。在该环境中运行的代码可以读取变量值。"],
+    ["+ Add secret", "+ 添加密钥"],
+    ["+ Add variable", "+ 添加变量"],
+    ["No global network secrets saved yet.", "尚未保存全局网络密钥。"],
+    ["No global environment variables saved yet.", "尚未保存全局环境变量。"],
+    ["No network secrets saved for this project yet.", "此项目尚未保存网络密钥。"],
+    ["No environment variables saved for this project yet.", "此项目尚未保存环境变量。"],
+    ["Environment error", "环境错误"],
+    ["Add Network Secret", "添加网络密钥"],
+    ["Add Environment Variable", "添加环境变量"],
+    ["Network Secret", "网络密钥"],
+    ["Environment Variable", "环境变量"],
+    ["Code in the environment can read this value directly. Use Network Secrets for API keys instead.", "环境中的代码可以直接读取此值。API 密钥请使用网络密钥保存。"],
+    ["Never exposed inside your environment. The proxy injects this secret only on requests to allowed hosts.", "此密钥不会暴露在环境中。只有请求发往允许的主机时，代理才会注入此密钥。"],
+    ["Paste a single KEY=VALUE line or fill fields below", "粘贴一行 KEY=VALUE，或填写下方字段"],
+    ["Paste .env", "粘贴 .env"],
+    ["Paste .env entries", "粘贴 .env 条目"],
+    ["Parse .env", "解析 .env"],
+    ["No KEY=VALUE entries found in .env text.", ".env 文本中没有找到 KEY=VALUE 条目。"],
+    ["e.g. App Environment", "例如：应用环境"],
+    ["e.g. Service API Key", "例如：服务 API 密钥"],
+    ["New value", "新值"],
+    ["Enter value (hidden after saving; multiline supported)", "输入值（保存后隐藏，支持多行）"],
+    ["New secret value", "新密钥值"],
+    ["Secret value", "密钥值"],
+    ["Paste secret key (hidden after saving)", "粘贴密钥（保存后隐藏）"],
+    ["Allowed hosts", "允许的主机"],
+    ["At least one host is required (comma-separated). Leaving this empty does not allow all hosts.", "至少填写一台主机，多台主机用逗号分隔。留空不会放行所有主机。"],
+    ["Auth format", "认证格式"],
+    ["Header name", "请求头名称"],
+    ["Cookie name", "Cookie 名称"],
+    ["Query param", "查询参数"],
+    ["Header prefix (optional)", "请求头值前缀（可选）"],
+    ["Username (optional)", "用户名（可选）"],
+    ["Placeholder env var", "占位环境变量"],
+    ["Your environment gets a fake placeholder value under this name. The proxy swaps in the real secret only on requests to allowed hosts.", "环境中的此变量存放占位值。只有请求发往允许的主机时，代理才会将占位值替换为真实密钥。"],
+    ["Global (all projects)", "全局（所有项目）"],
+    ["Save Variable", "保存变量"],
+    ["Save Secret", "保存密钥"],
+    ["Replace Variable", "替换变量"],
+    ["Replace Secret", "替换密钥"],
+    ["Delete Environment Variable", "删除环境变量"],
+    ["Delete Network Secret", "删除网络密钥"],
+    ["Deleted environment variables cannot be recovered.", "删除的环境变量无法恢复。"],
+    ["Deleted secrets cannot be recovered.", "删除的密钥无法恢复。"],
+    ["Deleting...", "正在删除…"],
+    ["Saved securely. Secret values are hidden after saving.", "安全保存。密钥值在保存后会隐藏。"],
+    ["At least one allowed host is required.", "至少填写一台允许的主机。"],
+    ["Placeholder env var is required.", "请填写占位环境变量。"],
+    ["Secret value is required.", "请填写密钥值。"],
+    ["Cookie name is required.", "请填写 Cookie 名称。"],
+    ["Query param is required.", "请填写查询参数。"],
+    ["Connect an account so the agent can run automations while you're offline.", "连接账号后，智能体可在你离线时运行自动化任务。"],
+    ["Set up or change a remote automation in chat", "在对话中设置或更改远程自动化任务"],
+    ["Describe what should run and when — the agent will ask any follow-up questions and configure the schedule for you.", "描述要运行的任务和时间。智能体会在需要时追问，并为你设置运行计划。"],
+    ["Set up remote automation in chat", "在对话中设置远程自动化任务"],
+    ["Set up in chat", "在对话中设置"],
+    ["Failed to refresh credentials", "刷新凭据失败"],
+    ["Refresh all credentials", "刷新所有凭据"],
+    ["Credentials expiring soon. Refresh credentials to keep this automation running", "凭据即将过期。请刷新凭据以继续运行此自动化任务。"],
+    ["Credentials expired. This automation will not run until credentials are refreshed", "凭据已过期。刷新凭据后，此自动化任务才能继续运行。"],
+    ["Stop Side Question", "停止旁路提问"],
+    ["Stop side question", "停止旁路提问"],
+    ["Delete Side Question", "删除旁路提问"],
+    ["Continue as a New Conversation", "在新会话中继续"],
+    ["Continue as a new conversation", "在新会话中继续"],
+    ["Cannot continue as a new conversation while side question is running", "旁路提问运行期间无法在新会话中继续"],
+    ["Cannot continue a subagent's side question as a new conversation", "子智能体的旁路提问无法在新会话中继续"],
+    ["Cannot continue as a new conversation during Battle Mode — end the battle first", "结束对战模式后，才能在新会话中继续"],
+    ["Not started", "未开始"],
+    ["In progress", "进行中"],
+    ["Fork", "分叉"],
+    ["Open linked conversation", "打开链接中的会话"],
+    ["Open conversation", "打开会话"],
+    ["Runs in", "运行会话"],
+    ["Same conversation each run", "每次沿用同一会话"],
+    ["New conversation each run", "每次新建会话"],
+    ["Each run continues this automation’s latest unarchived conversation, or starts one if there is none.", "每次运行会继续此自动化任务最近一个未归档的会话。如无此类会话，则新建会话。"],
+    ["Hide name and email", "隐藏姓名和邮箱"],
+    ["Hide your name, email, and profile photo from the greeting, settings, and feedback screens.", "在欢迎界面、设置和反馈界面隐藏你的姓名、邮箱及头像。"],
+    ["Context and quota indicator", "上下文与额度指示器"],
+    ["Instructions and tools", "指令与工具"],
+    ["Compacted since the last response; counts update after the next one.", "上次回复后已压缩上下文，用量将在下次回复后更新。"],
+    ["Send after the current tool call.", "当前工具调用结束后发送。"],
+    ["Hide snow", "隐藏飘雪"],
+    ["Hide Seasonal Touches", "隐藏节日特效"],
+    ["Seasonal touches", "节日特效"],
+    ["Small holiday details through Jan 1", "节日装饰持续到 1 月 1 日，当天仍会显示。"],
+    ["Browsing data", "浏览数据"],
+    ["Clear history, cookies and site data from the built-in browser, or manage cookies for each site.", "清除内置浏览器的历史记录、Cookie 和网站数据，或按网站管理 Cookie。"],
+    ["Cookies by Site", "按网站管理 Cookie"],
+    ["Clear Browsing Data?", "清除浏览数据？"],
+    ["Choose what to clear from the built-in browser. It can't be undone.", "选择要从内置浏览器清除的数据。清除后无法撤销。"],
+    ["Visited URLs and autocomplete suggestions.", "访问过的网址和自动补全建议。"],
+    ["Cookies and other site data", "Cookie 和其他网站数据"],
+    ["Cookies, site storage and cache. Signs you out of all sites in the built-in browser and reloads its open tabs.", "清除 Cookie、网站存储和缓存，退出内置浏览器中所有网站的登录并重新加载已打开的标签页。"],
+    ["An agent is using the built-in browser. Clearing its data signs the agent out of sites and may interrupt its task.", "智能体正在使用内置浏览器。清除数据会使智能体退出网站登录，可能中断当前任务。"],
+    ["Couldn't clear browsing data. Try again.", "无法清除浏览数据，请重试。"],
+    ["Loading cookies…", "正在加载 Cookie…"],
+    ["Couldn't load cookies.", "无法加载 Cookie。"],
+    ["No sites have cookies in the built-in browser.", "内置浏览器目前没有保存任何网站的 Cookie。"],
+    ["Sites with cookies", "已保存 Cookie 的网站"],
+    ["Search sites...", "搜索网站…"],
+    ["Search sites", "搜索网站"],
+    ["Back to Cookies by Site", "返回按网站管理 Cookie"],
+    ["Import from Chrome", "从 Chrome 导入"],
+    ["Search Chrome sites", "搜索 Chrome 中的网站"],
+    ["Select Chrome profile", "选择 Chrome 个人资料"],
+    ["Chrome profile", "Chrome 个人资料"],
+    ["No local Chrome profile available. Managed and work profiles are excluded.", "没有可用的本地 Chrome 个人资料。受管理和工作资料不在可选范围内。"],
+    ["No sites have cookies in this Chrome profile.", "此 Chrome 个人资料未保存任何网站的 Cookie。"],
+    ["Loading Chrome profiles…", "正在加载 Chrome 个人资料…"],
+    ["Loading Chrome sites…", "正在加载 Chrome 中的网站…"],
+    ["Sites in Chrome", "Chrome 中的网站"],
+    ["Sign in directly on Google.", "请直接在 Google 上登录。"],
+    ["Signed in here · Available in Chrome", "当前已登录 · Chrome 中也可用"],
+    ["Signed in in Chrome", "已在 Chrome 中登录"],
+    ["Choose sites to sign into using your Chrome sessions. Nothing is selected until you choose it.", "选择要使用 Chrome 会话登录的网站。所有网站默认不选中。"],
+    ["Cookies the built-in browser stores for each site. Deleting a site's cookies usually signs you out of it. Other site data (local storage, IndexedDB, cache) is cleared only by Browsing data → Clear.", "查看内置浏览器为各网站保存的 Cookie。删除后通常需要重新登录该网站。要清除本地存储、IndexedDB 或缓存，请前往「浏览数据」并选择「清除」。"],
+    ["Cleared built-in browser data", "已清除内置浏览器数据"],
+    ["Cleared built-in browser history", "已清除内置浏览器历史记录"],
+    ["Import selected", "导入所选项"],
+    ["Additional voice call feedback", "其他语音通话反馈"],
+    ["Good voice call", "通话体验好"],
+    ["Bad voice call", "通话体验差"],
+    ["Thanks for the feedback", "感谢你的反馈"],
+    ["What did you like? Select any that apply (optional).", "你喜欢哪些方面？可多选，也可以跳过。"],
+    ["What was off? Select any that apply (optional).", "哪些方面有问题？可多选，也可以跳过。"],
+    ["What did you like about this call? (optional)", "你喜欢这次通话的哪些方面？（选填）"],
+    ["Tell us anything else here (optional)", "还有什么想补充的？（选填）"],
+    ["A password or secure field is on screen.", "屏幕上显示着密码或其他受保护的字段。"],
+    ["This app is not allowed in previews.", "预览策略不允许显示此应用。"],
+    ["This page is not allowed in previews.", "预览策略不允许显示此网页。"],
+    ["The window title matches a privacy rule.", "窗口标题命中了隐私规则。"],
+    ["Hidden by the preview policy.", "画面已按预览策略隐藏。"],
+    ["Download Logs for Support", "下载日志以寻求支持"],
+    ["API Keys", "API 密钥"],
+    ["Gemini API Key", "Gemini API 密钥"],
+    ["Gemini API key", "Gemini API 密钥"],
+    ["your Google AI Studio key", "你的 Google AI Studio 密钥"],
+    ["Add your Google AI Studio key to use Gemini models at API pricing for chats on this computer.", "添加你的 Google AI Studio 密钥，在此电脑上使用 Gemini 模型对话并按 API 价格计费。"],
+    ["Enter API key", "输入 API 密钥"],
+    ["Hide API key", "隐藏 API 密钥"],
+    ["Show API key", "显示 API 密钥"],
+    ["Delete key", "删除密钥"],
+    ["Saved Gemini API key", "已保存的 Gemini API 密钥"],
+    ["API key saved.", "已保存 API 密钥。"],
+    ["API key reset.", "已重置 API 密钥。"],
+    ["API key deleted.", "已删除 API 密钥。"],
+    ["Resetting...", "正在重置…"],
+    ["Relaunch", "重新启动"],
+    ["Relaunching...", "正在重新启动…"],
+    ["Search Settings", "搜索设置"],
+    ["Settings search results", "设置搜索结果"],
+    ["Type to search settings", "输入关键词搜索设置"],
+    ["Working Section", "运行中分组"],
+    ["Keep running conversations in a separate Working section instead of in the Inbox.", "将运行中的会话单独放在「运行中」分组。"],
+    ["Move idle Inbox conversations to Resolved automatically after the selected time.", "收件箱中闲置的会话达到所选时长后，自动移至「已解决」。"],
+    ["Automatically pin conversations when you send a message. Unpin as needed to keep your Pinned list focused.", "发送消息时自动置顶该会话。你可以随时取消置顶。"],
+    ["Inbox Mode", "收件箱模式"],
+    ["Locked while grouped by Status", "按状态分组时无法更改"],
+    ["Only Archived", "仅归档"],
+    ["Only Automations", "仅自动化"],
+    ["Choose which agents to show in your sidebar.", "选择要在侧栏显示的智能体。"],
+    ["Close new agents popover", "关闭新增智能体浮层"],
+    ["Added 1 team agent to sidebar", "已将 1 个团队智能体添加到侧栏"],
+    ["Hidden 1 team agent from sidebar", "已在侧栏隐藏 1 个团队智能体"],
+    ["Hide all", "全部隐藏"]
+  ];
+  for (const [k, v] of desktop236To239V3371ExactPhrases) {
     phrases.set(k, v);
     lowerPhrases.set(k.toLowerCase(), v);
   }
@@ -5778,9 +6153,62 @@
   }
 
   function isProtectedMentionLabel(element) {
-    const label = element?.closest?.('[data-testid="menu-option-label"]');
-    return !!label?.closest?.('[data-mention-menu]') &&
-      !label.closest?.('[data-testid="menu-category-row"]');
+    const mentionMenu = element?.closest?.('[data-mention-menu]');
+    if (!mentionMenu) return false;
+    // 保护 @ 文件选择器中的 hover-card-*、RTL 路径描述与终端描述
+    if (element.closest?.('[data-testid^="hover-card-"], [dir="rtl"]')) return true;
+    const categoryRow = element.closest?.('[data-testid="menu-category-row"]');
+    if (categoryRow) {
+      // MCP 服务器子分类名（icon === 'gavel' 且无 menu-option-description）保持原文
+      const hasGavel = Boolean(categoryRow.querySelector?.('svg.lucide-gavel, [data-icon="gavel"]'));
+      const hasDesc = Boolean(categoryRow.querySelector?.('[data-testid="menu-option-description"]'));
+      if (hasGavel && !hasDesc && element.closest?.('[data-testid="menu-option-label"]')) return true;
+      return false;
+    }
+    if (element.closest?.('[data-testid="menu-option-label"]')) return true;
+    return false;
+  }
+
+  function isSearchResultContent(element) {
+    const viewport = element?.closest?.('[data-testid="fast-pick-viewport"]');
+    if (!viewport) return false;
+    const item = element.closest?.('[data-item-id]');
+    if (!item) return false;
+    const itemId = String(item.getAttribute?.('data-item-id') || '').trim();
+    if (!itemId) return false;
+    // 文件路径（file:/vscode-remote:/盘符/斜杠）或 UUID 会话项保持原文
+    if (/^(?:file:|vscode-remote:|[a-zA-Z]:[\\/]|\/|~\/)/.test(itemId)) return true;
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(itemId)) return true;
+    return false;
+  }
+
+  function isNewTabResultContent(element) {
+    const resultRow = element?.closest?.('[data-testid^="new-tab-result-"]');
+    if (resultRow) {
+      const tid = String(resultRow.getAttribute?.('data-testid') || '');
+      if (!tid.startsWith('new-tab-result-action__') && !tid.startsWith('new-tab-result-web__')) {
+        return true;
+      }
+    }
+    if (element?.closest?.('[data-testid="side-panel-new-tab-view"]')) {
+      if (element.closest?.('[data-testid="artifact-row"] .agy-hover-label, [data-testid="subagent-node"] .agy-hover-label, [data-testid="background-task-row"] .agy-hover-label')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isEnvironmentSettingsContent(element) {
+    if (!element?.closest) return false;
+    if (element.closest('[data-testid="delete-credential-modal"] strong')) return true;
+    if (element.closest('[data-testid="credential-host-chips"], [data-testid="url-security-host"], [data-testid="url-security-origin"], [data-testid="browser-site-data-site"], [data-testid="cloud-trigger-row"], [data-testid="gemini-api-key-error"]')) {
+      return true;
+    }
+    const credScope = element.closest('[data-credential-scope]');
+    if (credScope && credScope.getAttribute?.('data-credential-scope') !== '__global__') {
+      return true;
+    }
+    return false;
   }
 
   function isPullRequestLink(el) {
@@ -6121,8 +6549,13 @@
     // 设置页和自定义项页的列表名称均为用户数据，描述和按钮仍可翻译。
     if (element.closest(protectedCustomizationNameSelector)) return true;
 
-    // 斜杠命令、技能、文件等建议项的标签是实际名称；保留分类标题的翻译。
+    // 斜杠命令、技能、文件、MCP 子分类等建议项的标签是实际名称；保留分类标题的翻译。
     if (isProtectedMentionLabel(element)) return true;
+
+    // 保护全局搜索 FastPick 文件路径与会话项、新建标签页结果及环境/凭据用户数据
+    if (isSearchResultContent(element) || isNewTabResultContent(element) || isEnvironmentSettingsContent(element)) {
+      return true;
+    }
 
     // 跳过代码与编辑区（textarea 放到下方输入区规则中，保留自身 placeholder/aria-label 翻译）
     if (element.closest('script, style, code, pre, .xterm, .monaco-editor, [data-agy-hans-ui], [data-ag-enhancer], #ag-quick-capsule-bar, #ag-context-meter, [data-agy-context-capsule], #__agy_ctx_capsule_tooltip__, #ag-chat-nav-float, .ag-risk-banner, #ag-file-editor-controls, #ag-inline-file-editor-wrap')) {
@@ -6136,7 +6569,7 @@
     }
 
     // 这些界面节点显示用户自定义名称或资源，而不是固定控件文案。
-    if (element.closest('[data-testid="file-title-name"], [data-testid="branch-pill-label"], [data-testid="branch-repo-label"], [data-testid="automation-name"], [data-testid="webview-download-filename"], [data-testid="side-question-tab-header-name"], [data-testid="subagent-tab-header-title"], [data-testid="project-selector-item"] span[title], [data-testid="branch-option"] span[title], [data-testid="project-selector-github-repo-item"], [data-testid="resource-link"], [data-testid="image-strip-tile"], [data-testid="image-strip-viewer-caption"], [data-testid="image-strip-viewer-thumbnail"], [data-testid="model-selector-orchestrator-model"]')) {
+    if (element.closest('[data-testid="file-title-name"], [data-testid="branch-pill-label"], [data-testid="branch-repo-label"], [data-testid="automation-name"], [data-testid="webview-download-filename"], [data-testid="side-question-tab-header-name"], [data-testid="subagent-tab-header-title"], [data-testid="project-selector-item"] span[title], [data-testid="branch-option"] span[title], [data-testid="project-selector-github-repo-item"], [data-testid="resource-link"], [data-testid="image-strip-tile"], [data-testid="image-strip-viewer-caption"], [data-testid="image-strip-viewer-thumbnail"], [data-testid="model-selector-orchestrator-model"], [data-testid="voice-picker-name"], [data-testid="permission-title"], [data-testid="permission-app-header"], [data-testid="plugin-permission-name"], [data-testid="plugin-permission-default-row"]')) {
       return true;
     }
 
@@ -7592,10 +8025,27 @@
             mutation.target.__zh_patched_fp = '';
             nodesToTranslate.push(mutation.target);
           }
+          const foregroundSelector = '.settings-modal-container, [data-testid="model-selector-panel"], [data-testid="model-quota-panel"], [data-select-popup], [data-popover-popup], .agy-overlay[role="menu"], .agy-dialog[role="dialog"], [data-testid="voice-picker"], [data-testid="fast-pick-viewport"]';
           for (const node of mutation.addedNodes) {
-            if (node.nodeType === Node.ELEMENT_NODE && node.classList?.contains('settings-modal-backdrop')) {
-              const sidebar = node.querySelector?.('[data-testid="settings-sidebar"]');
-              if (sidebar) priorityNodesToTranslate.push(sidebar);
+            if (node.nodeType === Node.ELEMENT_NODE) {
+              if (node.classList?.contains('settings-modal-backdrop')) {
+                const sidebar = node.querySelector?.('[data-testid="settings-sidebar"]');
+                if (sidebar) priorityNodesToTranslate.push(sidebar);
+                const surface = node.firstElementChild;
+                if (surface && surface.matches?.(foregroundSelector)) {
+                  priorityNodesToTranslate.push(surface);
+                  continue;
+                }
+              } else if (node.matches?.('[data-base-ui-portal]')) {
+                const surface = node.firstElementChild;
+                if (surface && surface.matches?.(foregroundSelector)) {
+                  priorityNodesToTranslate.push(surface);
+                  continue;
+                }
+              } else if (node.matches?.(foregroundSelector)) {
+                priorityNodesToTranslate.push(node);
+                continue;
+              }
             }
             nodesToTranslate.push(node);
           }
