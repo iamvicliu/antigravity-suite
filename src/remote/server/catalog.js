@@ -659,7 +659,8 @@ function isOrderableProjectId(rawId) {
 function createSessionCatalogStore() {
   const registryByDir = new Map();
   const projectsCache = { projectsDir: '', fetchedAt: 0, data: null };
-  const trajCache = { at: 0, data: null };
+  const trajCache = { at: 0, data: null, hasRunning: false };
+  let trajInflightPromise = null;
   const MAX_PROJECT_ORDER_REQUEST = 5000;
 
   function persistCatalogStore(store, nowMs = Date.now(), conversationsOverride = null) {
@@ -884,75 +885,95 @@ function createSessionCatalogStore() {
   async function fetchTrajectories(options = {}) {
     const customConnect = options.localApiConnect || globalThis.__AG_REMOTE_TEST_API__;
     const nowMs = Date.now();
-    if (!customConnect && !options.bypassCache && !options.bypassCatalogCache && trajCache.data && nowMs - trajCache.at < 2000) {
+    const defaultTtlMs = trajCache.hasRunning ? 3000 : 10000;
+    const effectiveTtlMs = Number(options.trajCacheTtlMs) >= 0 ? Number(options.trajCacheTtlMs) : defaultTtlMs;
+    if (!customConnect && !options.bypassCache && !options.bypassCatalogCache && trajCache.data && nowMs - trajCache.at < effectiveTtlMs) {
       return { ...trajCache.data, fromCache: true };
     }
-
-    try {
-      const api = await resolveLocalApi(options);
-      if (!api || typeof api.call !== 'function') return null;
-      const runBatch = async (client, allowThrow) => {
-        let trajFailed = false;
-        const [trajRes, listProjRes] = await Promise.all([
-          withRaceTimeout(
-            Promise.resolve()
-              .then(() => client.call('GetAllCascadeTrajectories', {}))
-              .catch((err) => {
-                trajFailed = true;
-                if (allowThrow) throw err;
-                return null;
-              }),
-            1500,
-            null
-          ),
-          withRaceTimeout(Promise.resolve().then(() => client.call('ListProjects', {})).catch(() => null), 1000, null)
-        ]);
-        return { trajRes, listProjRes, trajFailed };
-      };
-      let batch = await runBatch(api, !customConnect).catch(() => null);
-      if ((!batch || batch.trajFailed) && !customConnect) {
-        invalidateSharedLocalApi();
-        const retryApi = await resolveLocalApi(options);
-        if (retryApi && typeof retryApi.call === 'function') {
-          batch = await runBatch(retryApi, false).catch(() => null);
-        }
-      }
-      const trajRes = batch?.trajRes || null;
-      const listProjRes = batch?.listProjRes || null;
-      const trajSucceeded = Boolean(
-        trajRes &&
-        typeof trajRes === 'object' &&
-        !Array.isArray(trajRes) &&
-        trajRes.ok !== false &&
-        !trajRes.error &&
-        trajRes.failed !== true
-      );
-      const hasSummaries = Boolean(
-        trajSucceeded &&
-        trajRes.trajectorySummaries &&
-        typeof trajRes.trajectorySummaries === 'object' &&
-        !Array.isArray(trajRes.trajectorySummaries)
-      );
-      const hasListProjects = Boolean(listProjRes && Array.isArray(listProjRes.projectIds));
-      const fetchedAt = Date.now();
-      const trajAuthoritative = Boolean(hasSummaries && isAuthoritativeTrajectoryResponse(trajRes));
-      const data = {
-        trajOk: hasSummaries,
-        listOk: hasListProjects,
-        authoritative: trajAuthoritative,
-        fromCache: false,
-        fetchedAt,
-        summaries: hasSummaries ? trajRes.trajectorySummaries : {},
-        projectIds: hasListProjects ? listProjRes.projectIds : []
-      };
-      if (!customConnect && hasSummaries && hasListProjects) {
-        trajCache.at = fetchedAt;
-        trajCache.data = data;
-      }
-      return data;
-    } catch {
-      return null;
+    if (!customConnect && !options.bypassCache && !options.bypassCatalogCache && trajInflightPromise) {
+      return await trajInflightPromise;
     }
+
+    const runFetchJob = async () => {
+      try {
+        const api = await resolveLocalApi(options);
+        if (!api || typeof api.call !== 'function') return null;
+        const runBatch = async (client, allowThrow) => {
+          let trajFailed = false;
+          const [trajRes, listProjRes] = await Promise.all([
+            withRaceTimeout(
+              Promise.resolve()
+                .then(() => client.call('GetAllCascadeTrajectories', {}))
+                .catch((err) => {
+                  trajFailed = true;
+                  if (allowThrow) throw err;
+                  return null;
+                }),
+              1500,
+              null
+            ),
+            withRaceTimeout(Promise.resolve().then(() => client.call('ListProjects', {})).catch(() => null), 1000, null)
+          ]);
+          return { trajRes, listProjRes, trajFailed };
+        };
+        let batch = await runBatch(api, !customConnect).catch(() => null);
+        if ((!batch || batch.trajFailed) && !customConnect) {
+          invalidateSharedLocalApi();
+          const retryApi = await resolveLocalApi(options);
+          if (retryApi && typeof retryApi.call === 'function') {
+            batch = await runBatch(retryApi, false).catch(() => null);
+          }
+        }
+        const trajRes = batch?.trajRes || null;
+        const listProjRes = batch?.listProjRes || null;
+        const trajSucceeded = Boolean(
+          trajRes &&
+          typeof trajRes === 'object' &&
+          !Array.isArray(trajRes) &&
+          trajRes.ok !== false &&
+          !trajRes.error &&
+          trajRes.failed !== true
+        );
+        const hasSummaries = Boolean(
+          trajSucceeded &&
+          trajRes.trajectorySummaries &&
+          typeof trajRes.trajectorySummaries === 'object' &&
+          !Array.isArray(trajRes.trajectorySummaries)
+        );
+        const hasListProjects = Boolean(listProjRes && Array.isArray(listProjRes.projectIds));
+        const fetchedAt = Date.now();
+        const trajAuthoritative = Boolean(hasSummaries && isAuthoritativeTrajectoryResponse(trajRes));
+        const summariesObj = hasSummaries ? trajRes.trajectorySummaries : {};
+        const data = {
+          trajOk: hasSummaries,
+          listOk: hasListProjects,
+          authoritative: trajAuthoritative,
+          fromCache: false,
+          fetchedAt,
+          summaries: summariesObj,
+          projectIds: hasListProjects ? listProjRes.projectIds : []
+        };
+        if (!customConnect && hasSummaries && hasListProjects) {
+          trajCache.at = fetchedAt;
+          trajCache.data = data;
+          trajCache.hasRunning = Object.values(summariesObj).some(
+            (s) => s && String(s.status || '').trim() === 'CASCADE_RUN_STATUS_RUNNING'
+          );
+        }
+        return data;
+      } catch {
+        return null;
+      }
+    };
+
+    if (!customConnect && !options.bypassCache && !options.bypassCatalogCache) {
+      const p = runFetchJob().finally(() => {
+        if (trajInflightPromise === p) trajInflightPromise = null;
+      });
+      trajInflightPromise = p;
+      return await p;
+    }
+    return await runFetchJob();
   }
 
   const waitingProbeCache = new Map();
@@ -963,7 +984,8 @@ function createSessionCatalogStore() {
   let waitingProbeCursor = 0;
   const MAX_WAITING_PROBE_CACHE = 200;
   const MAX_WAITING_PROBE_BATCH = 12;
-  const MAX_WAITING_PROBE_CONCURRENCY = 4;
+  const MAX_IDLE_PROBE_PER_BATCH = 4;
+  const MAX_WAITING_PROBE_CONCURRENCY = 2;
   let waitingProbeActiveCount = 0;
   const waitingProbeWaitQueue = [];
 
@@ -1025,7 +1047,7 @@ function createSessionCatalogStore() {
     const store = options.store || null;
     const bgProbeRecentWindowMs = Number(options.bgProbeRecentWindowMs) > 0
       ? Number(options.bgProbeRecentWindowMs)
-      : (30 * 60 * 1000);
+      : (5 * 60 * 1000);
     const bgActiveProbeTtlMs = Number(options.bgActiveProbeTtlMs) >= 0
       ? Number(options.bgActiveProbeTtlMs)
       : 3500;
@@ -1109,10 +1131,11 @@ function createSessionCatalogStore() {
       const cached = waitingProbeCache.get(cid);
       if (!options.bypassCache && cached && cached.sig === sig) {
         const cacheAgeMs = Math.max(0, nowMs - (Number(cached.at) || 0));
+        const inNegBackoff = Boolean(cached.negUntil && nowMs < cached.negUntil);
         const bgNeedsRefresh = Boolean((cached.hasActiveBgTask || hasTrackedBg) && cacheAgeMs >= bgActiveProbeTtlMs);
         const hookNeedsRefresh = Boolean(cached.pendingPostHookCheck && cacheAgeMs >= postHookReprobeTtlMs);
         const handoffNeedsRefresh = Boolean(cached.hasRecentSubagentHandoff && cacheAgeMs >= bgActiveProbeTtlMs);
-        if (!bgNeedsRefresh && !hookNeedsRefresh && !handoffNeedsRefresh) {
+        if (inNegBackoff || (!bgNeedsRefresh && !hookNeedsRefresh && !handoffNeedsRefresh)) {
           applyProbeOutcome(cid, cached);
           continue;
         }
@@ -1159,12 +1182,19 @@ function createSessionCatalogStore() {
     const startIdx = waitingProbeCursor % total;
     const batch = [];
     const selectedCids = new Set();
-    for (let i = 0; i < batchSize; i++) {
+    let idlePickedCount = 0;
+    let scannedCount = 0;
+    for (let i = 0; i < total && batch.length < batchSize; i++) {
       const picked = candidates[(startIdx + i) % total];
+      scannedCount = i + 1;
+      if (picked.priority >= 1) {
+        if (idlePickedCount >= MAX_IDLE_PROBE_PER_BATCH) continue;
+        idlePickedCount += 1;
+      }
       batch.push(picked);
       selectedCids.add(picked.cid);
     }
-    waitingProbeCursor = (startIdx + batchSize) % total;
+    waitingProbeCursor = (startIdx + scannedCount) % total;
 
     // 刷新期间未进入本轮 batch 的候选会话，保留其既有后台/等待运行信号，避免轮询抖动闪回空闲
     for (const item of candidates) {
@@ -1201,7 +1231,7 @@ function createSessionCatalogStore() {
               tailOffset = stepOffset;
             }
           }
-          if (!tailSteps) {
+          if (!tailSteps && item.stepCount === 0 && item.rawStatus === 'CASCADE_RUN_STATUS_RUNNING') {
             if (waitingProbeGlobalEpoch !== curEpoch || waitingProbeGen.get(item.cid) !== myGen) {
               return null;
             }
@@ -1214,6 +1244,24 @@ function createSessionCatalogStore() {
               tailOffset = Math.max(0, stepsArr.length - TAIL_PROBE_WINDOW);
               tailSteps = stepsArr.slice(tailOffset);
             }
+          }
+          if (!tailSteps) {
+            if (waitingProbeGlobalEpoch === curEpoch && waitingProbeGen.get(item.cid) === myGen) {
+              const probeFailMs = Number(options.nowMs) > 0 ? Number(options.nowMs) : Date.now();
+              const hasBgFallback = Boolean(item.staleFallback?.hasActiveBgTask);
+              if (waitingProbeCache.size >= MAX_WAITING_PROBE_CACHE && !waitingProbeCache.has(item.cid)) {
+                const oldest = waitingProbeCache.keys().next().value;
+                if (oldest !== undefined) waitingProbeCache.delete(oldest);
+              }
+              const negRec = {
+                ...(item.staleFallback || {}),
+                sig: item.sig,
+                negUntil: probeFailMs + (hasBgFallback ? bgActiveProbeTtlMs : 60000),
+                at: probeFailMs
+              };
+              waitingProbeCache.set(item.cid, negRec);
+            }
+            return item.staleFallback || null;
           }
           if (Array.isArray(tailSteps)) {
             const probeNowMs = Number(options.nowMs) > 0 ? Number(options.nowMs) : Date.now();
@@ -2942,6 +2990,26 @@ function createSessionCatalogStore() {
     return Boolean(store.subagentIds?.has?.(cid));
   }
 
+  function getCacheStats() {
+    let storeMapSize = 0;
+    let subagentStatesSize = 0;
+    let subagentIdsSize = 0;
+    for (const store of registryByDir.values()) {
+      storeMapSize += store?.map?.size || 0;
+      subagentStatesSize += store?.subagentStates?.size || 0;
+      subagentIdsSize += store?.subagentIds?.size || 0;
+    }
+    return {
+      storesCount: registryByDir.size,
+      storeMapSize,
+      waitingProbeCacheSize: waitingProbeCache.size,
+      trackedBgTasksSize: trackedActiveBgTasks.size,
+      subagentStatesSize,
+      subagentIdsSize,
+      trajCacheAgeMs: trajCache.at > 0 ? Math.max(0, Date.now() - trajCache.at) : -1
+    };
+  }
+
   return {
     enrichSnapshot,
     listConversations,
@@ -2965,7 +3033,8 @@ function createSessionCatalogStore() {
     prependProjectOrder,
     applyConversationMutation,
     removeConversationFromCatalog,
-    getCatalogSnapshotForDir
+    getCatalogSnapshotForDir,
+    getCacheStats
   };
 }
 

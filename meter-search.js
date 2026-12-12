@@ -12,8 +12,9 @@ const MAX_RESULTS_LIMIT = 50;
 const MAX_PER_CONVERSATION_LIMIT = 5;
 const MAX_TRANSCRIPT_READ_BYTES = 4 * 1024 * 1024;
 const MAX_SCAN_DIRS = 2000;
-const MAX_CACHE_FILES = 120;
-const MAX_CACHE_BYTES = 48 * 1024 * 1024;
+const MAX_CACHE_FILES = 32;
+const MAX_CACHE_BYTES = 12 * 1024 * 1024;
+const SEARCH_CACHE_IDLE_MS = 5 * 60 * 1000;
 const MAX_SINGLE_FILE_CACHE_BYTES = 2 * 1024 * 1024;
 const MAX_CONCURRENT_SEARCHES = 3;
 const MAX_CODE_FENCE_BLOCKS = 20;
@@ -21,7 +22,21 @@ const MAX_CODE_FENCE_CHARS = 8000;
 
 const transcriptParseCache = new Map();
 let transcriptCacheBytes = 0;
+let searchCacheIdleTimer = null;
 let activeSearches = 0;
+
+function scheduleSearchCacheIdleClear() {
+  if (searchCacheIdleTimer) {
+    clearTimeout(searchCacheIdleTimer);
+    searchCacheIdleTimer = null;
+  }
+  searchCacheIdleTimer = setTimeout(() => {
+    searchCacheIdleTimer = null;
+    transcriptParseCache.clear();
+    transcriptCacheBytes = 0;
+  }, SEARCH_CACHE_IDLE_MS);
+  if (typeof searchCacheIdleTimer.unref === 'function') searchCacheIdleTimer.unref();
+}
 
 function isValidConversationId(id) {
   return typeof id === 'string' && CONVERSATION_ID_RE.test(id) && !id.includes('..');
@@ -293,6 +308,7 @@ function setBoundedParseCache(filePath, record) {
   record.approxBytes = approxBytes;
   transcriptParseCache.set(filePath, record);
   transcriptCacheBytes += approxBytes;
+  scheduleSearchCacheIdleClear();
 
   while (transcriptParseCache.size > MAX_CACHE_FILES || transcriptCacheBytes > MAX_CACHE_BYTES) {
     const oldestKey = transcriptParseCache.keys().next().value;
@@ -693,7 +709,7 @@ async function searchTranscripts(query, options = {}) {
   }
 }
 
-function _getCacheStatsForTest() {
+function getSearchCacheStats() {
   return {
     files: transcriptParseCache.size,
     bytes: transcriptCacheBytes,
@@ -702,11 +718,16 @@ function _getCacheStatsForTest() {
   };
 }
 
+function _getCacheStatsForTest() {
+  return getSearchCacheStats();
+}
+
 module.exports = {
   searchTranscripts,
   isValidConversationId,
   extractUserRequestText,
   redactSensitiveText,
   safeSliceSurrogates,
+  getSearchCacheStats,
   _getCacheStatsForTest
 };

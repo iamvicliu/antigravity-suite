@@ -7,7 +7,7 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { getStateDir } = require('../../../asar-engine');
-const { searchTranscripts } = require('../../../meter-search');
+const { searchTranscripts, getSearchCacheStats } = require('../../../meter-search');
 const {
   readProjectGroups,
   saveProjectGroups,
@@ -48,6 +48,7 @@ function createHttpServerDomain({
   workspaceFs,
   trajectoryHistory,
   btw,
+  cdpBridge,
   buildMobileAppHtml
 }) {
   const {
@@ -1064,15 +1065,17 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
 
   let usageRefreshPromise = null;
   let usageAttemptedAt = 0;
+  let lastClientActivityAt = 0;
+  const usageSummaryTtlMs = Number(options.usageSummaryTtlMs) >= 0 ? Number(options.usageSummaryTtlMs) : (5 * 60 * 1000);
   const getCachedUsageSummary = async () => {
     const now = Date.now();
-    if (cachedUsageData && (now - cachedUsageAt) < 15000) {
+    if (cachedUsageData && (now - cachedUsageAt) < usageSummaryTtlMs) {
       return extractCompactUsageSummary(cachedUsageData);
     }
     if (typeof options.getUsageData !== 'function' && typeof options.fetchSnapshot === 'function') {
       return null;
     }
-    if (!usageRefreshPromise && (now - usageAttemptedAt) < 15000) {
+    if (!usageRefreshPromise && (now - usageAttemptedAt) < Math.max(15000, Math.min(usageSummaryTtlMs, 60000))) {
       return cachedUsageData ? extractCompactUsageSummary(cachedUsageData) : null;
     }
     if (!usageRefreshPromise) {
@@ -1357,6 +1360,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       ? webPushManager.peekPendingTransitions(convList)
       : [];
     const pendingSet = new Set(pendingTransitions.map((t) => t.id));
+    const rawRecentWindow = hydrateOpts?.notifyHydrateRecentWindowMs ?? options.notifyHydrateRecentWindowMs;
+    const recentWindowMs = Number(rawRecentWindow) > 0 ? Number(rawRecentWindow) : (2 * 60 * 60 * 1000);
     const priorityFetch = [];
     const secondaryFetch = [];
     const nowHydrate = Date.now();
@@ -1366,6 +1371,15 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       const isPendingTransition = pendingSet.has(c.id);
       const needsSummary = isPendingTransition || c.completedUnread === true || c.status === 'waiting';
       if (!needsSummary) continue;
+      if (!isPendingTransition) {
+        const updMs = Number(c.updatedAt) || 0;
+        if (!(updMs > 0)) {
+          continue;
+        }
+        if (updMs >= 946684800000 && (nowHydrate - updMs) > recentWindowMs) {
+          continue;
+        }
+      }
       const cached = convNotifyPreviewCache.get(c.id);
       if (isPreviewCacheMatch(cached, c)) continue;
       const negKey = `${c.id}::${Math.max(0, Number(c.stepCount) || 0)}::${Math.floor(Number(c.updatedAt) || 0)}`;
@@ -1376,7 +1390,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       if (isPendingTransition) priorityFetch.push(c);
       else secondaryFetch.push(c);
     }
-    const toFetch = priorityFetch.concat(secondaryFetch);
+    secondaryFetch.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    const toFetch = priorityFetch.slice(0, 5).concat(secondaryFetch.slice(0, 3));
     const pendingHydrateKeys = new Set();
     let timedOut = false;
 
@@ -1402,7 +1417,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                 tailSteps = stepRes.steps;
               }
             }
-            if (!tailSteps.length) {
+            if (!tailSteps.length && totalSteps === 0 && isPendingTrans) {
               const trajRes = await Promise.resolve().then(() => callLsRpc('GetCascadeTrajectory', {
                 cascadeId: c.id,
                 trajectoryVerbosity: 3
@@ -1425,7 +1440,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               }
             }
             if (!tailSteps.length) {
-              rememberConvNotifyNeg(turnKey, isPendingTrans ? 2000 : 12000);
+              rememberConvNotifyNeg(turnKey, isPendingTrans ? 3000 : 60000);
               return;
             }
             if (totalSteps > 0) {
@@ -1580,12 +1595,21 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
   const startPushWatcher = (intervalMs = 6000) => {
     stopPushWatcher();
     const stepMs = Math.max(50, Number(intervalMs) || 6000);
+    let idleTickMod = 0;
     pushWatcherTimer = setInterval(() => {
       try {
         const info = webPushManager.getPublicInfo();
         if (!info.prefs?.enabled || info.subscriptionCount <= 0) return;
       } catch {
         return;
+      }
+      const clientIdleMs = lastClientActivityAt > 0 ? (Date.now() - lastClientActivityAt) : Infinity;
+      if (stepMs >= 1000 && clientIdleMs > 60000) {
+        const shouldSkip = (idleTickMod % 3) !== 0;
+        idleTickMod = (idleTickMod + 1) % 3;
+        if (shouldSkip) return;
+      } else {
+        idleTickMod = 0;
       }
       void refreshPushStateFromCatalog(false);
     }, stepMs);
@@ -2213,6 +2237,47 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     return { kind: 'range', start, end };
   }
 
+  const buildDebugMemoryPayload = () => {
+    const mem = process.memoryUsage();
+    const toMB = (b) => Number(((Number(b) || 0) / (1024 * 1024)).toFixed(2));
+    let collectorStats = null;
+    try {
+      const collector = require('../../../meter-collector');
+      collectorStats = typeof collector?.getCollectorCacheStats === 'function' ? collector.getCollectorCacheStats() : null;
+    } catch {}
+    let searchStats = null;
+    try {
+      searchStats = typeof getSearchCacheStats === 'function' ? getSearchCacheStats() : null;
+    } catch {}
+    const activeCatStore = options.catalogStore || defaultCatalogStore;
+    return {
+      ok: true,
+      pid: process.pid,
+      uptimeSec: Math.round(process.uptime()),
+      memory: {
+        rssMB: toMB(mem.rss),
+        heapUsedMB: toMB(mem.heapUsed),
+        heapTotalMB: toMB(mem.heapTotal),
+        externalMB: toMB(mem.external),
+        arrayBuffersMB: toMB(mem.arrayBuffers)
+      },
+      caches: {
+        history: typeof historyManager?.getCacheStats === 'function' ? historyManager.getCacheStats() : null,
+        catalog: typeof activeCatStore?.getCacheStats === 'function' ? activeCatStore.getCacheStats() : null,
+        collector: collectorStats,
+        search: searchStats,
+        cdpPool: typeof cdpBridge?.getPoolStats === 'function' ? cdpBridge.getPoolStats() : null,
+        http: {
+          stagedComposerCount: stagedComposerUploadsByKey.size,
+          stagedEditCount: stagedEditUploadsByKey.size,
+          convNotifyPreviewCount: convNotifyPreviewCache.size,
+          convConfirmedTurnCount: convConfirmedTurnCache.size,
+          convNotifyNegCount: convNotifyNegCache.size
+        }
+      }
+    };
+  };
+
   const httpHandler = async (req, res) => {
     const config = getActiveConfig();
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -2419,6 +2484,9 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     if (!isProbeReq && (pathname === '/' || pathname === '/api/ping' || pathname === '/api/snapshot' || pathname === '/api/action')) {
       recordPairedDeviceAccess(req, config.token, Date.now(), activeTunnelUrl);
     }
+    if (!isProbeReq && (pathname === '/api/snapshot' || pathname === '/api/action' || pathname === '/api/conversations' || pathname === '/api/messages')) {
+      lastClientActivityAt = Date.now();
+    }
 
     if (req.method === 'GET' && pathname === '/') {
       if (uiVersion !== MOBILE_UI_VERSION) {
@@ -2456,6 +2524,12 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         enabledChannels: config.enabledChannels,
         displayConfig: sanitizeRemoteDisplayConfig(config.remoteDisplay)
       }));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/debug/memory') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(buildDebugMemoryPayload()));
       return;
     }
 
@@ -6460,6 +6534,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not Found');
   };
+  httpHandler.getMemoryDiagnostics = buildDebugMemoryPayload;
   httpHandler.pollPushState = refreshPushStateFromCatalog;
   httpHandler.startPushWatcher = startPushWatcher;
   httpHandler.stopPushWatcher = stopPushWatcher;
@@ -6569,6 +6644,7 @@ function startMobileRemoteServer() {
       try { srv.close(); } catch {}
     }
     boundServers.clear();
+    try { cdpBridge?.closeAllCdpSockets?.(); } catch {}
     if (managedTailscaleServePort > 0) {
       const cleanupPort = managedTailscaleServePort;
       managedTailscaleServePort = 0;
@@ -6587,6 +6663,7 @@ function startMobileRemoteServer() {
     getTunnelStatus: () => tunnelCtrl.getStatus(),
     ensureTunnelRunning: () => tunnelCtrl.ensureRunning(),
     configureTunnel: (patch) => tunnelCtrl.configure(patch),
+    getMemoryDiagnostics: () => handler.getMemoryDiagnostics?.() || null,
     stop
   };
 }

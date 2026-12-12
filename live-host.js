@@ -19,9 +19,10 @@ const {
   savePluginSettings,
   launchCliSession,
   detectAvailableTerminals,
-  pickTerminalExecutableDialog
+  pickTerminalExecutableDialog,
+  getCollectorCacheStats
 } = require('./meter-collector');
-const { searchTranscripts } = require('./meter-search');
+const { searchTranscripts, getSearchCacheStats } = require('./meter-search');
 const { getStateDir } = require('./asar-engine');
 const { safeReadJsonSync, safeWriteJsonSync } = require('./meter-storage');
 const {
@@ -73,8 +74,34 @@ const ALLOWED_ROUTES = [
   '/save-conversation-folders',
   '/get-project-groups',
   '/save-project-groups',
-  '/get-project-catalog'
+  '/get-project-catalog',
+  '/debug-memory'
 ];
+
+function collectProcessMemoryDiagnostics(remoteHandle = null) {
+  const remoteDiag = typeof remoteHandle?.getMemoryDiagnostics === 'function'
+    ? remoteHandle.getMemoryDiagnostics()
+    : null;
+  if (remoteDiag && typeof remoteDiag === 'object') return remoteDiag;
+  const mem = process.memoryUsage();
+  const toMB = (b) => Number(((Number(b) || 0) / (1024 * 1024)).toFixed(2));
+  return {
+    ok: true,
+    pid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    memory: {
+      rssMB: toMB(mem.rss),
+      heapUsedMB: toMB(mem.heapUsed),
+      heapTotalMB: toMB(mem.heapTotal),
+      externalMB: toMB(mem.external),
+      arrayBuffersMB: toMB(mem.arrayBuffers)
+    },
+    caches: {
+      collector: typeof getCollectorCacheStats === 'function' ? getCollectorCacheStats() : null,
+      search: typeof getSearchCacheStats === 'function' ? getSearchCacheStats() : null
+    }
+  };
+}
 
 function readSuitePackageVersion() {
   try {
@@ -745,9 +772,14 @@ async function startEmbeddedLiveBridge(options = {}) {
   );
   const stamp = options.stampPath || path.join(getStateDir(), '.live-session.json');
   const writeStamp = options.writeStamp !== false;
+  const dockBadgeDisabled = Boolean(
+    options.disableDockBadge === true ||
+    process.env.AG_DISABLE_DOCK_BADGE === '1' ||
+    process.argv.includes('--no-dock-badge')
+  );
   let remoteHandle = null;
   let dockBadge = null;
-  if (options.disableDockBadge !== true) {
+  if (!dockBadgeDisabled) {
     try {
       const initialUiPrefs = getPluginSettings()?.uiPreferences || {};
       dockBadge = createMacosDockBadgeManager({
@@ -894,6 +926,11 @@ async function startEmbeddedLiveBridge(options = {}) {
         if (req.url === '/get-project-catalog') {
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: true, ...readDesktopProjectCatalogSummary() }));
+          return;
+        }
+        if (req.url === '/debug-memory') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(collectProcessMemoryDiagnostics(remoteHandle)));
           return;
         }
         if (req.url === '/launch-cli') {
@@ -1677,6 +1714,7 @@ if (require.main === module) {
 
 module.exports = {
   startEmbeddedLiveBridge,
+  collectProcessMemoryDiagnostics,
   resolveSafeExternalUrl,
   resolveSafeEditablePath,
   resolveSafeLocalPath,

@@ -178,7 +178,60 @@ async function ensureLiveBridgeIfNeeded(options = {}) {
   }
 }
 
-async function cmdStatus(customPath) {
+async function fetchLiveBridgeMemory(liveSessionPath, origin) {
+  try {
+    if (!liveSessionPath || !fs.existsSync(liveSessionPath)) return null;
+    const info = JSON.parse(fs.readFileSync(liveSessionPath, 'utf8'));
+    if (!info || !info.pid || !info.port || !info.token) return null;
+    process.kill(info.pid, 0);
+    let psRssMB = null;
+    if (process.platform !== 'win32') {
+      try {
+        const out = spawnSync('ps', ['-o', 'rss=', '-p', String(info.pid)], { encoding: 'utf8', timeout: 1500 });
+        const kb = Number.parseInt(String(out.stdout || '').trim(), 10);
+        if (Number.isFinite(kb) && kb > 0) psRssMB = Number((kb / 1024).toFixed(2));
+      } catch {}
+    }
+    const reqOrigin = origin || info.origin || `http://127.0.0.1:${info.port}`;
+    const bridgeDiag = await new Promise((resolve) => {
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port: info.port,
+        path: '/debug-memory',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Origin': reqOrigin,
+          'X-AG-Context-Token': info.token
+        },
+        timeout: 2000
+      }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            resolve(data && data.ok ? data : null);
+          } catch {
+            resolve(null);
+          }
+        });
+      });
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => { req.destroy(); resolve(null); });
+      req.end('{}');
+    });
+    return {
+      pid: info.pid,
+      psRssMB,
+      ...(bridgeDiag || {})
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function cmdStatus(customPath, opts = {}) {
   let asarPath = null;
   let version = null;
   let asarPatched = false;
@@ -191,12 +244,23 @@ async function cmdStatus(customPath) {
 
   const live = await queryLiveWindow();
   const py = resolvePython();
+  const statePath = path.join(getStateDir(), '.live-session.json');
+  const legacyPath = path.join(__dirname, '.live-session.json');
+  const liveSessionPath = fs.existsSync(statePath) ? statePath : (fs.existsSync(legacyPath) ? legacyPath : null);
+  const liveBridgeMemory = opts.showMemory || liveSessionPath
+    ? await fetchLiveBridgeMemory(liveSessionPath, live.origin)
+    : null;
   const report = {
     asarPath,
     antigravityVersion: version,
     asarPatched,
     liveWindow: live,
-    pythonAttachmentScanner: py || 'unavailable (optional)'
+    pythonAttachmentScanner: py || 'unavailable (optional)',
+    ...(liveBridgeMemory ? {
+      liveBridgeMemory: opts.showMemory
+        ? liveBridgeMemory
+        : { pid: liveBridgeMemory.pid, psRssMB: liveBridgeMemory.psRssMB, memory: liveBridgeMemory.memory || null }
+    } : {})
   };
   console.log(JSON.stringify(report, null, 2));
   return report;
@@ -234,6 +298,8 @@ async function main() {
   const pathIdx = args.indexOf('--path');
   const customPath = pathIdx >= 0 ? args[pathIdx + 1] : null;
   const noRemote = args.includes('--no-remote') || process.env.AG_DISABLE_MOBILE_REMOTE === '1';
+  const noDockBadge = args.includes('--no-dock-badge') || process.env.AG_DISABLE_DOCK_BADGE === '1';
+  if (noDockBadge) process.env.AG_DISABLE_DOCK_BADGE = '1';
 
   if (cmd === 'live') {
     await ensureLiveBridgeIfNeeded({ forceFreshBridge: true, noRemote });
@@ -263,7 +329,7 @@ async function main() {
     console.log(`  - 4. 真实模型请求: 待通过真实在线会话验证 (分层标定)`);
     if (r.error) console.log(`  ⚠️ 诊断提示: ${r.error}`);
   } else if (cmd === 'status') {
-    await cmdStatus(customPath);
+    await cmdStatus(customPath, { showMemory: args.includes('--mem') });
   } else if (cmd === 'check') {
     await cmdCheck(customPath);
   } else if (cmd === 'remote') {
@@ -345,7 +411,7 @@ async function main() {
   node cli.js live [--no-remote]            免改盘 CDP 热挂载到当前运行窗口（默认命令；加 --no-remote 关闭手机远程监听）
   node cli.js dispose                       通过 CDP 热卸载当前运行窗口中的挂载组件
   node cli.js update [--no-remote]          从 GitHub 拉取最新代码并自动热刷新当前窗口
-  node cli.js status                        查看运行状态与官方安装包签名完整性
+  node cli.js status [--mem]                 查看运行状态与官方安装包签名完整性（加 --mem 展开缓存内存明细）
   node cli.js remote [--tunnel on|off] [--reset-token] [--json]  打印手机「四通道」融合配对链接与终端二维码
   node cli.js check                         执行前置环境健康检查
   node cli.js upstreams [--json]            检查参考上游项目更新并与当前基线比对
