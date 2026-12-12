@@ -40,6 +40,7 @@ Acceso rápido: [Funciones clave](#funciones-clave) · [Instalación en 1 minuto
 
 - **Limpia al volver, conserva lo pendiente**: Al regresar a la ventana borra los avisos azules y mantiene los rojos hasta atenderlos (o usa el modo solo insignia en **`⚙️` → `🌐 Language & Appearance`**).
 - **Ayudante con firma propia (`macOS 13.0+`)**: Usa la app auxiliar **`AntigravityDockOverlay.app`** para conservar el permiso de Accesibilidad entre reinicios y actualizaciones de la app oficial. Pulsa **Grant Access** en **`⚙️` → `🌐 Language & Appearance`** y marca **`AntigravityDockOverlay`** en Ajustes del Sistema → Accesibilidad (si no aparece en la lista, pulsa **Reveal in Finder** abajo y arrástrala, o usa **Copy App Path** y pégala con `⌘⇧G`; si tras actualizar el ayudante una entrada previa deja de responder, selecciónala, pulsa `-` para quitarla y vuelve a arrastrarla) y pruébalo al instante con **Test Alert**.
+- **Lanzador mejorado en el Dock con un clic (sin parches)**: Desde **`⚙️` → `🌐 Language & Appearance`** → **macOS Dock Enhanced Launcher** puedes generar, actualizar, localizar en Finder o quitar del Dock (eliminando también el paquete en `~/Applications`) el lanzador `Antigravity 增强启动器.app` con insignia morada (también disponible con `ag-context-meter install-launcher`).
 
 ### 3. 📱 Control remoto ultrarrápido desde móvil o PC (mucho más rápido que el oficial)
 

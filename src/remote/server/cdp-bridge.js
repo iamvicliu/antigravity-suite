@@ -16,7 +16,7 @@ function listElectronWebContentsTargets() {
         if (!wc || wc.isDestroyed?.()) return false;
         if (wc.hostWebContents) return false;
         const url = String(wc.getURL?.() || '');
-        return /^https:\/\/127\.0\.0\.1:\d+\//.test(url);
+        return /^https?:\/\/127\.0\.0\.1:\d+\//.test(url);
       })
       .map((wc) => ({
         id: `wc-${wc.id}`,

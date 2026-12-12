@@ -34,6 +34,7 @@ COMMON_FILES = [
     "lock-waitq.js",
     "src/shared/sidebar-organization.js",
     "macos-dock-badge.js",
+    "macos-dock-launcher.js",
     "remote-web-push.js",
     "local-api.js",
     "meter-core.js",

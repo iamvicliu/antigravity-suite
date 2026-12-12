@@ -40,6 +40,7 @@
 
 - **창으로 돌아오면 자동 해제, 승인 알림은 유지**: 창으로 복귀하면 파란 미확인 배지는 자동 해제되며 빨간 승인 배지는 처리 전까지 유지됩니다(**`⚙️` → `🌐 Language & Appearance`** 에서 숫자 배지만 표시 모드로 전환 가능).
 - **독립 서명 헬퍼(`macOS 13.0+`)**: 전용 서명 앱인 **`AntigravityDockOverlay.app`** 을 통해 재시작이나 공식 앱 업데이트 후에도 손쉬운 사용 권한이 풀리지 않습니다. 최초 사용 시 **`⚙️` → `🌐 Language & Appearance`** 에서 **Grant Access** 를 눌러 손쉬운 사용 목록의 **`AntigravityDockOverlay`** 를 허용하세요(목록에 보이지 않으면 아래 **Reveal in Finder** 로 찾아 바로 끌어다 놓거나 **Copy App Path** 로 복사해 `⌘⇧G` 로 지정, 기존 항목이 작동하지 않으면 `-` 로 삭제 후 다시 추가하면 몇 초 안에 자동 활성화됩니다). **Test Alert** 로 바로 미리 볼 수 있습니다.
+- **원클릭 Dock 확장 런처(무패치)**: **`⚙️` → `🌐 Language & Appearance`** 의 **macOS Dock Enhanced Launcher** 카드에서 보라색 번개 배지 아이콘(`Antigravity 增强启动器.app`)의 Dock 고정·갱신·Finder 위치 확인·제거(`~/Applications` 앱 번들 함께 삭제)를 한 번에 처리할 수 있습니다(`ag-context-meter install-launcher` CLI도 지원).
 
 ### 3. 📱 모바일 / PC 초고속 원격 제어 (공식보다 훨씬 빠름)
 
