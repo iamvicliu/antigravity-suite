@@ -16016,7 +16016,8 @@
   const isolatedSnapCache = new Map();
   const isolatedSnapInflight = new Map();
   const isolatedGenCountCache = new Map();
-  const MAX_ISOLATED_SNAP_CACHE = 16;
+  const MAX_ISOLATED_SNAP_CACHE = 6;
+  const MAX_ISOLATED_GEN_COUNT_CACHE = 12;
 
   function resolveIsolatedCacheSig(reqConvId, opts) {
     const optSig = String(opts?.trajSig || '').trim();
@@ -16143,14 +16144,16 @@
         let expected = 0;
         let genList = [];
 
-        if (knownStepCount >= 600) {
-          const tailStart = Math.max(0, knownStepCount - 240);
+        if (knownStepCount >= 120) {
+          const isVeryLong = knownStepCount >= 600;
+          const tailStart = Math.max(0, knownStepCount - (isVeryLong ? 240 : 80));
+          const maxTailPages = isVeryLong ? 3 : 2;
           const prevGenCount = Number(isolatedGenCountCache.get(reqConvId) || 0) || 0;
           const reqGenOffset = prevGenCount > 3 ? (prevGenCount - 3) : 0;
           const tailStepsPromise = (async () => {
             const collected = [];
             let off = tailStart;
-            for (let n = 0; n < 3 && off < knownStepCount + 120; n++) {
+            for (let n = 0; n < maxTailPages && off < knownStepCount + 120; n++) {
               const pRes = await callLanguageServerRpc('GetCascadeTrajectorySteps', {
                 cascadeId: reqConvId,
                 stepOffset: off,
@@ -16189,7 +16192,7 @@
             } else if (fgList.length) {
               isolatedGenCountCache.set(reqConvId, reqGenOffset + fgList.length);
             }
-            while (isolatedGenCountCache.size > 32) {
+            while (isolatedGenCountCache.size > MAX_ISOLATED_GEN_COUNT_CACHE) {
               const oldestGenK = isolatedGenCountCache.keys().next().value;
               if (oldestGenK !== undefined) isolatedGenCountCache.delete(oldestGenK);
               else break;
@@ -16613,7 +16616,8 @@
       const isolatedContextBadge = isoCanonical.contextBadge || '独立视图';
       const isolatedPulseText = isoCanonical.pulseText;
 
-      const messages = extractMessagesFromTrajectorySteps(steps, 20);
+      const skipMessages = opts?.skipMessages === true;
+      const messages = skipMessages ? [] : extractMessagesFromTrajectorySteps(steps, 20);
       const trajId = String(trajectory?.trajectoryId || '').trim();
       const trajInteractions = extractInteractionsFromTrajectorySteps(steps, {
         cascadeId: reqConvId,
@@ -16632,10 +16636,21 @@
             /RUNNING|PENDING|GENERATING/i.test(String(lastStep?.status || ''))));
 
       let lastAssistantText = '';
-      for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].role === 'assistant' && messages[i].text) {
-          lastAssistantText = messages[i].text;
-          break;
+      if (messages.length) {
+        for (let i = messages.length - 1; i >= 0; i--) {
+          if (messages[i].role === 'assistant' && messages[i].text) {
+            lastAssistantText = messages[i].text;
+            break;
+          }
+        }
+      } else if (skipMessages) {
+        for (let i = steps.length - 1; i >= 0; i--) {
+          const pr = steps[i]?.plannerResponse;
+          const raw = pr ? String(pr.modifiedResponse ?? pr.response ?? '').trim() : '';
+          if (raw) {
+            lastAssistantText = raw;
+            break;
+          }
         }
       }
       const suggestions = !busy

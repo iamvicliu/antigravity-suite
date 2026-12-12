@@ -3320,24 +3320,49 @@ function mergeSubagentsWithHints(catalogSubagents = [], hints = []) {
   return base;
 }
 
-function ensureMessagesHtmlRendered(msgs, sourceList = null) {
-  if (!Array.isArray(msgs)) return [];
-  let srcById = null;
-  for (const m of msgs) {
-    if (!m || m.role !== 'assistant' || m.html !== null) continue;
-    m.html = m.text ? renderSafeMarkdownToHtml(m.text) : '';
-    if (Array.isArray(sourceList) && m.id) {
-      if (!srcById) {
-        srcById = new Map();
-        for (const tm of sourceList) {
-          if (tm && tm.id) srcById.set(tm.id, tm);
-        }
-      }
-      const src = srcById.get(m.id);
-      if (src && src.text === m.text) src.html = m.html;
+  const MAX_RENDERED_HTML_ENTRIES = 200;
+  const MAX_RENDERED_HTML_BYTES = 4 * 1024 * 1024;
+  const renderedHtmlCache = new Map();
+  let renderedHtmlCacheBytes = 0;
+
+  function touchRenderedHtmlCache(key, html) {
+    if (!key) return;
+    const nextBytes = Buffer.byteLength(String(html || ''), 'utf8');
+    const prev = renderedHtmlCache.get(key);
+    if (prev) {
+      renderedHtmlCacheBytes = Math.max(0, renderedHtmlCacheBytes - (prev.bytes || 0));
+      renderedHtmlCache.delete(key);
+    }
+    if (nextBytes > 512 * 1024) return;
+    renderedHtmlCache.set(key, { html, bytes: nextBytes });
+    renderedHtmlCacheBytes += nextBytes;
+    while (renderedHtmlCache.size > MAX_RENDERED_HTML_ENTRIES || renderedHtmlCacheBytes > MAX_RENDERED_HTML_BYTES) {
+      const oldestKey = renderedHtmlCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldVal = renderedHtmlCache.get(oldestKey);
+      renderedHtmlCacheBytes = Math.max(0, renderedHtmlCacheBytes - (oldVal?.bytes || 0));
+      renderedHtmlCache.delete(oldestKey);
     }
   }
-  return msgs;
+
+function ensureMessagesHtmlRendered(msgs, _sourceList = null) {
+  if (!Array.isArray(msgs)) return [];
+  return msgs.map((m) => {
+    if (!m || m.role !== 'assistant' || m.html !== null) return m;
+    const rawText = String(m.text || '');
+    if (!rawText) return { ...m, html: '' };
+    const textHash = crypto.createHash('sha1').update(rawText).digest('hex').slice(0, 12);
+    const cacheKey = `${String(m.id || '')}|${rawText.length}|${textHash}`;
+    const cached = renderedHtmlCache.get(cacheKey);
+    if (cached) {
+      renderedHtmlCache.delete(cacheKey);
+      renderedHtmlCache.set(cacheKey, cached);
+      return { ...m, html: cached.html };
+    }
+    const html = renderSafeMarkdownToHtml(rawText);
+    touchRenderedHtmlCache(cacheKey, html);
+    return { ...m, html };
+  });
 }
 
 function normMsgPrefix(text) {
@@ -4877,7 +4902,7 @@ function mergeUniqueQueuedLists(baseList, incomingList, mergeMeta = false) {
   return baseList;
 }
 
-function createConversationHistoryManager() {
+function createConversationHistoryManager(managerOptions = {}) {
   const cache = new Map();
   const pendingMsgCache = new Map();
   const pendingRawUiCache = new Map();
@@ -4890,10 +4915,65 @@ function createConversationHistoryManager() {
   const invalidatedGenMap = new Map();
   const pendingFetchGenMap = new Map();
   const pendingInvalidatedGenMap = new Map();
-  const MAX_CACHE_ENTRIES = 24;
+  const MAX_CACHE_ENTRIES = Math.max(1, Number(managerOptions.maxCacheEntries) || 6);
+  const MAX_CACHE_BYTES = Math.max(64 * 1024, Number(managerOptions.maxCacheBytes) || (32 * 1024 * 1024));
+  const IDLE_TTL_MS = Math.max(1000, Number(managerOptions.idleTtlMs) || (10 * 60 * 1000));
+  const MAX_PROMPT_OVERRIDE_ENTRIES = 16;
+  const DEFAULT_TAIL_WINDOW_STEPS = Math.max(20, Number(managerOptions.tailWindowSteps) || 260);
+  const TAIL_WINDOW_MIN_TOTAL_STEPS = Math.max(DEFAULT_TAIL_WINDOW_STEPS, Number(managerOptions.tailWindowMinSteps) || 300);
   const MAX_FETCH_GEN_ENTRIES = 2000;
+  let totalCacheBytes = 0;
   let globalFetchSeq = 0;
   let globalPendingSeq = 0;
+
+  function estimateHistoryEntryBytes(rec) {
+    if (!rec || typeof rec !== 'object') return 0;
+    let bytes = 512;
+    const countList = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const m of list) {
+        if (!m || typeof m !== 'object') continue;
+        bytes += 128;
+        if (typeof m.text === 'string') bytes += m.text.length * 2;
+        if (typeof m.thoughtText === 'string') bytes += m.thoughtText.length * 2;
+        if (typeof m.html === 'string') bytes += m.html.length * 2;
+        if (Array.isArray(m.attachments)) {
+          for (const att of m.attachments) {
+            if (att && typeof att.dataUrl === 'string') bytes += att.dataUrl.length * 2;
+            else bytes += 128;
+          }
+        }
+      }
+    };
+    countList(rec.trajMsgs);
+    countList(rec.domTail);
+    return bytes;
+  }
+
+  function evictSession(sessionId) {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return;
+    const old = cache.get(sid);
+    if (old) {
+      totalCacheBytes = Math.max(0, totalCacheBytes - (old._approxBytes || 0));
+      cache.delete(sid);
+    }
+    incrementalTailMetaMap.delete(sid);
+    lastUserConfigMap.delete(sid);
+    pendingMsgCache.delete(sid);
+    pendingRawUiCache.delete(sid);
+    promptOverrideCache.delete(sid);
+  }
+
+  function pruneIdleCacheEntries(nowMs = Date.now(), excludeSid = '') {
+    for (const [k, entry] of Array.from(cache.entries())) {
+      if (k === excludeSid) continue;
+      const accessAt = Number(entry?.lastAccessAt || 0);
+      if (accessAt > 0 && (nowMs - accessAt) > IDLE_TTL_MS) {
+        evictSession(k);
+      }
+    }
+  }
 
   function buildStepAnchorSig(step) {
     if (!step || typeof step !== 'object') return '';
@@ -5068,12 +5148,28 @@ function createConversationHistoryManager() {
     return null;
   }
 
-  function touchCache(sessionId, rec) {
-    if (cache.has(sessionId)) cache.delete(sessionId);
-    cache.set(sessionId, rec);
-    if (cache.size > MAX_CACHE_ENTRIES) {
+  function touchCache(sessionId, rec, nowOverride = 0) {
+    const sid = String(sessionId || '').trim();
+    if (!sid || !rec) return;
+    const nowMs = nowOverride > 0 ? nowOverride : Date.now();
+    pruneIdleCacheEntries(nowMs, sid);
+    const prev = cache.get(sid);
+    if (prev) {
+      totalCacheBytes = Math.max(0, totalCacheBytes - (prev._approxBytes || 0));
+      cache.delete(sid);
+    }
+    const approxBytes = estimateHistoryEntryBytes(rec);
+    const storedRec = {
+      ...rec,
+      lastAccessAt: nowMs,
+      _approxBytes: approxBytes
+    };
+    cache.set(sid, storedRec);
+    totalCacheBytes += approxBytes;
+    while (cache.size > MAX_CACHE_ENTRIES || (totalCacheBytes > MAX_CACHE_BYTES && cache.size > 1)) {
       const oldestKey = cache.keys().next().value;
-      if (oldestKey !== undefined) cache.delete(oldestKey);
+      if (oldestKey === undefined || oldestKey === sid) break;
+      evictSession(oldestKey);
     }
   }
 
@@ -5245,24 +5341,111 @@ function createConversationHistoryManager() {
                   });
                 }
               }
-              return {
-                messages: fullMsgs,
-                queuedMessages,
-                pendingPrompts,
-                pendingApprovals: tailInteractions.pendingApprovals,
-                hasWaitingStep: tailInteractions.hasWaitingStep,
-                subagentHints: Array.from(mergedSubMap.values()),
-                backgroundTasks: Array.from(mergedTaskMap.values()),
-                fetchedSig: reqSig,
-                gen,
-                startedAt
-              };
-            }
-            if (!pageFailed) {
+                return {
+                  messages: fullMsgs,
+                  queuedMessages,
+                  pendingPrompts,
+                  pendingApprovals: tailInteractions.pendingApprovals,
+                  hasWaitingStep: tailInteractions.hasWaitingStep,
+                  subagentHints: Array.from(mergedSubMap.values()),
+                  backgroundTasks: Array.from(mergedTaskMap.values()),
+                  windowStartStep: 0,
+                  hasEarlierSteps: false,
+                  fetchedSig: reqSig,
+                  gen,
+                  startedAt
+                };
+              }
+              if (!pageFailed) {
+                incrementalTailMetaMap.delete(sid);
+              }
+            } else {
               incrementalTailMetaMap.delete(sid);
             }
-          } else {
-            incrementalTailMetaMap.delete(sid);
+          }
+
+        const customWindowStart = Number.isInteger(options.windowStartStep) && options.windowStartStep >= 0
+          ? options.windowStartStep
+          : -1;
+        const canUseTailWindow = Boolean(
+          customWindowStart >= 0 ||
+          (
+            !options.forceFullHistory &&
+            options.enableIncrementalTail !== true &&
+            options.msgLimit !== 0 &&
+            (!customConnect || options.enableTailWindow === true) &&
+            reqStepCount >= TAIL_WINDOW_MIN_TOTAL_STEPS
+          )
+        );
+        if (canUseTailWindow) {
+          const windowStartStep = customWindowStart >= 0
+            ? customWindowStart
+            : Math.max(0, reqStepCount - DEFAULT_TAIL_WINDOW_STEPS);
+          const windowSteps = [];
+          let nextOff = windowStartStep;
+          let windowPageFailed = false;
+          const windowEndLimit = Number.isInteger(options.windowEndStep) && options.windowEndStep > windowStartStep
+            ? options.windowEndStep
+            : Infinity;
+          for (let page = 0; page < 32 && nextOff < windowEndLimit; page++) {
+            const stepRes = await callLocalLanguageServer(
+              'GetCascadeTrajectorySteps',
+              { cascadeId: sid, stepOffset: nextOff, trajectoryVerbosity: 3 },
+              4000,
+              options
+            ).catch(() => null);
+            if (!stepRes || !Array.isArray(stepRes.steps)) {
+              windowPageFailed = true;
+              break;
+            }
+            const chunk = stepRes.steps;
+            if (!chunk.length) break;
+            if (windowEndLimit !== Infinity && nextOff + chunk.length > windowEndLimit) {
+              windowSteps.push(...chunk.slice(0, windowEndLimit - nextOff));
+              nextOff = windowEndLimit;
+              break;
+            }
+            windowSteps.push(...chunk);
+            nextOff += chunk.length;
+          }
+          if (!windowPageFailed && windowSteps.length > 0) {
+            for (let i = windowSteps.length - 1; i >= 0; i--) {
+              const uiCfg = windowSteps[i]?.userInput?.userConfig || windowSteps[i]?.userInput?.lastUserConfig;
+              if (uiCfg && typeof uiCfg === 'object') {
+                if (lastUserConfigMap.size >= MAX_CACHE_ENTRIES && !lastUserConfigMap.has(sid)) {
+                  const oldest = lastUserConfigMap.keys().next().value;
+                  if (oldest !== undefined) lastUserConfigMap.delete(oldest);
+                }
+                lastUserConfigMap.set(sid, uiCfg);
+                break;
+              }
+            }
+            const winInteractions = extractInteractionsFromTrajectorySteps(windowSteps, {
+              cascadeId: sid,
+              stepOffset: windowStartStep
+            });
+            const winSubTasks = extractSubagentsAndTasksFromSteps(windowSteps, { nowMs: Date.now(), stepOffset: windowStartStep });
+            const winMsgs = extractMessagesFromTrajectorySteps(windowSteps, { lazyHtml: true, stepOffset: windowStartStep });
+            const winPrompts = winInteractions.pendingPrompts.length > 0
+              ? winInteractions.pendingPrompts
+              : extractPendingPromptsFromTrajectorySteps(windowSteps, { stepOffset: windowStartStep });
+            return {
+              messages: winMsgs,
+              queuedMessages: extractQueuedMessagesFromTrajectorySteps(windowSteps, null, { stepOffset: windowStartStep }),
+              pendingPrompts: winPrompts,
+              pendingApprovals: winInteractions.pendingApprovals,
+              hasWaitingStep: winInteractions.hasWaitingStep,
+              subagentHints: winSubTasks.subagentHints,
+              backgroundTasks: winSubTasks.backgroundTasks,
+              windowStartStep,
+              hasEarlierSteps: windowStartStep > 0,
+              fetchedSig: reqSig,
+              gen,
+              startedAt
+            };
+          }
+          if (customWindowStart >= 0) {
+            return { messages: null, queuedMessages: null, pendingPrompts: null, pendingApprovals: null, hasWaitingStep: false, subagentHints: null, backgroundTasks: null, windowStartStep, hasEarlierSteps: windowStartStep > 0, fetchedSig: reqSig, gen, startedAt };
           }
         }
 
@@ -5405,6 +5588,8 @@ function createConversationHistoryManager() {
           hasWaitingStep: trajInteractions.hasWaitingStep,
           subagentHints: subTasksInfo.subagentHints,
           backgroundTasks: subTasksInfo.backgroundTasks,
+          windowStartStep: 0,
+          hasEarlierSteps: false,
           fetchedSig: reqSig,
           gen,
           startedAt
@@ -5473,6 +5658,8 @@ function createConversationHistoryManager() {
       const cachedHasWaiting = Boolean(existing.hasWaitingStep);
       const cachedSubHints = Array.isArray(existing.subagentHints) ? existing.subagentHints : [];
       const cachedBgTasks = Array.isArray(existing.backgroundTasks) ? existing.backgroundTasks : [];
+      const cachedWindowStartStep = Math.max(0, Number(existing.windowStartStep) || 0);
+      const cachedHasEarlierSteps = Boolean(existing.hasEarlierSteps || cachedWindowStartStep > 0);
       touchCache(sid, {
         trajMsgs,
         queuedMessages: cachedQueued,
@@ -5481,15 +5668,16 @@ function createConversationHistoryManager() {
         hasWaitingStep: cachedHasWaiting,
         subagentHints: cachedSubHints,
         backgroundTasks: cachedBgTasks,
+        windowStartStep: cachedWindowStartStep,
+        hasEarlierSteps: cachedHasEarlierSteps,
         trajSig: knownOldSig,
         observedSig: nextObservedSig,
         domTail: domTail.length ? domTail : (existing?.domTail || []),
         domTailIsolated: domTail.length ? Boolean(options.isolated) : Boolean(existing?.domTailIsolated),
-        merged,
         at: existing.at || 0,
         gen: existing.gen || 0
       });
-      return { merged, trajMsgs, queuedMessages: cachedQueued, pendingPrompts: cachedPrompts, pendingApprovals: cachedApprovals, hasWaitingStep: cachedHasWaiting, subagentHints: cachedSubHints, backgroundTasks: cachedBgTasks };
+      return { merged, trajMsgs, queuedMessages: cachedQueued, pendingPrompts: cachedPrompts, pendingApprovals: cachedApprovals, hasWaitingStep: cachedHasWaiting, subagentHints: cachedSubHints, backgroundTasks: cachedBgTasks, windowStartStep: cachedWindowStartStep, hasEarlierSteps: cachedHasEarlierSteps };
     }
 
     const commitFetchResult = (fetchRes) => {
@@ -5578,6 +5766,12 @@ function createConversationHistoryManager() {
       const persistedTrajMsgs = Array.isArray(trajMsgs)
         ? trajMsgs
         : (Array.isArray(baseRec?.trajMsgs) ? baseRec.trajMsgs : null);
+      const nextWindowStartStep = trajFetchedFresh
+        ? Math.max(0, Number(fetchRes?.windowStartStep) || 0)
+        : Math.max(0, Number(baseRec?.windowStartStep) || 0);
+      const nextHasEarlierSteps = trajFetchedFresh
+        ? Boolean(fetchRes?.hasEarlierSteps || nextWindowStartStep > 0)
+        : Boolean(baseRec?.hasEarlierSteps || nextWindowStartStep > 0);
       touchCache(sid, {
         trajMsgs: persistedTrajMsgs,
         queuedMessages: nextQueued,
@@ -5586,15 +5780,16 @@ function createConversationHistoryManager() {
         hasWaitingStep: nextHasWaiting,
         subagentHints: nextSubHints,
         backgroundTasks: nextBgTasks,
+        windowStartStep: nextWindowStartStep,
+        hasEarlierSteps: nextHasEarlierSteps,
         trajSig: nextTrajSig,
         observedSig: nextObservedSig,
         domTail: domTail.length ? domTail : (baseRec?.domTail || []),
         domTailIsolated: domTail.length ? Boolean(options.isolated) : Boolean(baseRec?.domTailIsolated),
-        merged,
         at: nextAt,
         gen: nextGen
       });
-      return { merged, trajMsgs: persistedTrajMsgs, queuedMessages: nextQueued, pendingPrompts: nextPrompts, pendingApprovals: nextApprovals, hasWaitingStep: nextHasWaiting, subagentHints: nextSubHints, backgroundTasks: nextBgTasks };
+      return { merged, trajMsgs: persistedTrajMsgs, queuedMessages: nextQueued, pendingPrompts: nextPrompts, pendingApprovals: nextApprovals, hasWaitingStep: nextHasWaiting, subagentHints: nextSubHints, backgroundTasks: nextBgTasks, windowStartStep: nextWindowStartStep, hasEarlierSteps: nextHasEarlierSteps };
     };
 
     const preExistingInflight = !forceBypass ? findInflightBySession(sid) : null;
@@ -5676,11 +5871,12 @@ function createConversationHistoryManager() {
         trajMsgs: fetchRes.messages,
         queuedMessages: Array.isArray(fetchRes.queuedMessages) ? fetchRes.queuedMessages : [],
         pendingPrompts: Array.isArray(fetchRes.pendingPrompts) ? fetchRes.pendingPrompts : [],
+        windowStartStep: Math.max(0, Number(fetchRes.windowStartStep) || 0),
+        hasEarlierSteps: Boolean(fetchRes.hasEarlierSteps),
         trajSig: fetchRes.fetchedSig || '',
         observedSig: '',
         domTail: [],
         domTailIsolated: false,
-        merged: [],
         at: fetchRes.startedAt,
         gen: fetchRes.gen
       });
@@ -5714,6 +5910,12 @@ function createConversationHistoryManager() {
     const sid = String(sessionId || '').trim();
     if (!sid) return;
     const normalized = normalizePromptOverrideItems(prompts, sid);
+    if (promptOverrideCache.has(sid)) promptOverrideCache.delete(sid);
+    while (promptOverrideCache.size >= MAX_PROMPT_OVERRIDE_ENTRIES) {
+      const oldestKey = promptOverrideCache.keys().next().value;
+      if (oldestKey !== undefined) promptOverrideCache.delete(oldestKey);
+      else break;
+    }
     promptOverrideCache.set(sid, {
       prompts: normalized,
       trajSig: String(trajSig || '').trim(),
@@ -5730,7 +5932,7 @@ function createConversationHistoryManager() {
       ? cleanSnap.conversations.find((c) => c && c.id === sid)
       : null;
     const isWaitingSession = Boolean(cleanSnap.status === 'waiting' || convMatch?.status === 'waiting');
-    const [{ merged: fullMsgs, trajMsgs, queuedMessages, pendingPrompts: trajPendingPrompts, pendingApprovals: trajPendingApprovals, hasWaitingStep: trajHasWaiting, subagentHints: trajSubHints, backgroundTasks: trajBgTasks }, pendingAgentQueued] = await Promise.all([
+    const [{ merged: fullMsgs, trajMsgs, queuedMessages, pendingPrompts: trajPendingPrompts, pendingApprovals: trajPendingApprovals, hasWaitingStep: trajHasWaiting, subagentHints: trajSubHints, backgroundTasks: trajBgTasks, hasEarlierSteps }, pendingAgentQueued] = await Promise.all([
       resolveFullMessages(sid, cleanSnap.messages, {
         ...options,
         trajSig: _activeTrajSig || '',
@@ -5839,7 +6041,7 @@ function createConversationHistoryManager() {
       ...(effConversations !== cleanSnap.conversations ? { conversations: effConversations } : {}),
       totalMessages: fullMsgs.length,
       messagesStartIndex: startIdx,
-      hasEarlierMessages: startIdx > 0,
+      hasEarlierMessages: startIdx > 0 || Boolean(hasEarlierSteps),
       historySource: trajMsgs ? 'trajectory' : (cleanSnap.isolatedError ? 'isolated_error' : 'dom'),
       messages: sliced,
       pendingPrompts: effPendingPrompts,
@@ -5875,10 +6077,7 @@ function createConversationHistoryManager() {
   function invalidateSession(sessionId) {
     const sid = String(sessionId || '').trim();
     if (!sid) return;
-    cache.delete(sid);
-    incrementalTailMetaMap.delete(sid);
-    pendingMsgCache.delete(sid);
-    pendingRawUiCache.delete(sid);
+    evictSession(sid);
     pendingInflightMap.delete(sid);
     const invPendingGen = nextPendingGen(sid);
     pendingInvalidatedGenMap.set(sid, invPendingGen);
@@ -5902,26 +6101,54 @@ function createConversationHistoryManager() {
       !options.bypassCache &&
       !options.trajSig &&
       existing &&
-      Array.isArray(existing.merged) &&
-      existing.merged.length > 0 &&
+      Array.isArray(existing.trajMsgs) &&
       Number.isFinite(parsedBefore) &&
-      parsedBefore > 0 &&
-      parsedBefore <= existing.merged.length
+      parsedBefore >= 0
     ) {
-      const endIdx = parsedBefore;
-      const startIdx = Math.max(0, endIdx - limit);
+      let curTrajMsgs = existing.trajMsgs;
+      let curWindowStart = Math.max(0, Number(existing.windowStartStep) || 0);
+      let endIdx = Math.min(curTrajMsgs.length, parsedBefore);
+      let startIdx = Math.max(0, endIdx - limit);
+      if (startIdx === 0 && parsedBefore <= limit && curWindowStart > 0) {
+        const prevStart = Math.max(0, curWindowStart - DEFAULT_TAIL_WINDOW_STEPS);
+        const prevWin = await fetchTrajectoryMessages(sid, {
+          ...options,
+          bypassCache: true,
+          windowStartStep: prevStart,
+          windowEndStep: curWindowStart
+        }).catch(() => null);
+        if (prevWin && Array.isArray(prevWin.messages) && prevWin.messages.length > 0) {
+          curTrajMsgs = prevWin.messages.concat(curTrajMsgs);
+          curWindowStart = prevStart;
+          const addedCount = prevWin.messages.length;
+          endIdx = Math.min(curTrajMsgs.length, parsedBefore + addedCount);
+          startIdx = Math.max(0, endIdx - limit);
+          touchCache(sid, {
+            ...existing,
+            trajMsgs: curTrajMsgs,
+            windowStartStep: curWindowStart,
+            hasEarlierSteps: curWindowStart > 0
+          });
+        }
+      }
+      const curMerged = mergeTrajectoryAndDomMessages(curTrajMsgs, existing.domTail || [], {
+        isolated: Boolean(options.isolated || existing.domTailIsolated)
+      });
+      const total = curMerged.length;
+      const safeEnd = Math.max(0, Math.min(total, endIdx));
+      const safeStart = Math.max(0, Math.min(safeEnd, startIdx));
       return {
         ok: true,
         sessionId: sid,
-        totalMessages: existing.merged.length,
-        startIndex: startIdx,
-        endIndex: endIdx,
-        hasEarlier: startIdx > 0,
-        messages: ensureMessagesHtmlRendered(existing.merged.slice(startIdx, endIdx), existing.trajMsgs)
+        totalMessages: total,
+        startIndex: safeStart,
+        endIndex: safeEnd,
+        hasEarlier: safeStart > 0 || curWindowStart > 0,
+        messages: ensureMessagesHtmlRendered(curMerged.slice(safeStart, safeEnd), curTrajMsgs)
       };
     }
 
-    const { merged: fullMsgs, trajMsgs } = await resolveFullMessages(sid, existing?.domTail || [], {
+    const { merged: fullMsgs, trajMsgs, windowStartStep: resolvedWinStart, hasEarlierSteps } = await resolveFullMessages(sid, existing?.domTail || [], {
       ...options,
       isolated: Boolean(options.isolated || existing?.domTailIsolated)
     });
@@ -5935,8 +6162,24 @@ function createConversationHistoryManager() {
       totalMessages: total,
       startIndex: startIdx,
       endIndex: endIdx,
-      hasEarlier: startIdx > 0,
+      hasEarlier: startIdx > 0 || Boolean(hasEarlierSteps || resolvedWinStart > 0),
       messages: ensureMessagesHtmlRendered(fullMsgs.slice(startIdx, endIdx), trajMsgs)
+    };
+  }
+
+  function getCacheStats() {
+    return {
+      entries: cache.size,
+      maxEntries: MAX_CACHE_ENTRIES,
+      approxBytes: totalCacheBytes,
+      maxBytes: MAX_CACHE_BYTES,
+      incrementalTailEntries: incrementalTailMetaMap.size,
+      lastUserConfigEntries: lastUserConfigMap.size,
+      pendingMsgEntries: pendingMsgCache.size,
+      pendingRawUiEntries: pendingRawUiCache.size,
+      promptOverrideEntries: promptOverrideCache.size,
+      renderedHtmlEntries: renderedHtmlCache.size,
+      renderedHtmlBytes: renderedHtmlCacheBytes
     };
   }
 
@@ -5949,7 +6192,8 @@ function createConversationHistoryManager() {
     setPromptOverride,
     getCachedUserConfig,
     fetchPendingAgentMessages,
-    resolvePendingMessageForEdit
+    resolvePendingMessageForEdit,
+    getCacheStats
   };
 }
 
@@ -5995,6 +6239,7 @@ async function fetchSnapshotFromTarget(requestedTargetId, snapOptions = {}) {
   const serializedOpts = JSON.stringify({
     conversationId: reqConvId,
     clientId: String(snapOptions?.clientId || '').trim(),
+    ...(reqConvId && reqConvId !== '__new__' ? { skipMessages: true } : {}),
     ...(cachedMeta?.trajSig ? { trajSig: cachedMeta.trajSig } : {}),
     ...(cachedMeta?.stepCount > 0 ? { knownStepCount: cachedMeta.stepCount } : {}),
     ...(cachedMeta?.status ? { knownStatus: cachedMeta.status } : {}),
