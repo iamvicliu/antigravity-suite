@@ -1069,6 +1069,62 @@
     let smoothScrollUntil = 0;
     let userScrollIntentUntil = 0;
 
+    // 独立乐观用户消息保活队列：防止发消息后 300ms 轮询尚未落步时被 totalMessages 清理误删
+    const pendingOptimisticMsgsByConv = new Map();
+    const OPTIMISTIC_MSG_TTL_MS = 25000;
+    function normOptimisticText(s) {
+      return String(s || '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/(?:\s*\[附带\s*\d+\s*张图片\]|\s*\[图片附件\]|\s*\[图片\s*×\d+\])+$/g, '')
+        .replace(/[\u2066-\u2069\u200b-\u200d\ufeff]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    function pushPendingOptimisticMsg(convId, entry) {
+      const cid = String(convId || '').trim();
+      if (!cid || !entry) return;
+      const list = pendingOptimisticMsgsByConv.get(cid) || [];
+      const normText = normOptimisticText(entry.text);
+      const now = Date.now();
+      const filtered = list.filter((it) => it && (now - (it.createdAt || 0)) < OPTIMISTIC_MSG_TTL_MS && it.id !== entry.id);
+      filtered.push({
+        id: entry.id || ('opt-u-' + now),
+        role: 'user',
+        text: String(entry.text || ''),
+        normText,
+        ...(Array.isArray(entry.attachments) && entry.attachments.length ? { attachments: entry.attachments } : {}),
+        createdAt: now,
+        baseUserCount: Number.isFinite(Number(entry.baseUserCount)) ? Number(entry.baseUserCount) : 0
+      });
+      pendingOptimisticMsgsByConv.set(cid, filtered);
+    }
+    function reconcilePendingOptimisticMsgs(convId, realMsgs, queuedMsgs) {
+      const cid = String(convId || '').trim();
+      if (!cid) return [];
+      const list = pendingOptimisticMsgsByConv.get(cid);
+      if (!Array.isArray(list) || !list.length) return [];
+      const now = Date.now();
+      const rMsgs = Array.isArray(realMsgs) ? realMsgs : [];
+      const qMsgs = Array.isArray(queuedMsgs) ? queuedMsgs : [];
+      const kept = [];
+      for (const item of list) {
+        if (!item || (now - (item.createdAt || 0)) >= OPTIMISTIC_MSG_TTL_MS) continue;
+        const matchInReal = rMsgs.filter((m) => m && m.role === 'user' && !/^opt-/i.test(String(m.id || '')) && (
+          item.normText ? normOptimisticText(m.text) === item.normText : (Array.isArray(m.attachments) && m.attachments.length > 0)
+        )).length;
+        const matchInQueued = qMsgs.some((q) => q && !/^opt-/i.test(String(q.messageId || q.id || '')) && (
+          item.normText ? normOptimisticText(q.text) === item.normText : Boolean(q.hasMedia || (Array.isArray(q.attachments) && q.attachments.length > 0))
+        ));
+        if (matchInReal > (item.baseUserCount || 0) || matchInQueued) {
+          continue;
+        }
+        kept.push(item);
+      }
+      if (kept.length) pendingOptimisticMsgsByConv.set(cid, kept);
+      else pendingOptimisticMsgsByConv.delete(cid);
+      return kept;
+    }
+
     const $ = (id) => document.getElementById(id);
     const msgEl = $('messages');
     let activeSnapAbort = null;

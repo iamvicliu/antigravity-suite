@@ -1213,6 +1213,25 @@ function createSessionCatalogStore() {
             if (stepsArr) {
               tailOffset = Math.max(0, stepsArr.length - TAIL_PROBE_WINDOW);
               tailSteps = stepsArr.slice(tailOffset);
+            } else {
+              // cloudproxy 云端会话 GetCascadeTrajectory 返回 501，回退 GetCascadeTrajectorySteps(stepOffset: 0) 探测尾步
+              const fbSteps = [];
+              let fbOff = 0;
+              for (let p = 0; p < 10; p++) {
+                const pageRes = await Promise.resolve().then(() => api.call('GetCascadeTrajectorySteps', {
+                  cascadeId: item.cid,
+                  stepOffset: fbOff,
+                  trajectoryVerbosity: 3
+                })).catch(() => null);
+                const chunk = Array.isArray(pageRes?.steps) ? pageRes.steps : [];
+                if (!chunk.length) break;
+                fbSteps.push(...chunk);
+                fbOff += chunk.length;
+              }
+              if (fbSteps.length > 0) {
+                tailOffset = Math.max(0, fbSteps.length - TAIL_PROBE_WINDOW);
+                tailSteps = fbSteps.slice(tailOffset);
+              }
             }
           }
           if (Array.isArray(tailSteps)) {

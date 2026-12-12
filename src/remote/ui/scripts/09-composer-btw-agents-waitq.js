@@ -2362,8 +2362,18 @@
                       ...(a.isImage && !isDataImg && mediaPath ? { path: mediaPath } : {})
                     };
                   });
+                const optId = 'opt-u-' + Date.now();
+                const optTargetConvId = String(promotedCid || snapToRender.conversationId || sendConvId || '').trim();
+                if (typeof pushPendingOptimisticMsg === 'function' && optTargetConvId) {
+                  pushPendingOptimisticMsg(optTargetConvId, {
+                    id: optId,
+                    text,
+                    attachments: optAtts,
+                    baseUserCount: promotedFromNew ? 0 : preSendUserMatchCount
+                  });
+                }
                 snapMsgs.push({
-                  id: 'opt-u-' + Date.now(),
+                  id: optId,
                   msgIndex: snapTotalMsgs,
                   role: 'user',
                   text,

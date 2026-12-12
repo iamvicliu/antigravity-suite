@@ -5266,13 +5266,35 @@ function createConversationHistoryManager() {
           }
         }
 
-        const res = await callLocalLanguageServer('GetCascadeTrajectory', { cascadeId: sid, trajectoryVerbosity: 3 }, 8000, options);
-        const firstSteps = res?.trajectory?.steps;
+        const res = await callLocalLanguageServer('GetCascadeTrajectory', { cascadeId: sid, trajectoryVerbosity: 3 }, 8000, options).catch(() => null);
+        let firstSteps = res?.trajectory?.steps;
+        let usedStepsFallback = false;
         if (!Array.isArray(firstSteps)) {
-          return { messages: null, queuedMessages: null, pendingPrompts: null, fetchedSig: reqSig, gen, startedAt };
+          // Antigravity 2.39+ cloudproxy 云端会话 GetCascadeTrajectory 返回 501 unimplemented，回退 GetCascadeTrajectorySteps 分页读取
+          const fallbackSteps = [];
+          let fbOffset = 0;
+          for (let pageIdx = 0; pageIdx < 60; pageIdx++) {
+            const pageRes = await callLocalLanguageServer(
+              'GetCascadeTrajectorySteps',
+              { cascadeId: sid, stepOffset: fbOffset, trajectoryVerbosity: 3 },
+              6000,
+              options
+            ).catch(() => null);
+            const chunk = Array.isArray(pageRes?.steps) ? pageRes.steps : [];
+            if (!chunk.length) break;
+            fallbackSteps.push(...chunk);
+            fbOffset += chunk.length;
+          }
+          if (!fallbackSteps.length) {
+            return { messages: null, queuedMessages: null, pendingPrompts: null, fetchedSig: reqSig, gen, startedAt };
+          }
+          firstSteps = fallbackSteps;
+          usedStepsFallback = true;
         }
         const allSteps = firstSteps.slice();
-        const totalSteps = Number(res?.numTotalSteps || res?.trajectory?.numTotalSteps || 0);
+        const totalSteps = usedStepsFallback
+          ? allSteps.length
+          : Number(res?.numTotalSteps || res?.trajectory?.numTotalSteps || 0);
         if (totalSteps > allSteps.length) {
           const maxPages = Math.min(totalSteps + 1, 20000);
           let pagesFetched = 0;

@@ -16176,49 +16176,80 @@
           const full = await callLanguageServerRpc('GetCascadeTrajectory', {
             cascadeId: reqConvId,
             trajectoryVerbosity: 3
-          }, 4500);
+          }, 4500).catch(() => null);
           trajectory = full?.trajectory;
-          if (!trajectory || typeof trajectory !== 'object') {
-            throw new Error('未取得目标会话历史');
-          }
-          steps = Array.isArray(trajectory.steps) ? trajectory.steps.slice() : [];
-          expected = Number(full?.numTotalSteps ?? steps.length);
-          const genCount = Number(full?.numTotalGeneratorMetadata ?? trajectory.generatorMetadata?.length ?? 0);
-
-          const stepsPromise = (async () => {
-            if (!(expected > steps.length)) return [];
-            const appended = [];
-            let offset = Math.max(steps.length, expected - 80);
-            for (let n = 0; n < 4 && offset < expected; n++) {
+          if (!trajectory || typeof trajectory !== 'object' || !Array.isArray(trajectory.steps)) {
+            // Antigravity 2.39+ cloudproxy 云端会话 GetCascadeTrajectory 返回 501，回退分页 GetCascadeTrajectorySteps + GeneratorMetadata
+            const fbSteps = [];
+            let fbOff = 0;
+            for (let n = 0; n < 40; n++) {
               const page = await callLanguageServerRpc('GetCascadeTrajectorySteps', {
                 cascadeId: reqConvId,
-                stepOffset: offset,
+                stepOffset: fbOff,
                 trajectoryVerbosity: 3
               }, 3500).catch(() => null);
               const chunk = Array.isArray(page?.steps) ? page.steps : [];
               if (!chunk.length) break;
-              appended.push(...chunk);
-              offset += chunk.length;
+              fbSteps.push(...chunk);
+              fbOff += chunk.length;
             }
-            return appended;
-          })();
+            if (!fbSteps.length) {
+              throw new Error('未取得目标会话历史');
+            }
+            steps = fbSteps;
+            expected = fbSteps.length;
+            const lastSt = String(fbSteps[fbSteps.length - 1]?.status || '').toUpperCase();
+            const inferredStatus = /RUNNING|PENDING|WAITING|STREAMING|GENERATING/.test(lastSt)
+              ? 'CASCADE_RUN_STATUS_RUNNING'
+              : 'CASCADE_RUN_STATUS_IDLE';
+            trajectory = { steps: fbSteps, status: inferredStatus };
+            const fbGenRes = await callLanguageServerRpc('GetCascadeTrajectoryGeneratorMetadata', {
+              cascadeId: reqConvId,
+              generatorMetadataOffset: 0,
+              includeMessages: false
+            }, 3000).catch(() => null);
+            genList = Array.isArray(fbGenRes?.generatorMetadata) ? fbGenRes.generatorMetadata : [];
+            if (genList.length > 0) isolatedGenCountCache.set(reqConvId, genList.length);
+          } else {
+            steps = trajectory.steps.slice();
+            expected = Number(full?.numTotalSteps ?? steps.length);
+            const genCount = Number(full?.numTotalGeneratorMetadata ?? trajectory.generatorMetadata?.length ?? 0);
 
-          const genPromise = (genCount > 0)
-            ? callLanguageServerRpc('GetCascadeTrajectoryGeneratorMetadata', {
-                cascadeId: reqConvId,
-                generatorMetadataOffset: Math.max(0, genCount - 3),
-                includeMessages: false
-              }, 3000).catch(() => null)
-            : Promise.resolve(null);
+            const stepsPromise = (async () => {
+              if (!(expected > steps.length)) return [];
+              const appended = [];
+              let offset = Math.max(steps.length, expected - 80);
+              for (let n = 0; n < 4 && offset < expected; n++) {
+                const page = await callLanguageServerRpc('GetCascadeTrajectorySteps', {
+                  cascadeId: reqConvId,
+                  stepOffset: offset,
+                  trajectoryVerbosity: 3
+                }, 3500).catch(() => null);
+                const chunk = Array.isArray(page?.steps) ? page.steps : [];
+                if (!chunk.length) break;
+                appended.push(...chunk);
+                offset += chunk.length;
+              }
+              return appended;
+            })();
 
-          const [appendedSteps, tailGenRes] = await Promise.all([stepsPromise, genPromise]);
-          if (appendedSteps.length) steps.push(...appendedSteps);
+            const genPromise = (genCount > 0)
+              ? callLanguageServerRpc('GetCascadeTrajectoryGeneratorMetadata', {
+                  cascadeId: reqConvId,
+                  generatorMetadataOffset: Math.max(0, genCount - 3),
+                  includeMessages: false
+                }, 3000).catch(() => null)
+              : Promise.resolve(null);
 
-          genList = Array.isArray(trajectory.generatorMetadata) ? trajectory.generatorMetadata : [];
-          if (Array.isArray(tailGenRes?.generatorMetadata) && tailGenRes.generatorMetadata.length) {
-            genList = tailGenRes.generatorMetadata;
+            const [appendedSteps, tailGenRes] = await Promise.all([stepsPromise, genPromise]);
+            if (appendedSteps.length) steps.push(...appendedSteps);
+
+            genList = Array.isArray(trajectory.generatorMetadata) ? trajectory.generatorMetadata : [];
+            if (Array.isArray(tailGenRes?.generatorMetadata) && tailGenRes.generatorMetadata.length) {
+              genList = tailGenRes.generatorMetadata;
+            }
+            if (genCount > 0) isolatedGenCountCache.set(reqConvId, genCount);
           }
-          if (genCount > 0) isolatedGenCountCache.set(reqConvId, genCount);
         }
 
         const estimateQuickTok = (text) => {

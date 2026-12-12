@@ -1852,6 +1852,26 @@
         const mIdx = parsedMsgIdx !== null ? parsedMsgIdx : (baseIdx + idx);
         sessionMsgsByIndex.set(mIdx, { ...m, msgIndex: mIdx });
       }
+      if (typeof reconcilePendingOptimisticMsgs === 'function' && snapSid) {
+        const realOrdered = getOrderedSessionMessages();
+        const stillPending = reconcilePendingOptimisticMsgs(snapSid, realOrdered, snap.queuedMessages);
+        if (stillPending.length > 0) {
+          const maxRealIdx = realOrdered.length ? realOrdered[realOrdered.length - 1].msgIndex : -1;
+          let nextOptIdx = Math.max(hasValidTotalMsgs ? totalMsgs : 0, maxRealIdx + 1);
+          for (const opt of stillPending) {
+            if (realOrdered.some((m) => m && m.id === opt.id)) continue;
+            sessionMsgsByIndex.set(nextOptIdx, {
+              id: opt.id,
+              msgIndex: nextOptIdx,
+              role: 'user',
+              text: opt.text,
+              ...(opt.attachments ? { attachments: opt.attachments } : {}),
+              optimistic: true
+            });
+            nextOptIdx += 1;
+          }
+        }
+      }
       renderMessagesView(snap);
       if (!isClientCacheRestore && hasValidTotalMsgs && activeMsgHistorySource === 'trajectory' && snapSid && snapSid !== '__new__' && findMissingMsgRanges(totalMsgs).length > 0) {
         void backfillMissingMsgGaps(snapSid);

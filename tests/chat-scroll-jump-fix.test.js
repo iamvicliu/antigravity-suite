@@ -47,3 +47,21 @@ test('手机远程端: 历史长回复不随 isBusy 自动展开，且具备程�
 
   assert.ok(css.includes('overflow-anchor:none'), '.messages 应关闭浏览器原生 scroll anchoring');
 });
+
+test('云端会话 Steps 分页回退与乐观消息独立保活契约', () => {
+  const thSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/remote/server/trajectory-history.js'), 'utf8');
+  const catSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/remote/server/catalog.js'), 'utf8');
+  const enhSrc = fs.readFileSync(path.join(REPO_ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  const s01 = fs.readFileSync(path.join(REPO_ROOT, 'src/remote/ui/scripts/01-bootstrap-push-prefs.js'), 'utf8');
+  const s04 = fs.readFileSync(path.join(REPO_ROOT, 'src/remote/ui/scripts/04-topbar-usage-snapshot.js'), 'utf8');
+  const s09 = fs.readFileSync(path.join(REPO_ROOT, 'src/remote/ui/scripts/09-composer-btw-agents-waitq.js'), 'utf8');
+
+  assert.ok(thSrc.includes('let usedStepsFallback = false;'), 'fetchTrajectoryMessages 应在 GetCascadeTrajectory 501 时回退 GetCascadeTrajectorySteps');
+  assert.ok(catSrc.includes('cloudproxy 云端会话 GetCascadeTrajectory 返回 501'), 'catalog 尾步探测应支持 Steps 回退');
+  assert.ok(enhSrc.includes('const inferredStatus = /RUNNING|PENDING|WAITING|STREAMING|GENERATING/.test(lastSt)'), '桌面隔离抓取应支持 Steps 回退并推导 busy 状态');
+
+  assert.ok(s01.includes('const pendingOptimisticMsgsByConv = new Map();'), '应维护独立乐观消息保活队列');
+  assert.ok(s04.includes('reconcilePendingOptimisticMsgs(snapSid, realOrdered, snap.queuedMessages)'), 'renderSnapshot 应按真实消息消解并保活未落步乐观消息');
+  assert.ok(s04.includes('if (realOrdered.some((m) => m && m.id === opt.id)) continue;'), '防止同帧重复渲染乐观消息');
+  assert.ok(s09.includes('pushPendingOptimisticMsg(optTargetConvId'), 'sendInput 应写入独立乐观保活队列');
+});
