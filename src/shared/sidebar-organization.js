@@ -144,6 +144,70 @@ function saveConversationFolders(raw, options = {}) {
   return { data: normalized, preserved: false };
 }
 
+function pruneConversationIdsFromFolders(staleIds, options = {}) {
+  const stateDir = options.stateDir;
+  const idSet = new Set();
+  if (typeof staleIds === 'string') {
+    const clean = staleIds.trim();
+    if (clean) idSet.add(clean);
+  } else if (staleIds && typeof staleIds[Symbol.iterator] === 'function') {
+    for (const raw of staleIds) {
+      const clean = String(raw || '').trim();
+      if (clean) idSet.add(clean);
+    }
+  }
+  if (idSet.size === 0) {
+    return { changed: false, removedFromFolders: 0, removedFromTitleCache: 0, data: null };
+  }
+  const primaryLoaded = safeReadJsonSync(getConversationFoldersPath(stateDir), null);
+  let rawExisting = (primaryLoaded && primaryLoaded.ok && primaryLoaded.data) ? primaryLoaded.data : null;
+  if (!rawExisting) {
+    const bakLoaded = safeReadJsonSync(getConversationFoldersBackupPath(stateDir), null);
+    if (bakLoaded && bakLoaded.ok && bakLoaded.data) {
+      rawExisting = bakLoaded.data;
+    }
+  }
+  if (!rawExisting || typeof rawExisting !== 'object' || Array.isArray(rawExisting)) {
+    return { changed: false, removedFromFolders: 0, removedFromTitleCache: 0, data: null };
+  }
+  const existing = normalizeConversationFoldersData(rawExisting);
+  let removedFromFolders = 0;
+  let removedFromTitleCache = 0;
+  const nextFolders = existing.folders.map((folder) => {
+    const prevIds = Array.isArray(folder.conversationIds) ? folder.conversationIds : [];
+    const nextIds = prevIds.filter((cid) => {
+      if (idSet.has(cid)) {
+        removedFromFolders += 1;
+        return false;
+      }
+      return true;
+    });
+    return { ...folder, conversationIds: nextIds };
+  });
+  const nextTitleCache = {};
+  for (const [cid, title] of Object.entries(existing.titleCache || {})) {
+    if (idSet.has(cid)) {
+      removedFromTitleCache += 1;
+      continue;
+    }
+    nextTitleCache[cid] = title;
+  }
+  if (removedFromFolders === 0 && removedFromTitleCache === 0) {
+    return { changed: false, removedFromFolders: 0, removedFromTitleCache: 0, data: existing };
+  }
+  const saved = saveConversationFolders({
+    ...existing,
+    folders: nextFolders,
+    titleCache: nextTitleCache
+  }, { stateDir, allowEmpty: existing.folders.length === 0 });
+  return {
+    changed: !saved.preserved,
+    removedFromFolders,
+    removedFromTitleCache,
+    data: saved.data
+  };
+}
+
 function normalizeProjectGroupsData(raw) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   const rawGroups = Array.isArray(src.groups) ? src.groups : [];
@@ -281,6 +345,7 @@ module.exports = {
   normalizeConversationFoldersData,
   readConversationFolders,
   saveConversationFolders,
+  pruneConversationIdsFromFolders,
   normalizeProjectGroupsData,
   readProjectGroups,
   saveProjectGroups,

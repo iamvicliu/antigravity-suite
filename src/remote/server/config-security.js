@@ -376,6 +376,9 @@ function loadOrCreateRemoteConfig(options = {}) {
     try {
       fs.chmodSync(cfgPath, 0o600);
     } catch {}
+    if (resetToken) {
+      purgeMismatchedPersistedDraftSessions(getStateDir(), token);
+    }
   }
 
   return next;
@@ -387,10 +390,348 @@ const DEVICE_ONLINE_TTL_MS = 15000;
 const MAX_PAIRED_DEVICES = 50;
 const MAX_CLIENT_SESSIONS = 128;
 const CLIENT_SESSION_TTL_MS = 24 * 3600 * 1000;
+const DRAFT_SESSIONS_FILE_NAME = 'remote-draft-sessions.json';
+const MAX_PERSISTED_DRAFT_UPLOADS = 10;
+const MAX_PERSISTED_DRAFT_UPLOAD_BYTES_PER_CLIENT = 12 * 1024 * 1024;
+const MAX_PERSISTED_DRAFT_TOTAL_BYTES = 24 * 1024 * 1024;
 let trackedDeviceToken = '';
 const pairedDevicesMap = new Map();
 const remoteClientSessions = new Map();
+const purgedDraftTokenHashByDir = new Map();
 let actionQueueTail = Promise.resolve();
+
+function normalizeDraftStateDir(stateDir) {
+  if (typeof stateDir !== 'string' || !stateDir.trim()) return '';
+  const trimmed = stateDir.trim();
+  let resolved = trimmed;
+  try {
+    resolved = path.resolve(trimmed);
+  } catch {
+    return trimmed;
+  }
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function makeClientSessionMapKey(cleanId, normStateDir = '') {
+  return normStateDir ? `${normStateDir}\0${cleanId}` : cleanId;
+}
+
+function getDraftSessionsFilePath(stateDir) {
+  const dir = normalizeDraftStateDir(stateDir) || getStateDir();
+  return path.join(dir, DRAFT_SESSIONS_FILE_NAME);
+}
+
+function hashDraftSessionToken(activeToken) {
+  const clean = String(activeToken || '').trim();
+  if (!clean) return '';
+  return crypto.createHash('sha256').update(clean).digest('hex').slice(0, 16);
+}
+
+function sanitizePersistedDraftModelSelection(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const label = String(raw.label || raw.model || '').trim().slice(0, 160);
+  const modelId = String(raw.modelId || raw.selectedModelId || '').trim().slice(0, 160);
+  const plannerModelId = String(raw.plannerModelId || '').trim().slice(0, 160);
+  const plannerLabel = String(raw.plannerLabel || '').trim().slice(0, 160);
+  const plannerValNum = Number(raw.plannerValue || 0);
+  const plannerValue = (Number.isFinite(plannerValNum) && plannerValNum > 0) ? Math.floor(plannerValNum) : 0;
+  const effortKey = String(raw.effortKey || '').trim().toLowerCase().slice(0, 32);
+  const orchestrator = Boolean(raw.orchestrator === true || plannerModelId || plannerLabel || plannerValue > 0);
+  if (!label && !modelId && !plannerModelId && !plannerLabel && !plannerValue) return null;
+  return {
+    ...(label ? { label } : {}),
+    ...(modelId ? { modelId } : {}),
+    orchestrator,
+    ...(orchestrator && plannerModelId ? { plannerModelId } : {}),
+    ...(orchestrator && plannerLabel ? { plannerLabel } : {}),
+    ...(orchestrator && plannerValue > 0 ? { plannerValue } : {}),
+    ...(orchestrator && effortKey ? { effortKey } : {})
+  };
+}
+
+function sanitizePersistedDraftUploads(rawUploads, maxBytes = MAX_PERSISTED_DRAFT_UPLOAD_BYTES_PER_CLIENT) {
+  if (!Array.isArray(rawUploads) || rawUploads.length === 0) {
+    return { uploads: [], bytes: 0, truncated: false };
+  }
+  const uploads = [];
+  let bytes = 0;
+  let truncated = false;
+  for (const item of rawUploads) {
+    if (uploads.length >= MAX_PERSISTED_DRAFT_UPLOADS) {
+      truncated = true;
+      break;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const base64 = String(item.base64 || '').trim();
+    if (!base64) continue;
+    const itemBytes = Buffer.byteLength(base64, 'utf8');
+    if (maxBytes > 0 && (bytes + itemBytes) > maxBytes) {
+      truncated = true;
+      continue;
+    }
+    const name = String(item.name || `draft-${uploads.length + 1}`).trim().slice(0, 255) || `draft-${uploads.length + 1}`;
+    const mimeType = String(item.mimeType || 'application/octet-stream').trim().slice(0, 120) || 'application/octet-stream';
+    uploads.push({ name, mimeType, base64 });
+    bytes += itemBytes;
+  }
+  return { uploads, bytes, truncated };
+}
+
+function readPersistedDraftSessionsFile(stateDir) {
+  const filePath = getDraftSessionsFilePath(stateDir);
+  if (!fs.existsSync(filePath)) return null;
+  const loaded = safeReadJsonSync(filePath, null);
+  if (!loaded || !loaded.ok || !loaded.data || typeof loaded.data !== 'object') return null;
+  const rawEntries = (loaded.data.entries && typeof loaded.data.entries === 'object' && !Array.isArray(loaded.data.entries))
+    ? loaded.data.entries
+    : {};
+  return { filePath, entries: rawEntries };
+}
+
+function writePersistedDraftSessionsFile(stateDir, entriesObj, now = Date.now()) {
+  const filePath = getDraftSessionsFilePath(stateDir);
+  safeWriteJsonSync(filePath, {
+    version: 1,
+    updatedAt: now,
+    entries: entriesObj
+  }, {
+    indent: 2,
+    validate: (d) => Boolean(d && typeof d === 'object' && d.entries && typeof d.entries === 'object' && !Array.isArray(d.entries))
+  });
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {}
+}
+
+function normalizeAndPrunePersistedDraftEntries(rawEntries, activeTokenHash, now, maxTotalBytes = MAX_PERSISTED_DRAFT_TOTAL_BYTES) {
+  const list = [];
+  let droppedAny = false;
+  for (const [rawId, rawRec] of Object.entries(rawEntries || {})) {
+    const cid = String(rawId || '').trim();
+    if (!/^[A-Za-z0-9._:-]{4,64}$/.test(cid) || !rawRec || typeof rawRec !== 'object' || Array.isArray(rawRec)) {
+      droppedAny = true;
+      continue;
+    }
+    const updatedAt = Number(rawRec.updatedAt) || 0;
+    if (updatedAt <= 0 || (now - updatedAt) > CLIENT_SESSION_TTL_MS) {
+      droppedAny = true;
+      continue;
+    }
+    const recHash = String(rawRec.tokenHash || '').trim();
+    if (activeTokenHash && recHash !== activeTokenHash) {
+      droppedAny = true;
+      continue;
+    }
+    const draftModelSelection = sanitizePersistedDraftModelSelection(rawRec.draftModelSelection);
+    const uploadRes = sanitizePersistedDraftUploads(rawRec.draftPendingUploads);
+    if (!draftModelSelection && uploadRes.uploads.length === 0) {
+      droppedAny = true;
+      continue;
+    }
+    const draftProjectId = String(rawRec.draftProjectId || '').trim().slice(0, 160);
+    const draftProjectName = String(rawRec.draftProjectName || '').trim().slice(0, 160);
+    const draftBlankWorkspace = Boolean(rawRec.draftBlankWorkspace && !draftProjectId);
+    const rawIsolatedAt = Number(rawRec.draftNewIsolatedAt) || updatedAt;
+    list.push({
+      cid,
+      updatedAt,
+      uploadBytes: uploadRes.bytes,
+      entry: {
+        tokenHash: recHash,
+        updatedAt,
+        draftNewIsolatedAt: Math.min(now, rawIsolatedAt > 0 ? rawIsolatedAt : updatedAt),
+        draftProjectId,
+        draftProjectName,
+        draftBlankWorkspace,
+        draftModelSelection,
+        draftModelExplicit: Boolean(rawRec.draftModelExplicit && draftModelSelection),
+        draftPendingUploads: uploadRes.uploads
+      }
+    });
+  }
+  list.sort((a, b) => b.updatedAt - a.updatedAt);
+  if (list.length > MAX_CLIENT_SESSIONS) {
+    list.length = MAX_CLIENT_SESSIONS;
+    droppedAny = true;
+  }
+  let usedTotalBytes = 0;
+  const entries = {};
+  for (const item of list) {
+    if (item.uploadBytes > 0 && (usedTotalBytes + item.uploadBytes) > maxTotalBytes) {
+      droppedAny = true;
+      if (item.entry.draftModelSelection) {
+        item.entry.draftPendingUploads = [];
+      } else {
+        continue;
+      }
+    } else {
+      usedTotalBytes += item.uploadBytes;
+    }
+    entries[item.cid] = item.entry;
+  }
+  return { entries, droppedAny };
+}
+
+function buildDraftEntrySemanticSig(entry) {
+  if (!entry || typeof entry !== 'object') return '';
+  return JSON.stringify({
+    tokenHash: entry.tokenHash || '',
+    draftProjectId: entry.draftProjectId || '',
+    draftProjectName: entry.draftProjectName || '',
+    draftBlankWorkspace: Boolean(entry.draftBlankWorkspace),
+    draftModelSelection: entry.draftModelSelection || null,
+    draftModelExplicit: Boolean(entry.draftModelExplicit),
+    draftPendingUploads: Array.isArray(entry.draftPendingUploads) ? entry.draftPendingUploads : []
+  });
+}
+
+function purgeMismatchedPersistedDraftSessions(stateDir, activeToken, now = Date.now()) {
+  const normDir = normalizeDraftStateDir(stateDir);
+  if (!normDir) return { purged: false };
+  const activeTokenHash = hashDraftSessionToken(activeToken);
+  if (!activeTokenHash) return { purged: false };
+  const loaded = readPersistedDraftSessionsFile(normDir);
+  if (!loaded) {
+    purgedDraftTokenHashByDir.set(normDir, activeTokenHash);
+    return { purged: false };
+  }
+  const { entries, droppedAny } = normalizeAndPrunePersistedDraftEntries(loaded.entries, activeTokenHash, now);
+  purgedDraftTokenHashByDir.set(normDir, activeTokenHash);
+  if (!droppedAny) return { purged: false };
+  try {
+    writePersistedDraftSessionsFile(normDir, entries, now);
+    return { purged: true };
+  } catch {
+    return { purged: false };
+  }
+}
+
+function clearPersistedClientDraftSession(clientId, options = {}) {
+  const cleanId = String(clientId || '').trim();
+  if (!/^[A-Za-z0-9._:-]{4,64}$/.test(cleanId)) return { cleared: false };
+  const stateDir = normalizeDraftStateDir(options.stateDir) || options.stateDir;
+  const loaded = readPersistedDraftSessionsFile(stateDir);
+  if (!loaded) return { cleared: false };
+  const now = Number(options.now) > 0 ? Number(options.now) : Date.now();
+  const activeTokenHash = hashDraftSessionToken(options.activeToken);
+  const hadKey = Object.prototype.hasOwnProperty.call(loaded.entries, cleanId);
+  const nextRaw = { ...loaded.entries };
+  if (hadKey) delete nextRaw[cleanId];
+  const { entries, droppedAny } = normalizeAndPrunePersistedDraftEntries(nextRaw, activeTokenHash, now);
+  if (!hadKey && !droppedAny) return { cleared: false };
+  try {
+    writePersistedDraftSessionsFile(stateDir, entries, now);
+    return { cleared: hadKey };
+  } catch {
+    return { cleared: false };
+  }
+}
+
+function persistClientDraftSession(session, activeToken, options = {}) {
+  if (!session || typeof session !== 'object') return { persisted: false };
+  const cleanId = String(session.clientId || '').trim();
+  if (!/^[A-Za-z0-9._:-]{4,64}$/.test(cleanId)) return { persisted: false };
+  const now = Number(options.now) > 0 ? Number(options.now) : Date.now();
+  const stateDir = normalizeDraftStateDir(options.stateDir || session.stateDir) || options.stateDir;
+  const maxPerClientBytes = Number(options.maxUploadBytesPerClient) > 0
+    ? Number(options.maxUploadBytesPerClient)
+    : MAX_PERSISTED_DRAFT_UPLOAD_BYTES_PER_CLIENT;
+  const maxTotalBytes = Number(options.maxTotalUploadBytes) > 0
+    ? Number(options.maxTotalUploadBytes)
+    : MAX_PERSISTED_DRAFT_TOTAL_BYTES;
+  const cleanModel = session.draftNewIsolated ? sanitizePersistedDraftModelSelection(session.draftModelSelection) : null;
+  const uploadRes = session.draftNewIsolated
+    ? sanitizePersistedDraftUploads(session.draftPendingUploads, maxPerClientBytes)
+    : { uploads: [], bytes: 0, truncated: false };
+  if (!session.draftNewIsolated || (!cleanModel && uploadRes.uploads.length === 0)) {
+    clearPersistedClientDraftSession(cleanId, { stateDir, activeToken, now });
+    return { persisted: false, uploadCount: 0, uploadsTruncated: false };
+  }
+  const activeTokenHash = hashDraftSessionToken(activeToken);
+  const draftProjectId = String(session.draftProjectId || '').trim().slice(0, 160);
+  const draftProjectName = String(session.draftProjectName || '').trim().slice(0, 160);
+  const draftBlankWorkspace = Boolean(session.draftBlankWorkspace && !draftProjectId);
+  const rawIsolatedAt = Number(session.draftNewIsolatedAt) || now;
+  const nextEntry = {
+    tokenHash: activeTokenHash,
+    updatedAt: now,
+    draftNewIsolatedAt: Math.min(now, rawIsolatedAt > 0 ? rawIsolatedAt : now),
+    draftProjectId,
+    draftProjectName,
+    draftBlankWorkspace,
+    draftModelSelection: cleanModel,
+    draftModelExplicit: Boolean(session.draftModelExplicit && cleanModel),
+    draftPendingUploads: uploadRes.uploads
+  };
+  const loaded = readPersistedDraftSessionsFile(stateDir);
+  const rawExisting = loaded ? loaded.entries : {};
+  const prevEntry = rawExisting[cleanId];
+  const mergedRaw = { ...rawExisting, [cleanId]: nextEntry };
+  const { entries, droppedAny } = normalizeAndPrunePersistedDraftEntries(mergedRaw, activeTokenHash, now, maxTotalBytes);
+  if (
+    loaded &&
+    !droppedAny &&
+    prevEntry &&
+    buildDraftEntrySemanticSig(prevEntry) === buildDraftEntrySemanticSig(entries[cleanId])
+  ) {
+    return {
+      persisted: true,
+      skippedWrite: true,
+      uploadCount: entries[cleanId]?.draftPendingUploads?.length || 0,
+      uploadsTruncated: uploadRes.truncated
+    };
+  }
+  try {
+    writePersistedDraftSessionsFile(stateDir, entries, now);
+    return {
+      persisted: true,
+      skippedWrite: false,
+      uploadCount: entries[cleanId]?.draftPendingUploads?.length || 0,
+      uploadsTruncated: uploadRes.truncated
+    };
+  } catch {
+    return { persisted: false, uploadCount: 0, uploadsTruncated: uploadRes.truncated };
+  }
+}
+
+function hydrateClientSessionFromDisk(clientId, activeToken, now, stateDir) {
+  const normDir = normalizeDraftStateDir(stateDir);
+  if (!normDir) return null;
+  const loaded = readPersistedDraftSessionsFile(normDir);
+  if (!loaded) return null;
+  const activeTokenHash = hashDraftSessionToken(activeToken);
+  const { entries, droppedAny } = normalizeAndPrunePersistedDraftEntries(loaded.entries, activeTokenHash, now);
+  if (droppedAny) {
+    try {
+      writePersistedDraftSessionsFile(normDir, entries, now);
+    } catch {}
+  }
+  if (activeTokenHash) {
+    purgedDraftTokenHashByDir.set(normDir, activeTokenHash);
+  }
+  const raw = entries[clientId];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const draftModelSelection = sanitizePersistedDraftModelSelection(raw.draftModelSelection);
+  const uploadRes = sanitizePersistedDraftUploads(raw.draftPendingUploads);
+  if (!draftModelSelection && uploadRes.uploads.length === 0) return null;
+  const draftProjectId = String(raw.draftProjectId || '').trim().slice(0, 160);
+  const draftProjectName = String(raw.draftProjectName || '').trim().slice(0, 160);
+  const draftBlankWorkspace = Boolean(raw.draftBlankWorkspace && !draftProjectId);
+  const rawIsolatedAt = Number(raw.draftNewIsolatedAt) || Number(raw.updatedAt) || now;
+  return {
+    draftNewIsolatedAt: Math.min(now, rawIsolatedAt > 0 ? rawIsolatedAt : now),
+    draftProjectId,
+    draftProjectName,
+    draftBlankWorkspace,
+    draftModelSelection,
+    draftModelExplicit: Boolean(raw.draftModelExplicit && draftModelSelection),
+    draftPendingUploads: uploadRes.uploads
+  };
+}
 
 function enqueueRemoteAction(task) {
   const next = actionQueueTail.then(task, task);
@@ -398,12 +739,30 @@ function enqueueRemoteAction(task) {
   return next;
 }
 
-function syncTrackedDeviceToken(activeToken) {
+function syncTrackedDeviceToken(activeToken, stateDir = '', now = Date.now()) {
   const clean = String(activeToken || '');
+  const normDir = normalizeDraftStateDir(stateDir);
+  const activeTokenHash = hashDraftSessionToken(clean);
   if (clean && clean !== trackedDeviceToken) {
     pairedDevicesMap.clear();
-    remoteClientSessions.clear();
+    if (normDir) {
+      for (const [k, s] of Array.from(remoteClientSessions.entries())) {
+        if (!s || !s.stateDir || s.stateDir === normDir) {
+          remoteClientSessions.delete(k);
+        }
+      }
+    } else {
+      remoteClientSessions.clear();
+    }
     trackedDeviceToken = clean;
+  }
+  if (normDir && activeTokenHash && purgedDraftTokenHashByDir.get(normDir) !== activeTokenHash) {
+    for (const [k, s] of Array.from(remoteClientSessions.entries())) {
+      if (s && s.stateDir === normDir && s.tokenHash && s.tokenHash !== activeTokenHash) {
+        remoteClientSessions.delete(k);
+      }
+    }
+    purgeMismatchedPersistedDraftSessions(normDir, clean, now);
   }
 }
 
@@ -417,12 +776,15 @@ function extractRequestClientId(req, urlObj = null, body = null) {
   return /^[A-Za-z0-9._:-]{4,64}$/.test(raw) ? raw : '';
 }
 
-function getOrCreateClientSession(clientId, activeToken, now = Date.now()) {
+function getOrCreateClientSession(clientId, activeToken, now = Date.now(), options = {}) {
   const cleanId = String(clientId || '').trim();
   if (!/^[A-Za-z0-9._:-]{4,64}$/.test(cleanId)) return null;
-  syncTrackedDeviceToken(activeToken);
-  if (remoteClientSessions.has(cleanId)) {
-    const existing = remoteClientSessions.get(cleanId);
+  const normDir = normalizeDraftStateDir(options?.stateDir);
+  const activeTokenHash = hashDraftSessionToken(activeToken);
+  syncTrackedDeviceToken(activeToken, normDir, now);
+  const mapKey = makeClientSessionMapKey(cleanId, normDir);
+  if (remoteClientSessions.has(mapKey)) {
+    const existing = remoteClientSessions.get(mapKey);
     existing.lastSeenAt = now;
     return existing;
   }
@@ -443,33 +805,68 @@ function getOrCreateClientSession(clientId, activeToken, now = Date.now()) {
     if (!oldestKey) break;
     remoteClientSessions.delete(oldestKey);
   }
+  const hydrated = normDir
+    ? hydrateClientSessionFromDisk(cleanId, activeToken, now, normDir)
+    : null;
   const created = {
     clientId: cleanId,
-    conversationId: '',
+    stateDir: normDir,
+    tokenHash: activeTokenHash,
+    conversationId: hydrated ? '__new__' : '',
     targetId: '',
-    draftNewIsolated: false,
-    draftNewIsolatedAt: 0,
-    draftBlankWorkspace: false,
+    draftNewIsolated: Boolean(hydrated),
+    draftNewIsolatedAt: hydrated ? hydrated.draftNewIsolatedAt : 0,
+    draftProjectId: hydrated ? hydrated.draftProjectId : '',
+    draftProjectName: hydrated ? hydrated.draftProjectName : '',
+    draftBlankWorkspace: hydrated ? hydrated.draftBlankWorkspace : false,
+    draftPendingUploads: hydrated ? hydrated.draftPendingUploads.map((u) => ({ ...u, _navEpoch: 0 })) : [],
+    draftModelSelection: hydrated && hydrated.draftModelSelection ? { ...hydrated.draftModelSelection } : null,
     draftPromotedConvId: '',
     draftPromotedAt: 0,
-    draftModelExplicit: false,
+    draftModelExplicit: hydrated ? hydrated.draftModelExplicit : false,
     lastConvModelSelection: null,
     clientNavSeq: 0,
     createdAt: now,
     lastSeenAt: now
   };
-  remoteClientSessions.set(cleanId, created);
+  remoteClientSessions.set(mapKey, created);
   return created;
 }
 
-function getRemoteClientSession(clientId) {
+function getRemoteClientSession(clientId, options = {}) {
   const cleanId = String(clientId || '').trim();
-  const s = remoteClientSessions.get(cleanId);
-  return s ? { ...s } : null;
+  if (!cleanId) return null;
+  const normDir = normalizeDraftStateDir(options?.stateDir);
+  if (normDir) {
+    const scoped = remoteClientSessions.get(makeClientSessionMapKey(cleanId, normDir));
+    return scoped ? { ...scoped } : null;
+  }
+  const direct = remoteClientSessions.get(cleanId);
+  if (direct) return { ...direct };
+  let latest = null;
+  for (const s of remoteClientSessions.values()) {
+    if (s && s.clientId === cleanId) {
+      if (!latest || (s.lastSeenAt || 0) >= (latest.lastSeenAt || 0)) {
+        latest = s;
+      }
+    }
+  }
+  return latest ? { ...latest } : null;
 }
 
-function clearRemoteClientSessionsForTests() {
+function clearRemoteClientSessionsForTests(options = {}) {
+  const normDir = normalizeDraftStateDir(options?.stateDir);
+  if (normDir) {
+    for (const [k, s] of Array.from(remoteClientSessions.entries())) {
+      if (s && s.stateDir === normDir) {
+        remoteClientSessions.delete(k);
+      }
+    }
+    purgedDraftTokenHashByDir.delete(normDir);
+    return;
+  }
   remoteClientSessions.clear();
+  purgedDraftTokenHashByDir.clear();
 }
 
 function applyModelSelectionOverrideToSnapshot(snapObj, modelSel) {
@@ -1738,6 +2135,12 @@ function isAllowedPrivateOrigin(rawOrigin, extraOrigin = '', allowedTailscaleDns
     getOrCreateClientSession,
     getRemoteClientSession,
     clearRemoteClientSessionsForTests,
+    getDraftSessionsFilePath,
+    normalizeDraftStateDir,
+    sanitizePersistedDraftModelSelection,
+    persistClientDraftSession,
+    clearPersistedClientDraftSession,
+    purgeMismatchedPersistedDraftSessions,
     applyModelSelectionOverrideToSnapshot,
     extractModelSelectionFromSnapshot,
     buildIsolatedDraftSnapshot,

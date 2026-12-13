@@ -12,6 +12,13 @@ const {
   buildMobileAppHtml
 } = require('../mobile-remote');
 const { createCatalogDomain } = require('../src/remote/server/catalog');
+const {
+  readConversationFolders,
+  saveConversationFolders,
+  pruneConversationIdsFromFolders,
+  getConversationFoldersPath,
+  getConversationFoldersBackupPath
+} = require('../src/shared/sidebar-organization');
 
 function makeTempDir(prefix = 'ag-stale-reconcile-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -606,4 +613,247 @@ test('overlay 与前端 UI 契约: 保留 404 语义、错误态卡片非空白�
   assert.ok(html.includes('暂时无法读取该对话历史'), '前端 isolatedError 应渲染独立错误态而非暂无对话消息');
   assert.ok(html.includes('empty-retry-snap-btn'), '前端瞬时读取失败应提供重试按钮');
   assert.ok(html.includes('data.staleRemoved'), '归档/删除交互应区分 staleRemoved 避免污染归档箱缓存');
+});
+
+test('sidebar-organization: pruneConversationIdsFromFolders 零写入快路径、保留空文件夹并同步清理 titleCache 与备份', () => {
+  const tmpDir = makeTempDir('ag-folder-prune-unit-');
+  try {
+    // 1) 无文件夹文件时零写入
+    const emptyRes = pruneConversationIdsFromFolders(['conv-dead-1'], { stateDir: tmpDir });
+    assert.equal(emptyRes.changed, false);
+    assert.equal(fs.existsSync(getConversationFoldersPath(tmpDir)), false, '原文件不存在时不得创建新文件');
+
+    // 2) 初始化 2 个文件夹 + titleCache
+    saveConversationFolders({
+      folders: [
+        { id: 'fld_a', name: 'Folder A', collapsed: false, conversationIds: ['conv-alive-1', 'conv-dead-1'] },
+        { id: 'fld_b', name: 'Folder B', collapsed: true, conversationIds: ['conv-dead-2'] }
+      ],
+      titleCache: {
+        'conv-alive-1': 'Alive Chat',
+        'conv-dead-1': 'Dead Chat 1',
+        'conv-dead-2': 'Dead Chat 2',
+        'conv-dead-3': 'Orphan Title'
+      }
+    }, { stateDir: tmpDir });
+
+    const beforeData = readConversationFolders(tmpDir);
+    const beforeStat = fs.statSync(getConversationFoldersPath(tmpDir));
+
+    // 3) 传入无关 ID：零写入快路径，不刷新 updatedAt
+    const noopRes = pruneConversationIdsFromFolders(['conv-unrelated'], { stateDir: tmpDir });
+    assert.equal(noopRes.changed, false);
+    assert.equal(noopRes.removedFromFolders, 0);
+    assert.equal(noopRes.removedFromTitleCache, 0);
+    assert.equal(readConversationFolders(tmpDir).updatedAt, beforeData.updatedAt);
+    assert.equal(fs.statSync(getConversationFoldersPath(tmpDir)).mtimeMs, beforeStat.mtimeMs);
+
+    // 4) 清理确认失效 ID：移除 conversationIds 与 titleCache，保留变空的 Folder B 且写出 .bak.json
+    const prunedRes = pruneConversationIdsFromFolders(['conv-dead-1', 'conv-dead-2', 'conv-dead-3'], { stateDir: tmpDir });
+    assert.equal(prunedRes.changed, true);
+    assert.equal(prunedRes.removedFromFolders, 2);
+    assert.equal(prunedRes.removedFromTitleCache, 3);
+
+    const after = readConversationFolders(tmpDir);
+    assert.equal(after.folders.length, 2, '不得删除用户创建的文件夹本身');
+    assert.deepEqual(after.folders.find((f) => f.id === 'fld_a')?.conversationIds, ['conv-alive-1']);
+    assert.deepEqual(after.folders.find((f) => f.id === 'fld_b')?.conversationIds, [], '空文件夹应保留为空数组');
+    assert.deepEqual(after.titleCache, { 'conv-alive-1': 'Alive Chat' });
+    assert.equal(fs.existsSync(getConversationFoldersBackupPath(tmpDir)), true, '更新前应保留 .bak.json 备份');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('catalog 对账与移除联动清理 conversation-folders.json：含仅残留于文件夹的失效 ID、冷会话零唤醒与临时错误防误删', async () => {
+  const tmpDir = makeTempDir('ag-folder-reconcile-');
+  try {
+    const oldTs = Date.now() - 10 * 60 * 1000;
+    const catFile = path.join(tmpDir, 'remote-session-catalog.json');
+    fs.writeFileSync(catFile, JSON.stringify({
+      version: 1,
+      items: [
+        { id: 'conv-live-1', title: 'Live Chat', projectId: 'proj-a', status: 'idle', archived: false, updatedAt: oldTs },
+        { id: 'conv-ghost-both', title: 'Ghost In Both', projectId: 'proj-a', status: 'idle', archived: false, updatedAt: oldTs }
+      ]
+    }, null, 2));
+
+    // conv-ghost-folder-only 已不在 catalog 中，但仍残留在 conversation-folders.json；
+    // conv-cold-valid / conv-transient-err 均需受保护不得误删
+    saveConversationFolders({
+      folders: [
+        {
+          id: 'fld_main',
+          name: 'Work Folder',
+          collapsed: false,
+          conversationIds: ['conv-live-1', 'conv-ghost-both', 'conv-ghost-folder-only', 'conv-cold-valid', 'conv-transient-err']
+        }
+      ],
+      titleCache: {
+        'conv-live-1': 'Live Chat',
+        'conv-ghost-both': 'Ghost In Both',
+        'conv-ghost-folder-only': 'Ghost Folder Only',
+        'conv-cold-valid': 'Cold Valid',
+        'conv-transient-err': 'Transient Error'
+      }
+    }, { stateDir: tmpDir });
+
+    const domain = createCatalogDomain();
+    const store = domain.createSessionCatalogStore();
+    const calledMethods = [];
+    const getConvCalls = [];
+
+    const mockApi = {
+      async call(method, body) {
+        calledMethods.push(method);
+        if (method === 'GetAllCascadeTrajectories') {
+          return {
+            trajectorySummaries: {
+              'conv-live-1': { status: 'CASCADE_RUN_STATUS_IDLE', stepCount: 3, annotations: { title: 'Live Chat' } }
+            }
+          };
+        }
+        if (method === 'product.v1.ConversationService/ListConversations') {
+          return {
+            conversations: [
+              { id: 'conv-live-1', annotations: { title: 'Live Chat', archived: false } }
+            ],
+            nextPageToken: ''
+          };
+        }
+        if (method === 'product.v1.ConversationService/GetConversation') {
+          const cid = String(body?.conversationId || '');
+          getConvCalls.push(cid);
+          if (cid === 'conv-ghost-both' || cid === 'conv-ghost-folder-only') {
+            throw new Error('HTTP 404: {"code":"not_found","message":"conversation not found"}');
+          }
+          if (cid === 'conv-cold-valid') {
+            return { id: 'conv-cold-valid', annotations: { title: 'Cold Valid' } };
+          }
+          if (cid === 'conv-transient-err') {
+            throw new Error('HTTP 503: temporary upstream failure');
+          }
+        }
+        return {};
+      }
+    };
+
+    await store.enrichSnapshot({
+      ok: true,
+      sessionId: 'conv-live-1',
+      conversations: [],
+      projects: [{ id: 'proj-a', name: 'proj-a', path: '/Users/demo/proj-a' }]
+    }, {
+      dataDir: tmpDir,
+      stateDir: tmpDir,
+      bypassCatalogCache: true,
+      reconcileGraceMs: 0,
+      reconcileListTtlMs: 0,
+      localApiConnect: () => mockApi
+    });
+
+    assert.equal(calledMethods.includes('GetCascadeTrajectory'), false, '对账严禁调用 GetCascadeTrajectory 唤醒冷会话');
+    assert.ok(getConvCalls.includes('conv-ghost-both'));
+    assert.ok(getConvCalls.includes('conv-ghost-folder-only'));
+    assert.ok(getConvCalls.includes('conv-cold-valid'));
+    assert.ok(getConvCalls.includes('conv-transient-err'));
+
+    const foldersAfter = readConversationFolders(tmpDir);
+    assert.deepEqual(
+      foldersAfter.folders[0].conversationIds,
+      ['conv-live-1', 'conv-cold-valid', 'conv-transient-err'],
+      '仅应清理 GetConversation 显式确认 not_found 的失效 ID，冷会话与临时报错条目必须保留'
+    );
+    assert.equal(foldersAfter.titleCache['conv-ghost-both'], undefined);
+    assert.equal(foldersAfter.titleCache['conv-ghost-folder-only'], undefined);
+    assert.equal(foldersAfter.titleCache['conv-cold-valid'], 'Cold Valid');
+    assert.equal(foldersAfter.titleCache['conv-transient-err'], 'Transient Error');
+
+    // 验证 removeConversationFromCatalog 同步清理文件夹（含已不在目录中的条目）
+    const rmRes = store.removeConversationFromCatalog('conv-transient-err', { dataDir: tmpDir, stateDir: tmpDir });
+    assert.equal(rmRes.ok, true);
+    assert.equal(rmRes.folderPruned, true);
+    assert.deepEqual(readConversationFolders(tmpDir).folders[0].conversationIds, ['conv-live-1', 'conv-cold-valid']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('http-server: 删除或 404 自愈同步清理 conversation-folders.json 并在返回快照中立即生效', async () => {
+  const tmpDir = makeTempDir('ag-http-folder-prune-');
+  try {
+    const catStore = createSessionCatalogStore();
+    const catOpts = { dataDir: tmpDir, stateDir: tmpDir };
+    const catFile = path.join(tmpDir, 'remote-session-catalog.json');
+    fs.writeFileSync(catFile, JSON.stringify({
+      version: 1,
+      items: [
+        { id: 'conv-keep-1', title: 'Keep Chat', projectId: 'proj-a', status: 'idle', archived: false, updatedAt: Date.now() },
+        { id: 'conv-del-1', title: 'Delete Chat', projectId: 'proj-a', status: 'idle', archived: false, updatedAt: Date.now() - 1000 },
+        { id: 'conv-404-1', title: 'Missing Chat', projectId: 'proj-a', status: 'idle', archived: false, updatedAt: Date.now() - 2000 }
+      ]
+    }, null, 2));
+
+    saveConversationFolders({
+      folders: [
+        { id: 'fld_1', name: 'Pinned', collapsed: false, conversationIds: ['conv-keep-1', 'conv-del-1', 'conv-404-1'] }
+      ],
+      titleCache: {
+        'conv-keep-1': 'Keep Chat',
+        'conv-del-1': 'Delete Chat',
+        'conv-404-1': 'Missing Chat'
+      }
+    }, { stateDir: tmpDir });
+
+    const handler = createRemoteHttpHandler({ token: 'tok-folder-http', configDir: tmpDir }, {
+      configDir: tmpDir,
+      stateDir: tmpDir,
+      catalogStore: catStore,
+      catalogOptions: catOpts,
+      getRemoteSettings: () => ({ uiPreferences: { enableConversationFolders: true } }),
+      fetchSnapshot: async () => ({
+        ok: true,
+        sessionId: 'conv-keep-1',
+        activeConversationId: 'conv-keep-1',
+        conversations: catStore.listConversations({ ...catOpts, limit: 0 }).conversations,
+        projects: [{ id: 'proj-a', name: 'proj-a', path: '/Users/demo/proj-a' }]
+      }),
+      callLanguageServer: async (method, body) => {
+        if (method === 'product.v1.ConversationService/DeleteConversation' && body?.conversationId === 'conv-del-1') {
+          return {};
+        }
+        if (method === 'product.v1.ConversationService/UpdateConversation' && body?.conversationId === 'conv-404-1') {
+          throw new Error('HTTP 404: {"code":"not_found","message":"not_found: conversation missing"}');
+        }
+        return {};
+      }
+    });
+
+    // 1) 删除 conv-del-1 → 文件夹同步清理，且返回快照 conversationFoldersData 立即不含 conv-del-1
+    const delRes = await invokeHttp(handler, {
+      method: 'POST',
+      url: '/api/conversations/delete',
+      token: 'tok-folder-http',
+      body: { conversationId: 'conv-del-1', confirm: true }
+    });
+    assert.equal(delRes.statusCode, 200);
+    assert.equal(delRes.body?.ok, true);
+    assert.deepEqual(delRes.body?.snapshot?.conversationFoldersData?.folders?.[0]?.conversationIds, ['conv-keep-1', 'conv-404-1']);
+    assert.deepEqual(readConversationFolders(tmpDir).folders[0].conversationIds, ['conv-keep-1', 'conv-404-1']);
+
+    // 2) 归档 conv-404-1 遇 not_found 自愈 → 文件夹同步清理，且返回快照立即不含 conv-404-1
+    const archRes = await invokeHttp(handler, {
+      method: 'POST',
+      url: '/api/conversations/update',
+      token: 'tok-folder-http',
+      body: { conversationId: 'conv-404-1', archived: true }
+    });
+    assert.equal(archRes.statusCode, 200);
+    assert.equal(archRes.body?.staleRemoved, true);
+    assert.deepEqual(archRes.body?.snapshot?.conversationFoldersData?.folders?.[0]?.conversationIds, ['conv-keep-1']);
+    assert.deepEqual(readConversationFolders(tmpDir).folders[0].conversationIds, ['conv-keep-1']);
+    assert.deepEqual(readConversationFolders(tmpDir).titleCache, { 'conv-keep-1': 'Keep Chat' });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -89,6 +89,9 @@ function createHttpServerDomain({
     remoteClientSessions,
     extractRequestClientId,
     getOrCreateClientSession,
+    normalizeDraftStateDir,
+    persistClientDraftSession,
+    purgeMismatchedPersistedDraftSessions,
     extractModelSelectionFromSnapshot,
     buildIsolatedDraftSnapshot,
     parseDeviceLabel,
@@ -1926,6 +1929,33 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     options.stateDir || options.configDir || getStateDir()
   );
 
+  const resolveNormStateDir = () => normalizeDraftStateDir(resolveSidebarOrgStateDir());
+
+  if (activeConfig?.token) {
+    try {
+      purgeMismatchedPersistedDraftSessions(resolveSidebarOrgStateDir(), activeConfig.token);
+    } catch {}
+  }
+
+  const resolveCatalogStateOpts = (baseOpts = options.catalogOptions) => {
+    const merged = (baseOpts && typeof baseOpts === 'object') ? { ...baseOpts } : {};
+    if (!merged.stateDir && !merged.dataDir) {
+      merged.stateDir = resolveSidebarOrgStateDir();
+    }
+    return merged;
+  };
+
+  const resolveClientSession = (cid, activeToken) => (
+    cid ? getOrCreateClientSession(cid, activeToken || getActiveConfig()?.token || '', Date.now(), { stateDir: resolveSidebarOrgStateDir() }) : null
+  );
+
+  const syncPersistedDraftState = (sess, activeToken) => {
+    if (!sess || !sess.clientId) return;
+    try {
+      persistClientDraftSession(sess, activeToken || getActiveConfig()?.token || '', { stateDir: resolveSidebarOrgStateDir() });
+    } catch {}
+  };
+
   const readRemoteExtendedUiPrefs = () => {
     const orgStateDir = resolveSidebarOrgStateDir();
     if (typeof options.getRemoteSettings === 'function') {
@@ -1958,6 +1988,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       const orgFlags = resolveSidebarOrgFlags(rawUi, orgStateDir);
       return {
         ...basePrefs,
+        newChatModelPolicy: normalizeNewChatModelPolicy(rawUi.newChatModelPolicy),
+        newChatDefaultModel: sanitizeNewChatDefaultModel(rawUi.newChatDefaultModel),
         enableProjectGroups: orgFlags.enableProjectGroups,
         enableConversationFolders: orgFlags.enableConversationFolders
       };
@@ -3346,7 +3378,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             ...(options.homeDir ? { homeDir: options.homeDir } : {})
           });
         }
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const hasActiveDraftPromotion = (sess) => Boolean(
           sess &&
           !sess.draftNewIsolated &&
@@ -3542,10 +3574,11 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       if (isExplicitConvNotFound || missingInCatalog) {
         if (isExplicitConvNotFound) {
           const activeCatStore = options.catalogStore || defaultCatalogStore;
-          activeCatStore.removeConversationFromCatalog?.(targetConvId, options.catalogOptions || {});
+          activeCatStore.removeConversationFromCatalog?.(targetConvId, resolveCatalogStateOpts());
           historyManager.invalidateSession?.(targetConvId);
+          const curNormDir = resolveNormStateDir();
           for (const s of remoteClientSessions.values()) {
-            if (s && s.conversationId === targetConvId) {
+            if (s && s.conversationId === targetConvId && (!s.stateDir || s.stateDir === curNormDir)) {
               s.conversationId = '';
               s.navEpoch = (s.navEpoch || 0) + 1;
             }
@@ -3588,7 +3621,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             ...(options.homeDir ? { homeDir: options.homeDir } : {})
           });
         }
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const hasActiveDraftPromotion = (sess) => Boolean(
           sess &&
           !sess.draftNewIsolated &&
@@ -3654,6 +3687,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftPendingUploads = [];
               session.draftModelSelection = null;
               session.draftModelExplicit = false;
+              syncPersistedDraftState(session, config.token);
               if (!redirectedFromPromotedNew && session.draftPromotedConvId && reqConvId === session.draftPromotedConvId) {
                 session.draftPromotedConvId = '';
                 session.draftPromotedAt = 0;
@@ -3716,6 +3750,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             session.draftPendingUploads = [];
             session.draftModelSelection = null;
             session.draftModelExplicit = false;
+            syncPersistedDraftState(session, config.token);
             session.conversationId = reconciledId;
             session.draftPromotedConvId = reconciledId;
             session.draftPromotedAt = Date.now();
@@ -3896,7 +3931,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       try {
         const payload = await readJsonBody(req);
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const activeCatStore = options.catalogStore || defaultCatalogStore;
         const catOpts = options.catalogOptions || {};
         const rawTargetCid = String(payload?.conversationId || payload?.id || '').trim();
@@ -3914,10 +3949,11 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           });
         } catch (updateErr) {
           if (rawTargetCid && (updateErr?.notFound === true || isConversationNotFoundError(updateErr))) {
-            activeCatStore.removeConversationFromCatalog?.(rawTargetCid, catOpts);
+            activeCatStore.removeConversationFromCatalog?.(rawTargetCid, resolveCatalogStateOpts(catOpts));
             historyManager.invalidateSession?.(rawTargetCid);
+            const curNormDir = resolveNormStateDir();
             for (const s of remoteClientSessions.values()) {
-              if (s && s.conversationId === rawTargetCid) {
+              if (s && s.conversationId === rawTargetCid && (!s.stateDir || s.stateDir === curNormDir)) {
                 s.conversationId = '';
                 s.navEpoch = (s.navEpoch || 0) + 1;
               }
@@ -4019,7 +4055,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       try {
         const payload = await readJsonBody(req);
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const activeCatStore = options.catalogStore || defaultCatalogStore;
         const catOpts = options.catalogOptions || {};
         const rawTargetCid = String(payload?.conversationId || payload?.id || '').trim();
@@ -4050,10 +4086,11 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           }
         }
         const cid = result.conversationId;
-        activeCatStore.removeConversationFromCatalog?.(cid, options.catalogOptions || {});
+        activeCatStore.removeConversationFromCatalog?.(cid, resolveCatalogStateOpts());
         historyManager.invalidateSession?.(cid);
+        const curNormDir = resolveNormStateDir();
         for (const s of remoteClientSessions.values()) {
-          if (s && s.conversationId === cid) {
+          if (s && s.conversationId === cid && (!s.stateDir || s.stateDir === curNormDir)) {
             s.conversationId = '';
             s.navEpoch = (s.navEpoch || 0) + 1;
           }
@@ -4101,7 +4138,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           throw Object.assign(new Error('unread 参数必须为布尔值'), { status: 400 });
         }
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const activeCatStore = options.catalogStore || defaultCatalogStore;
         const resUnread = activeCatStore.setConversationUnread(cid, payload.unread, {
           ...(options.catalogOptions || {}),
@@ -4857,7 +4894,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       try {
         const payload = await readJsonBody(req);
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const activeCatStore = options.catalogStore || defaultCatalogStore;
         const catOrderOpts = {
           ...(options.catalogOptions || {}),
@@ -4940,12 +4977,14 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftModelExplicit = false;
               session.draftPromotedConvId = '';
               session.draftPromotedAt = 0;
+              syncPersistedDraftState(session, config.token);
             } else {
               session.conversationId = createdSnapSid;
               session.draftNewIsolated = false;
               session.draftNewIsolatedAt = 0;
               session.draftPromotedConvId = '';
               session.draftPromotedAt = 0;
+              syncPersistedDraftState(session, config.token);
             }
             if (snapshot?.currentTargetId) session.targetId = snapshot.currentTargetId;
           }
@@ -4974,7 +5013,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       try {
         const payload = await readJsonBody(req);
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const effectiveTargetId = String(payload?.targetId || session?.targetId || '').trim();
         const actionName = String(payload?.action || '').trim();
 
@@ -6359,6 +6398,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           sess.draftModelExplicit = false;
           sess.draftPromotedConvId = '';
           sess.draftPromotedAt = 0;
+          syncPersistedDraftState(sess, config.token);
         };
         const hasActiveDraftPromotion = (sess) => Boolean(
           sess &&
@@ -6410,8 +6450,12 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               sanitizeNewChatDefaultModel(payload?.prevModelSelection) ||
               extractModelSelectionFromSnapshot(baseSnap) ||
               null;
-            if (session) session.draftModelSelection = initialDraftModel;
+            if (session) {
+              session.draftModelSelection = initialDraftModel;
+              syncPersistedDraftState(session, config.token);
+            }
           } else {
+            if (session) syncPersistedDraftState(session, config.token);
             fallbackDefaultModel = resolveEffectivePresetFallbackModel(uiPrefs);
           }
           const draftSnap = buildIsolatedDraftSnapshot(
@@ -6615,6 +6659,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             ...(isOrchDraft && reqEffortKey ? { effortKey: reqEffortKey } : {})
           };
           session.draftModelExplicit = true;
+          syncPersistedDraftState(session, config.token);
           const baseSnap = await fetchSnapshot(effectiveTargetId, {
             conversationId: '__new__',
             clientId,
@@ -6689,6 +6734,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               base64: rawB64,
               _navEpoch: session.navEpoch || 0
             });
+            syncPersistedDraftState(session, config.token);
             sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
               ok: true,
               deferredDraftUpload: true,
@@ -6704,6 +6750,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           if (payload?.clearAll === true) {
             const removed = session.draftPendingUploads.length;
             session.draftPendingUploads = [];
+            syncPersistedDraftState(session, config.token);
             sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
               ok: true,
               deferredDraftUpload: true,
@@ -6731,6 +6778,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             return;
           }
           session.draftPendingUploads.splice(rmIdx, 1);
+          syncPersistedDraftState(session, config.token);
           sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
             ok: true,
             deferredDraftUpload: true,
@@ -6971,6 +7019,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               if (!isStillSameNav()) {
                 if (session && Array.isArray(session.draftPendingUploads)) {
                   session.draftPendingUploads = session.draftPendingUploads.filter((x) => x?._navEpoch !== sendStartNavEpoch);
+                  syncPersistedDraftState(session, config.token);
                 }
                 result.snapshot = null;
                 result.staleNavigation = true;
@@ -6983,6 +7032,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                 // 发送期间用户已切换会话/窗口/草稿：仅清理本次发起代次的草稿附件并丢弃旧快照防止覆盖前端当前视图
                 if (session && Array.isArray(session.draftPendingUploads)) {
                   session.draftPendingUploads = session.draftPendingUploads.filter((x) => x?._navEpoch !== sendStartNavEpoch);
+                  syncPersistedDraftState(session, config.token);
                 }
                 result.snapshot = null;
                 result.staleNavigation = true;
@@ -7007,6 +7057,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                   // 补拉快照期间用户切走：仅清理本次发起代次的草稿附件且不改写 session，并清空 snapshot 防止覆盖
                   if (session && Array.isArray(session.draftPendingUploads)) {
                     session.draftPendingUploads = session.draftPendingUploads.filter((x) => x?._navEpoch !== sendStartNavEpoch);
+                    syncPersistedDraftState(session, config.token);
                   }
                   result.snapshot = null;
                   result.staleNavigation = true;
@@ -7026,6 +7077,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                   session.draftPendingUploads = [];
                   session.draftSendPending = true;
                   session.draftSendPendingAt = Date.now();
+                  syncPersistedDraftState(session, config.token);
                 }
                 if (result.actionResult && typeof result.actionResult === 'object') {
                   result.actionResult.pendingConfirmation = true;
@@ -7411,6 +7463,9 @@ function buildRemoteInfo({ resetToken = false, tunnelStatus = null, addresses = 
     pairedDevicesMap.clear();
     remoteClientSessions.clear();
     setTrackedDeviceToken(cfg.token);
+    try {
+      purgeMismatchedPersistedDraftSessions(getStateDir(), cfg.token);
+    } catch {}
   }
   const devSummary = getPairedDevicesSummary(cfg.token);
   const persisted = readPersistedTunnelStatus();

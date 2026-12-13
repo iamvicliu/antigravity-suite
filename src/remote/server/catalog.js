@@ -10,6 +10,10 @@ const {
   isSensitiveHostPath,
   SENSITIVE_MEDIA_DIR_RE
 } = require('./settings');
+const {
+  readConversationFolders,
+  pruneConversationIdsFromFolders
+} = require('../../shared/sidebar-organization');
 
 function createCatalogDomain({ getHistoryDeps } = {}) {
 // ==================== 多项目融合目录、会话状态汇总与防缩水缓存 ====================
@@ -1591,9 +1595,26 @@ function createSessionCatalogStore() {
     return hadItem || removedAux;
   }
 
+  function collectFolderConversationIds(stateDir) {
+    const ids = new Set();
+    try {
+      const data = readConversationFolders(stateDir);
+      if (Array.isArray(data?.folders)) {
+        for (const folder of data.folders) {
+          if (!Array.isArray(folder?.conversationIds)) continue;
+          for (const raw of folder.conversationIds) {
+            const cid = String(raw || '').trim();
+            if (cid) ids.add(cid);
+          }
+        }
+      }
+    } catch {}
+    return ids;
+  }
+
   async function reconcileCatalogWithListConversations(store, summaries, snapConvMap, options = {}) {
     const empty = { listById: store?.reconcileListById || null, prunedIds: new Set(), ran: false };
-    if (!store || !store.map || store.map.size === 0) return empty;
+    if (!store || !store.map) return empty;
     const customConnect = options.localApiConnect || globalThis.__AG_REMOTE_TEST_API__;
     if (!customConnect && isCatalogTestEnv()) return empty;
     const nowMs = Number(options.nowMs) > 0 ? Number(options.nowMs) : Date.now();
@@ -1607,6 +1628,9 @@ function createSessionCatalogStore() {
     if (!force && Number(store.reconcileAt) > 0 && (nowMs - Number(store.reconcileAt)) < listTtlMs) {
       return { listById: store.reconcileListById || null, prunedIds: new Set(), ran: false };
     }
+    const folderStateDir = options.stateDir || options.dataDir || store.dir || getStateDir();
+    const folderConvIds = collectFolderConversationIds(folderStateDir);
+    if (store.map.size === 0 && folderConvIds.size === 0) return empty;
     if (store.reconcileInflight) {
       return await store.reconcileInflight;
     }
@@ -1718,7 +1742,24 @@ function createSessionCatalogStore() {
           }
         }
 
-        const suspects = activeSuspects.concat(archivedSuspects);
+        const suspectSeen = new Set([...activeSuspects, ...archivedSuspects]);
+        const folderOnlySuspects = [];
+        for (const cid of folderConvIds) {
+          if (!cid || suspectSeen.has(cid)) continue;
+          if (listById.has(cid)) {
+            store.reconcileBackoffUntil.delete(cid);
+            continue;
+          }
+          if (summaries && Object.prototype.hasOwnProperty.call(summaries, cid)) continue;
+          if (snapConvMap && snapConvMap.has(cid)) continue;
+          if (store.subagentIds.has(cid) || store.sideQuestionIds?.has(cid)) continue;
+          const backoffUntil = Number(store.reconcileBackoffUntil.get(cid) || 0);
+          if (backoffUntil > nowMs) continue;
+          suspectSeen.add(cid);
+          folderOnlySuspects.push(cid);
+        }
+
+        const suspects = activeSuspects.concat(archivedSuspects, folderOnlySuspects);
         const batchLimit = Number.isInteger(options.reconcileVerifyBatchSize) && options.reconcileVerifyBatchSize > 0
           ? options.reconcileVerifyBatchSize
           : MAX_RECONCILE_VERIFY_BATCH;
@@ -1787,6 +1828,12 @@ function createSessionCatalogStore() {
           if (prunedIds.size > 0 && suspects.length > batch.length) {
             store.reconcileAt = 0;
           }
+        }
+
+        if (prunedIds.size > 0) {
+          try {
+            pruneConversationIdsFromFolders(prunedIds, { stateDir: folderStateDir });
+          } catch {}
         }
 
         return { listById, prunedIds, ran: true };
@@ -2217,12 +2264,13 @@ function createSessionCatalogStore() {
           ? false
           : ((!t && listConv && !projArchived) ? false : Boolean(prev?.archived)));
 
-      const annotationTitle = String(t?.annotations?.title || listConv?.annotations?.title || '').trim();
+      const annotationTitle = String(t?.annotations?.title || '').trim();
+      const listAnnotationTitle = String(listConv?.annotations?.title || '').trim();
       const snapTitle = String(sc?.title || '').trim();
-      const isUsefulSnapTitle = Boolean(snapTitle && snapTitle !== id.slice(0, 8));
+      const isUsefulSnapTitle = Boolean(!listAnnotationTitle && snapTitle && snapTitle !== id.slice(0, 8));
       const trajSummary = String(t?.summary || '').trim();
       // 官方/用户自定义的 annotations.title 优先于侧栏 DOM 快照，避免临时机翻污染远程端会话名
-      const title = annotationTitle || (isUsefulSnapTitle ? snapTitle : '') || trajSummary || prev?.title || snapTitle || id.slice(0, 8);
+      const title = annotationTitle || (isUsefulSnapTitle ? snapTitle : '') || listAnnotationTitle || trajSummary || prev?.title || snapTitle || id.slice(0, 8);
 
       const modMs = parseIsoTimestampMs(t?.lastModifiedTime);
       const scTimeMs = parseIsoTimestampMs(sc?.timeKey);
@@ -3495,9 +3543,10 @@ function createSessionCatalogStore() {
 
   function removeConversationFromCatalog(conversationId, options = {}) {
     const cid = String(conversationId || '').trim();
-    if (!cid) return { ok: false, removed: false };
-    const store = getStickyStoreForDir(options.stateDir || options.dataDir || getStateDir());
-    if (store.sideQuestionIds?.has(cid) || store.subagentIds?.has(cid)) return { ok: false, removed: false };
+    if (!cid) return { ok: false, removed: false, folderPruned: false };
+    const stateDir = options.stateDir || options.dataDir || getStateDir();
+    const store = getStickyStoreForDir(stateDir);
+    if (store.sideQuestionIds?.has(cid) || store.subagentIds?.has(cid)) return { ok: false, removed: false, folderPruned: false };
     trajCache.at = 0;
     trajCache.data = null;
     if (store.reconcileListById instanceof Map) {
@@ -3510,7 +3559,12 @@ function createSessionCatalogStore() {
       store.catalogRevision = nextRev;
       persistCatalogStore(store, Date.now());
     }
-    return { ok: true, removed, catalogRevision: store.catalogRevision };
+    let folderPruned = false;
+    try {
+      const prunedRes = pruneConversationIdsFromFolders([cid], { stateDir: store.dir || stateDir });
+      folderPruned = Boolean(prunedRes?.changed);
+    } catch {}
+    return { ok: true, removed, folderPruned, catalogRevision: store.catalogRevision };
   }
 
   function getCatalogSnapshotForDir(options = {}) {
