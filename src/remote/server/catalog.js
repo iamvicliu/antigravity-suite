@@ -332,7 +332,7 @@ function loadProjectsMetaFromDisk(options = {}, cacheRef = null) {
   const explicitDir = String(options.configDir || process.env.AG_CONFIG_DIR || '').trim();
   let configDir = explicitDir;
   if (!configDir) {
-    if (isCatalogTestEnv()) return { metaMap: new Map(), excludedIds: new Set() };
+    if (isCatalogTestEnv()) return { metaMap: new Map(), excludedIds: new Set(), archivedIds: new Set() };
     configDir = path.join(os.homedir(), '.gemini', 'config');
   }
   const projectsDir = path.join(configDir, 'projects');
@@ -520,6 +520,61 @@ function classifyLanguageServerRpcError(err, method = '') {
     confirmedNotExecuted: isConfirmedRejected,
     error: msg || `${method || 'RPC'} 调用失败`
   };
+}
+
+function isConversationNotFoundError(errOrOutcome) {
+  if (!errOrOutcome) return false;
+  if (
+    errOrOutcome.notFound === true ||
+    errOrOutcome.cascadeNotFound === true ||
+    errOrOutcome.conversationNotFound === true
+  ) {
+    return true;
+  }
+  const kind = String(errOrOutcome.kind || '').trim().toLowerCase();
+  if (kind === 'timeout' || kind === 'unavailable' || kind === 'empty') return false;
+  const rawMsg = String(
+    errOrOutcome.error ||
+    errOrOutcome.message ||
+    (typeof errOrOutcome === 'string' ? errOrOutcome : '') ||
+    ''
+  ).trim();
+  const rawBody = String(errOrOutcome.responseText || '').trim();
+  const combined = rawBody ? `${rawMsg}\n${rawBody}` : rawMsg;
+  if (!combined) return false;
+  const low = combined.toLowerCase();
+  if (
+    low.includes('unimplemented') ||
+    low.includes('unknown service') ||
+    low.includes('unknown method') ||
+    low.includes('method not found') ||
+    low.includes('404 page not found') ||
+    /\b(?:timeout|timed?\s*out|econnrefused|econnreset|etimedout|unavailable|unauthenticated|permission[_ -]?denied)\b/i.test(combined) ||
+    /\bHTTP\s+(?:401|403|408|429|500|501|502|503|504)\b/i.test(combined)
+  ) {
+    return false;
+  }
+  const structCode = String(errOrOutcome.connectCode || errOrOutcome.rpcError?.code || '').trim().toLowerCase();
+  if (structCode === 'not_found') return true;
+  const jsonMatch = combined.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]);
+      const parsedCode = String(parsed?.code || '').trim().toLowerCase();
+      if (parsedCode === 'not_found') return true;
+      if (parsedCode && parsedCode !== 'unknown') return false;
+    } catch {}
+  }
+  if (/(?:conversation|cascade|trajectory|session)\b[^.\n]{0,80}(?:not[_\s-]?found|does\s+not\s+exist|deleted)/i.test(combined)) {
+    return true;
+  }
+  if (/\bnot[_\s-]?found\s*:\s*(?:trajectory|conversation|cascade|session)\b/i.test(combined)) {
+    return true;
+  }
+  if (/(?:未找到|不存在|已删除|已移出)(?:目标|该)?(?:对话|会话)|(?:目标|该)?(?:对话|会话)(?:的)?(?:本地)?(?:记录|数据)?(?:不存在|已删除|未找到|已移出)/.test(combined)) {
+    return true;
+  }
+  return false;
 }
 
 async function runRpcCallDetailed(invoker, method, body, timeoutMs = 4500) {
@@ -771,7 +826,13 @@ function createSessionCatalogStore() {
             const sid = String(sq.id);
             sideQuestionIds.add(sid);
             sideQuestionParents.set(sid, String(pid));
-            return { ...sq, id: sid, parentId: String(pid) };
+            return {
+              ...sq,
+              id: sid,
+              parentId: String(pid),
+              lastViewedAt: Number(sq.lastViewedAt) || 0,
+              unread: Boolean(sq.unread)
+            };
           });
           if (clean.length) sideQuestionsByParent.set(String(pid), clean);
         }
@@ -821,6 +882,11 @@ function createSessionCatalogStore() {
         sideQuestionParents,
         sideQuestionsByParent,
         handoffGraceUntil: new Map(),
+        reconcileAt: 0,
+        reconcileUnsupportedUntil: 0,
+        reconcileInflight: null,
+        reconcileListById: null,
+        reconcileBackoffUntil: new Map(),
         lastSig: '',
         lastActiveSessionId: '',
         lastAuthoritativeTrajAt: 0,
@@ -829,6 +895,67 @@ function createSessionCatalogStore() {
       registryByDir.set(dir, entry);
     }
     return entry;
+  }
+
+  function summarizeSideQuestionsAttention(sqList) {
+    const list = Array.isArray(sqList) ? sqList : [];
+    let hasWaitingSideQuestion = false;
+    let hasRunningSideQuestion = false;
+    let hasErrorSideQuestion = false;
+    let hasUnreadSideQuestion = false;
+    let sideQuestionUnreadCount = 0;
+    let latestWaiting = null;
+    let latestRunning = null;
+    let latestError = null;
+    let latestUnread = null;
+    const pickLatest = (cur, cand) => {
+      if (!cand) return cur;
+      if (!cur) return cand;
+      return (Number(cand.updatedAt) || 0) >= (Number(cur.updatedAt) || 0) ? cand : cur;
+    };
+    for (const sq of list) {
+      if (!sq) continue;
+      if (sq.status === 'waiting') {
+        hasWaitingSideQuestion = true;
+        hasRunningSideQuestion = true;
+        latestWaiting = pickLatest(latestWaiting, sq);
+      } else if (sq.status === 'running') {
+        hasRunningSideQuestion = true;
+        latestRunning = pickLatest(latestRunning, sq);
+      } else if (sq.status === 'error' && sq.unread !== false) {
+        hasErrorSideQuestion = true;
+        latestError = pickLatest(latestError, sq);
+      } else if (sq.status === 'idle' && sq.unread === true) {
+        hasUnreadSideQuestion = true;
+        sideQuestionUnreadCount += 1;
+        latestUnread = pickLatest(latestUnread, sq);
+      }
+    }
+    let sideQuestionAttentionState = '';
+    let chosen = null;
+    if (hasWaitingSideQuestion) {
+      sideQuestionAttentionState = 'waiting';
+      chosen = latestWaiting;
+    } else if (hasRunningSideQuestion) {
+      sideQuestionAttentionState = 'running';
+      chosen = latestRunning;
+    } else if (hasErrorSideQuestion) {
+      sideQuestionAttentionState = 'error';
+      chosen = latestError;
+    } else if (hasUnreadSideQuestion) {
+      sideQuestionAttentionState = 'unread';
+      chosen = latestUnread;
+    }
+    return {
+      hasWaitingSideQuestion,
+      hasRunningSideQuestion,
+      hasErrorSideQuestion,
+      hasUnreadSideQuestion,
+      sideQuestionUnreadCount,
+      sideQuestionAttentionState,
+      sideQuestionAttentionId: chosen?.id ? String(chosen.id) : '',
+      sideQuestionAttentionTitle: chosen?.title ? String(chosen.title).trim().slice(0, 48) : ''
+    };
   }
 
   function buildActiveCatalogItems(store, activeSessionId = '', snapConvMap = null) {
@@ -849,7 +976,7 @@ function createSessionCatalogStore() {
       const completedUnread = Boolean(unread && itemStatus === 'idle');
       const sqList = store.sideQuestionsByParent?.get(c.id) || [];
       const sideQuestionCount = sqList.length;
-      const hasRunningSideQuestion = sqList.some((sq) => sq && (sq.status === 'running' || sq.status === 'waiting'));
+      const sqSummary = summarizeSideQuestionsAttention(sqList);
       items.push({
         id: c.id,
         title: c.title,
@@ -866,13 +993,25 @@ function createSessionCatalogStore() {
         pinned: Boolean(c.pinned),
         updatedAt: c.updatedAt,
         ...(Number(c.stepCount) > 0 ? { stepCount: Number(c.stepCount) } : {}),
-        ...(sideQuestionCount > 0 ? { sideQuestionCount, hasRunningSideQuestion } : {})
+        ...(sideQuestionCount > 0 ? {
+          sideQuestionCount,
+          hasRunningSideQuestion: sqSummary.hasRunningSideQuestion,
+          ...(sqSummary.hasWaitingSideQuestion ? { hasWaitingSideQuestion: true } : {}),
+          ...(sqSummary.hasErrorSideQuestion ? { hasErrorSideQuestion: true } : {}),
+          ...(sqSummary.hasUnreadSideQuestion ? { hasUnreadSideQuestion: true } : {}),
+          ...(sqSummary.sideQuestionUnreadCount > 0 ? { sideQuestionUnreadCount: sqSummary.sideQuestionUnreadCount } : {}),
+          ...(sqSummary.sideQuestionAttentionState ? {
+            sideQuestionAttentionState: sqSummary.sideQuestionAttentionState,
+            sideQuestionAttentionId: sqSummary.sideQuestionAttentionId,
+            ...(sqSummary.sideQuestionAttentionTitle ? { sideQuestionAttentionTitle: sqSummary.sideQuestionAttentionTitle } : {})
+          } : {})
+        } : {})
       });
     }
     items.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.updatedAt - a.updatedAt) || a.id.localeCompare(b.id));
     const projOrderKey = Array.isArray(store.projectOrder) ? store.projectOrder.join(',') : '';
     const sqRevDigest = Array.from(store.sideQuestionsByParent?.entries?.() || [])
-      .map(([pid, arr]) => `${pid}:${(arr || []).map((x) => `${x.id}=${x.status}:${x.title}`).join(',')}`)
+      .map(([pid, arr]) => `${pid}:${(arr || []).map((x) => `${x.id}=${x.status}:${x.unread ? 1 : 0}:${x.updatedAt || 0}:${x.title}`).join(',')}`)
       .sort()
       .join(';');
     const revPayload = items
@@ -1147,6 +1286,7 @@ function createSessionCatalogStore() {
         sig,
         priority,
         modMs,
+        isSideQuestion: isSideQuestionTrajectory(t, null),
         staleFallback: buildStaleFallback(cid, cached)
       });
     }
@@ -1283,8 +1423,34 @@ function createSessionCatalogStore() {
             return item.staleFallback || null;
           }
           if (Array.isArray(tailSteps)) {
+            let effectiveTailSteps = tailSteps;
+            if (item.isSideQuestion === true && tailSteps.length > 0) {
+              const hasAnySrcInfo = tailSteps.some((st) => Boolean(String(st?.metadata?.sourceTrajectoryStepInfo?.cascadeId || '').trim()));
+              if (hasAnySrcInfo) {
+                let firstOwnIdx = -1;
+                for (let i = 0; i < tailSteps.length; i += 1) {
+                  const srcCid = String(tailSteps[i]?.metadata?.sourceTrajectoryStepInfo?.cascadeId || '').trim();
+                  if (srcCid === item.cid) {
+                    firstOwnIdx = i;
+                    break;
+                  }
+                }
+                if (firstOwnIdx < 0) {
+                  effectiveTailSteps = [];
+                } else {
+                  const ownSteps = [];
+                  for (let i = firstOwnIdx; i < tailSteps.length; i += 1) {
+                    const st = tailSteps[i];
+                    const srcCid = String(st?.metadata?.sourceTrajectoryStepInfo?.cascadeId || '').trim();
+                    if (srcCid && srcCid !== item.cid) continue;
+                    ownSteps.push(st);
+                  }
+                  effectiveTailSteps = ownSteps;
+                }
+              }
+            }
             const probeNowMs = Number(options.nowMs) > 0 ? Number(options.nowMs) : Date.now();
-            const activity = getHistoryDeps().inspectTrajectoryTailActivity(tailSteps, {
+            const activity = getHistoryDeps().inspectTrajectoryTailActivity(effectiveTailSteps, {
               trajStatus: item.rawStatus,
               nowMs: probeNowMs,
               postHookDelayMs,
@@ -1302,7 +1468,7 @@ function createSessionCatalogStore() {
             for (const [tid, tracked] of Array.from(nextTracked.entries())) {
               if (liveInTailById.has(tid)) continue;
               // 先查尾步是否已有明确终态消息或 kill/command_status
-              if (getHistoryDeps().hasTerminalSignalForTaskInSteps(tailSteps, tid, tracked?.prompt || '')) {
+              if (getHistoryDeps().hasTerminalSignalForTaskInSteps(effectiveTailSteps, tid, tracked?.prompt || '')) {
                 nextTracked.delete(tid);
                 continue;
               }
@@ -1385,6 +1551,256 @@ function createSessionCatalogStore() {
       else if (item.staleFallback) applyProbeOutcome(item.cid, item.staleFallback);
     }));
     return { waitingIds, bgRunningMap, postHookIds, handoffIds };
+  }
+
+  const RECONCILE_LIST_TTL_MS = 60 * 1000;
+  const RECONCILE_UNSUPPORTED_BACKOFF_MS = 10 * 60 * 1000;
+  const RECONCILE_EXIST_BACKOFF_MS = 10 * 60 * 1000;
+  const RECONCILE_TRANSIENT_BACKOFF_MS = 60 * 1000;
+  const RECONCILE_DEFAULT_GRACE_MS = 60 * 1000;
+  const MAX_RECONCILE_LIST_PAGES = 50;
+  const MAX_RECONCILE_VERIFY_BATCH = 24;
+  const MAX_RECONCILE_BACKOFF_ENTRIES = 500;
+
+  function pruneConversationEntryInStore(store, cid) {
+    if (!store || !cid) return false;
+    const hadItem = store.map.delete(cid);
+    let removedAux = false;
+    for (const [subId, subRec] of Array.from(store.subagentStates.entries())) {
+      if (subRec && subRec.rootId === cid) {
+        store.subagentStates.delete(subId);
+        removedAux = true;
+      }
+    }
+    if (store.lastActiveSessionId === cid) {
+      store.lastActiveSessionId = '';
+    }
+    if (store.subagentsByRoot?.delete?.(cid)) {
+      removedAux = true;
+    }
+    if (store.sideQuestionsByParent?.delete?.(cid)) {
+      removedAux = true;
+    }
+    if (store.handoffGraceUntil?.delete?.(cid)) {
+      removedAux = true;
+    }
+    if (store.reconcileBackoffUntil?.delete?.(cid)) {
+      // keep backoff map clean
+    }
+    invalidateWaitingProbe(cid);
+    return hadItem || removedAux;
+  }
+
+  async function reconcileCatalogWithListConversations(store, summaries, snapConvMap, options = {}) {
+    const empty = { listById: store?.reconcileListById || null, prunedIds: new Set(), ran: false };
+    if (!store || !store.map || store.map.size === 0) return empty;
+    const customConnect = options.localApiConnect || globalThis.__AG_REMOTE_TEST_API__;
+    if (!customConnect && isCatalogTestEnv()) return empty;
+    const nowMs = Number(options.nowMs) > 0 ? Number(options.nowMs) : Date.now();
+    const force = Boolean(options.bypassCatalogCache || options.reconcileMissing);
+    const listTtlMs = Number.isFinite(Number(options.reconcileListTtlMs)) && Number(options.reconcileListTtlMs) >= 0
+      ? Number(options.reconcileListTtlMs)
+      : RECONCILE_LIST_TTL_MS;
+    if (!force && Number(store.reconcileUnsupportedUntil) > nowMs) {
+      return { listById: null, prunedIds: new Set(), ran: false };
+    }
+    if (!force && Number(store.reconcileAt) > 0 && (nowMs - Number(store.reconcileAt)) < listTtlMs) {
+      return { listById: store.reconcileListById || null, prunedIds: new Set(), ran: false };
+    }
+    if (store.reconcileInflight) {
+      return await store.reconcileInflight;
+    }
+
+    const job = (async () => {
+      try {
+        const api = await resolveLocalApi(options);
+        if (!api || typeof api.call !== 'function') {
+          return { listById: store.reconcileListById || null, prunedIds: new Set(), ran: false };
+        }
+        const listById = new Map();
+        const seenTokens = new Set();
+        let pageToken = '';
+        let complete = false;
+        let unsupported = false;
+        const pageTimeoutMs = Number(options.reconcilePageTimeoutMs) > 0 ? Number(options.reconcilePageTimeoutMs) : 2000;
+        const maxPages = Number.isInteger(options.reconcileMaxPages) && options.reconcileMaxPages > 0
+          ? options.reconcileMaxPages
+          : MAX_RECONCILE_LIST_PAGES;
+
+        for (let page = 0; page < maxPages; page += 1) {
+          const reqBody = {
+            pageSize: 100,
+            includeArchived: true,
+            parentConversationId: '',
+            ...(pageToken ? { pageToken } : {})
+          };
+          let pageRes = null;
+          try {
+            pageRes = await withRaceTimeout(
+              Promise.resolve().then(() => api.call('product.v1.ConversationService/ListConversations', reqBody)),
+              pageTimeoutMs,
+              null
+            );
+          } catch (err) {
+            const low = String(err?.message || err || '').toLowerCase();
+            if (
+              low.includes('unimplemented') ||
+              low.includes('unknown service') ||
+              low.includes('unknown method') ||
+              low.includes('method not found') ||
+              low.includes('404 page not found')
+            ) {
+              unsupported = true;
+            }
+            complete = false;
+            break;
+          }
+          if (!pageRes || typeof pageRes !== 'object' || !Array.isArray(pageRes.conversations)) {
+            if (page === 0) unsupported = true;
+            complete = false;
+            break;
+          }
+          for (const conv of pageRes.conversations) {
+            const cid = String(conv?.id || '').trim();
+            if (cid) listById.set(cid, conv);
+          }
+          const nextToken = String(pageRes.nextPageToken || '').trim();
+          if (!nextToken) {
+            complete = true;
+            break;
+          }
+          if (seenTokens.has(nextToken)) {
+            complete = false;
+            break;
+          }
+          seenTokens.add(nextToken);
+          pageToken = nextToken;
+        }
+
+        if (unsupported) {
+          store.reconcileUnsupportedUntil = nowMs + RECONCILE_UNSUPPORTED_BACKOFF_MS;
+          return { listById: null, prunedIds: new Set(), ran: false };
+        }
+        if (!complete) {
+          return { listById: store.reconcileListById || null, prunedIds: new Set(), ran: false };
+        }
+
+        store.reconcileListById = listById;
+        store.reconcileAt = nowMs;
+        store.reconcileUnsupportedUntil = 0;
+
+        if (!(store.reconcileBackoffUntil instanceof Map)) {
+          store.reconcileBackoffUntil = new Map();
+        }
+        const graceMs = Number.isFinite(Number(options.reconcileGraceMs)) && Number(options.reconcileGraceMs) >= 0
+          ? Number(options.reconcileGraceMs)
+          : RECONCILE_DEFAULT_GRACE_MS;
+
+        const activeSuspects = [];
+        const archivedSuspects = [];
+        for (const [cid, item] of store.map.entries()) {
+          if (!cid || !item) continue;
+          if (listById.has(cid)) {
+            store.reconcileBackoffUntil.delete(cid);
+            continue;
+          }
+          if (summaries && Object.prototype.hasOwnProperty.call(summaries, cid)) continue;
+          if (snapConvMap && snapConvMap.has(cid)) continue;
+          if (store.subagentIds.has(cid) || store.sideQuestionIds?.has(cid)) continue;
+          const backoffUntil = Number(store.reconcileBackoffUntil.get(cid) || 0);
+          if (backoffUntil > nowMs) continue;
+          if (!item.archived) {
+            const updatedMs = Number(item.updatedAt) || 0;
+            if (updatedMs > 0 && (nowMs - updatedMs) < graceMs) continue;
+            activeSuspects.push(cid);
+          } else {
+            archivedSuspects.push(cid);
+          }
+        }
+
+        const suspects = activeSuspects.concat(archivedSuspects);
+        const batchLimit = Number.isInteger(options.reconcileVerifyBatchSize) && options.reconcileVerifyBatchSize > 0
+          ? options.reconcileVerifyBatchSize
+          : MAX_RECONCILE_VERIFY_BATCH;
+        const batch = suspects.slice(0, batchLimit);
+        const prunedIds = new Set();
+
+        if (batch.length > 0) {
+          const verifyTimeoutMs = Number(options.reconcileVerifyTimeoutMs) > 0
+            ? Number(options.reconcileVerifyTimeoutMs)
+            : 1500;
+          let cursor = 0;
+          let getConvUnsupported = false;
+          const workerCount = Math.min(4, batch.length);
+          await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (!getConvUnsupported) {
+              const idx = cursor++;
+              if (idx >= batch.length) break;
+              const cid = batch[idx];
+              const outcome = await runRpcCallDetailed(
+                (m, b) => api.call(m, b),
+                'product.v1.ConversationService/GetConversation',
+                { conversationId: cid },
+                verifyTimeoutMs
+              );
+              if (outcome.ok) {
+                const resObj = outcome.result;
+                const hasConvPayload = Boolean(
+                  resObj &&
+                  typeof resObj === 'object' &&
+                  (String(resObj.id || '').trim() || String(resObj.conversation?.id || '').trim())
+                );
+                if (hasConvPayload) {
+                  store.reconcileBackoffUntil.set(cid, nowMs + RECONCILE_EXIST_BACKOFF_MS);
+                } else {
+                  getConvUnsupported = true;
+                  store.reconcileUnsupportedUntil = nowMs + RECONCILE_UNSUPPORTED_BACKOFF_MS;
+                  break;
+                }
+              } else if (isConversationNotFoundError(outcome)) {
+                pruneConversationEntryInStore(store, cid);
+                prunedIds.add(cid);
+              } else {
+                const errLow = String(outcome.error || '').toLowerCase();
+                if (
+                  errLow.includes('unimplemented') ||
+                  errLow.includes('unknown service') ||
+                  errLow.includes('unknown method') ||
+                  errLow.includes('method not found') ||
+                  errLow.includes('404 page not found')
+                ) {
+                  getConvUnsupported = true;
+                  store.reconcileUnsupportedUntil = nowMs + RECONCILE_UNSUPPORTED_BACKOFF_MS;
+                  break;
+                }
+                store.reconcileBackoffUntil.set(cid, nowMs + RECONCILE_TRANSIENT_BACKOFF_MS);
+              }
+            }
+          }));
+
+          while (store.reconcileBackoffUntil.size > MAX_RECONCILE_BACKOFF_ENTRIES) {
+            const oldestKey = store.reconcileBackoffUntil.keys().next().value;
+            if (oldestKey === undefined) break;
+            store.reconcileBackoffUntil.delete(oldestKey);
+          }
+
+          if (prunedIds.size > 0 && suspects.length > batch.length) {
+            store.reconcileAt = 0;
+          }
+        }
+
+        return { listById, prunedIds, ran: true };
+      } catch {
+        return { listById: store.reconcileListById || null, prunedIds: new Set(), ran: false };
+      }
+    })().finally(() => {
+      if (store.reconcileInflight === job) {
+        store.reconcileInflight = null;
+      }
+    });
+
+    store.reconcileInflight = job;
+    return await job;
   }
 
   async function enrichSnapshot(snap, options = {}) {
@@ -1484,6 +1900,12 @@ function createSessionCatalogStore() {
       }
     }
 
+    const reconcileRes = await reconcileCatalogWithListConversations(store, summaries, snapConvMap, options);
+    const listConvById = reconcileRes?.listById instanceof Map ? reconcileRes.listById : null;
+    if (reconcileRes?.prunedIds?.size > 0) {
+      store.lastSig = '';
+    }
+
     const rootTrajs = new Map();
     const subagentRollup = new Map();
     const freshSubagentsByRoot = new Map();
@@ -1516,7 +1938,40 @@ function createSessionCatalogStore() {
               fallbackStatus: prevSq?.status
             })
           : (prevSq?.status || 'unknown');
+        const rawViewMs = Math.max(
+          parseIsoTimestampMs(t?.annotations?.lastUserViewTime),
+          parseIsoTimestampMs(t?.lastUserViewTime)
+        );
+        const sqStepCount = Math.max(0, Number(t?.stepCount ?? prevSq?.stepCount ?? 0) || 0);
         const sqModMs = Math.max(parseIsoTimestampMs(t?.lastModifiedTime), Number(prevSq?.updatedAt) || 0);
+        const transitionedFromActive = Boolean(
+          prevSq &&
+          (prevSq.status === 'running' || prevSq.status === 'waiting') &&
+          (sqStatus === 'idle' || sqStatus === 'error')
+        );
+        const advancedWhileSeen = Boolean(
+          prevSq &&
+          ((sqStepCount > (Number(prevSq.stepCount) || 0)) || (sqModMs > (Number(prevSq.updatedAt) || 0)))
+        );
+        let sqLastViewedAt = 0;
+        if (prevSq) {
+          sqLastViewedAt = Math.max(Number(prevSq.lastViewedAt) || 0, rawViewMs);
+        } else if (sqStatus === 'idle' && rawViewMs === 0) {
+          sqLastViewedAt = sqModMs;
+        } else {
+          sqLastViewedAt = rawViewMs;
+        }
+        const effectiveUpdatedAt = (transitionedFromActive && sqModMs <= sqLastViewedAt)
+          ? Math.max(sqModMs, sqLastViewedAt + 1)
+          : sqModMs;
+        const sqUnread = (sqStatus === 'idle' || sqStatus === 'error')
+          ? Boolean(
+              transitionedFromActive ||
+              (prevSq?.unread && !(sqLastViewedAt >= effectiveUpdatedAt)) ||
+              (effectiveUpdatedAt > 0 && effectiveUpdatedAt > sqLastViewedAt) ||
+              (advancedWhileSeen && sqLastViewedAt < effectiveUpdatedAt)
+            )
+          : false;
         const sqArchived = t?.annotations?.archived === true;
         if (parentId && !sqArchived && (t || (prevSq && !trajData?.trajOk))) {
           if (!freshSideQuestionsByParent.has(parentId)) freshSideQuestionsByParent.set(parentId, []);
@@ -1526,8 +1981,10 @@ function createSessionCatalogStore() {
             title: sqTitle,
             status: sqStatus,
             statusLabel: statusToLabel(sqStatus),
-            updatedAt: sqModMs,
-            stepCount: Math.max(0, Number(t?.stepCount ?? prevSq?.stepCount ?? 0) || 0)
+            updatedAt: effectiveUpdatedAt,
+            lastViewedAt: sqLastViewedAt,
+            unread: sqUnread,
+            stepCount: sqStepCount
           });
         }
         store.map.delete(cid);
@@ -1751,12 +2208,16 @@ function createSessionCatalogStore() {
         projectNameMap.set(projectId, '独立对话');
       }
       const projArchived = Boolean(projectId && archivedProjectIds?.has(projectId));
+      const listConv = listConvById ? listConvById.get(id) : null;
+      const listArchived = listConv?.annotations?.archived === true;
 
-      const archived = (t?.annotations?.archived === true || projArchived)
+      const archived = (t?.annotations?.archived === true || projArchived || (!t && listArchived))
         ? true
-        : ((t && !projArchived) ? false : Boolean(prev?.archived));
+        : ((t && !projArchived)
+          ? false
+          : ((!t && listConv && !projArchived) ? false : Boolean(prev?.archived)));
 
-      const annotationTitle = String(t?.annotations?.title || '').trim();
+      const annotationTitle = String(t?.annotations?.title || listConv?.annotations?.title || '').trim();
       const snapTitle = String(sc?.title || '').trim();
       const isUsefulSnapTitle = Boolean(snapTitle && snapTitle !== id.slice(0, 8));
       const trajSummary = String(t?.summary || '').trim();
@@ -1779,7 +2240,8 @@ function createSessionCatalogStore() {
 
       const pinned = Boolean(
         sc?.pinned !== undefined ? sc.pinned
-          : (t?.annotations?.pinned !== undefined ? t.annotations.pinned : prev?.pinned)
+          : (t?.annotations?.pinned !== undefined ? t.annotations.pinned
+            : (listConv?.annotations?.pinned !== undefined ? listConv.annotations.pinned : prev?.pinned))
       );
 
       const isDesktopDomTarget = Boolean(
@@ -2029,6 +2491,9 @@ function createSessionCatalogStore() {
           runningCount: 0,
           waitingCount: 0,
           unreadCount: 0,
+          btwWaitingCount: 0,
+          btwRunningCount: 0,
+          btwUnreadCount: 0,
           lastActiveAt: Number(seedLastActiveAt) || 0,
           lastConvUpdatedAt: 0
         });
@@ -2059,6 +2524,9 @@ function createSessionCatalogStore() {
       if (c.status === 'running') bucket.runningCount += 1;
       if (c.status === 'waiting') bucket.waitingCount += 1;
       if (c.unread) bucket.unreadCount += 1;
+      if (c.hasWaitingSideQuestion) bucket.btwWaitingCount += 1;
+      if (c.hasRunningSideQuestion) bucket.btwRunningCount += 1;
+      if (c.hasUnreadSideQuestion || c.hasErrorSideQuestion) bucket.btwUnreadCount += 1;
       const cUpdated = Number(c.updatedAt) || 0;
       if (cUpdated > bucket.lastActiveAt) bucket.lastActiveAt = cUpdated;
       if (cUpdated > bucket.lastConvUpdatedAt) bucket.lastConvUpdatedAt = cUpdated;
@@ -2434,6 +2902,18 @@ function createSessionCatalogStore() {
     } else {
       item.manualUnread = false;
       item.lastViewedAt = Math.max(Number(item.lastViewedAt) || 0, Number(item.updatedAt) || 0, nowMs);
+      const sqList = store.sideQuestionsByParent?.get(cid);
+      if (Array.isArray(sqList) && sqList.length > 0) {
+        const nextSqList = sqList.map((sq) => {
+          if (!sq || sq.status === 'running' || sq.status === 'waiting') return sq;
+          return {
+            ...sq,
+            unread: false,
+            lastViewedAt: Math.max(Number(sq.lastViewedAt) || 0, Number(sq.updatedAt) || 0, nowMs)
+          };
+        });
+        store.sideQuestionsByParent.set(cid, nextSqList);
+      }
     }
     store.map.set(cid, item);
     store.lastSig = '';
@@ -2482,6 +2962,38 @@ function createSessionCatalogStore() {
     return (store.sideQuestionsByParent?.get(pid) || []).map((x) => ({ ...x }));
   }
 
+  function markSideQuestionRead(sideQuestionId, options = {}) {
+    const sid = String(sideQuestionId || '').trim();
+    if (!sid) return false;
+    const store = getStickyStoreForDir(options.dataDir || options.stateDir || getStateDir());
+    const pid = String(options.parentId || store.sideQuestionParents.get(sid) || '').trim();
+    const list = pid ? store.sideQuestionsByParent?.get(pid) : null;
+    if (!Array.isArray(list) || !list.length) return false;
+    const idx = list.findIndex((x) => x && x.id === sid);
+    if (idx < 0) return false;
+    const target = list[idx];
+    const prevViewMs = Number(target.lastViewedAt) || 0;
+    const nextViewMs = Math.max(prevViewMs, Number(target.updatedAt) || 0, Number(options.viewedAt) || Date.now());
+    const wasUnread = Boolean(target.unread);
+    if (!wasUnread && nextViewMs <= prevViewMs) return false;
+    const nextList = list.slice();
+    nextList[idx] = {
+      ...target,
+      unread: false,
+      lastViewedAt: nextViewMs
+    };
+    store.sideQuestionsByParent.set(pid, nextList);
+    store.lastSig = '';
+    const { catalogRevision } = buildActiveCatalogItems(store, store.lastActiveSessionId || '', null);
+    store.catalogRevision = catalogRevision;
+    if (options.deferPersist !== true) {
+      try {
+        persistCatalogStore(store, Date.now());
+      } catch {}
+    }
+    return true;
+  }
+
   function upsertSideQuestion(parentId, entry, options = {}) {
     const pid = String(parentId || '').trim();
     const sid = String(entry?.id || '').trim();
@@ -2490,17 +3002,23 @@ function createSessionCatalogStore() {
     store.sideQuestionIds.add(sid);
     store.sideQuestionParents.set(sid, pid);
     store.map.delete(sid);
+    const prevSq = (store.sideQuestionsByParent.get(pid) || []).find((x) => x && x.id === sid);
     const list = (store.sideQuestionsByParent.get(pid) || []).filter((x) => x && x.id !== sid);
     const nowMs = Date.now();
+    const nextLastViewedAt = entry?.lastViewedAt !== undefined
+      ? (Number(entry.lastViewedAt) || 0)
+      : (prevSq?.lastViewedAt !== undefined ? (Number(prevSq.lastViewedAt) || 0) : Math.max(0, nowMs - 1));
     const record = {
       id: sid,
       parentId: pid,
-      title: String(entry.title || '').trim().slice(0, 100),
+      title: String(entry.title || prevSq?.title || '').trim().slice(0, 100),
       status: String(entry.status || 'running'),
       statusLabel: statusToLabel(entry.status || 'running'),
       updatedAt: Number(entry.updatedAt) || nowMs,
-      createdAt: Number(entry.createdAt) || nowMs,
-      stepCount: Number(entry.stepCount) || 0
+      createdAt: Number(entry.createdAt || prevSq?.createdAt) || nowMs,
+      lastViewedAt: nextLastViewedAt,
+      unread: Boolean(entry.unread),
+      stepCount: Number(entry.stepCount ?? prevSq?.stepCount) || 0
     };
     list.push(record);
     store.sideQuestionsByParent.set(pid, list);
@@ -2982,28 +3500,17 @@ function createSessionCatalogStore() {
     if (store.sideQuestionIds?.has(cid) || store.subagentIds?.has(cid)) return { ok: false, removed: false };
     trajCache.at = 0;
     trajCache.data = null;
-    invalidateWaitingProbe(cid);
-    const hadItem = store.map.delete(cid);
-    let removedSub = false;
-    for (const [subId, subRec] of Array.from(store.subagentStates.entries())) {
-      if (subRec && subRec.rootId === cid) {
-        store.subagentStates.delete(subId);
-        removedSub = true;
-      }
+    if (store.reconcileListById instanceof Map) {
+      store.reconcileListById.delete(cid);
     }
-    if (store.lastActiveSessionId === cid) {
-      store.lastActiveSessionId = '';
-    }
-    if (store.subagentsByRoot?.delete?.(cid)) {
-      removedSub = true;
-    }
-    if (hadItem || removedSub) {
+    const removed = pruneConversationEntryInStore(store, cid);
+    if (removed) {
       store.lastSig = '';
       const { catalogRevision: nextRev } = buildActiveCatalogItems(store, store.lastActiveSessionId || '', null);
       store.catalogRevision = nextRev;
       persistCatalogStore(store, Date.now());
     }
-    return { ok: true, removed: hadItem || removedSub, catalogRevision: store.catalogRevision };
+    return { ok: true, removed, catalogRevision: store.catalogRevision };
   }
 
   function getCatalogSnapshotForDir(options = {}) {
@@ -3075,6 +3582,7 @@ function createSessionCatalogStore() {
     isSubagentId,
     isSideQuestionId,
     getSideQuestionsForParent,
+    markSideQuestionRead,
     upsertSideQuestion,
     removeSideQuestion,
     getCachedTrajectorySig,
@@ -3131,6 +3639,7 @@ function setCatalogProjectOrder(orderedIds, options = {}) {
     withRaceTimeout,
     resolveLocalApi,
     classifyLanguageServerRpcError,
+    isConversationNotFoundError,
     runRpcCallDetailed,
     callLocalLanguageServerDetailed,
     callLocalLanguageServer,

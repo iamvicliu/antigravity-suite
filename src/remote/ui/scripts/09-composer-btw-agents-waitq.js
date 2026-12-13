@@ -126,8 +126,7 @@
         }
       }
       if (measuredH !== prevInputH) {
-        const railNode = typeof $ === 'function' ? $('msg-rail') : null;
-        if (railNode && typeof railNode._refreshOnResize === 'function') railNode._refreshOnResize();
+        if (typeof syncChatNavFloat === 'function') syncChatNavFloat();
       }
     }
 
@@ -504,6 +503,20 @@
       }, isRun ? 1200 : 3500);
     }
 
+    function pickPriorityBtwId(list) {
+      const arr = Array.isArray(list) ? list : [];
+      if (!arr.length) return '';
+      const waiting = arr.find((x) => x && x.status === 'waiting');
+      if (waiting?.id) return waiting.id;
+      const running = arr.find((x) => x && x.status === 'running');
+      if (running?.id) return running.id;
+      const err = arr.find((x) => x && x.status === 'error' && x.unread !== false);
+      if (err?.id) return err.id;
+      const unread = arr.find((x) => x && x.status === 'idle' && x.unread === true);
+      if (unread?.id) return unread.id;
+      return arr[0]?.id || '';
+    }
+
     function updateBtwTopbarButton() {
       const btn = $('btn-btw-panel');
       const cntEl = $('btw-top-count');
@@ -513,9 +526,15 @@
       btn.hidden = !canShow;
       if (!canShow) return;
       const count = Array.isArray(btwList) ? btwList.length : 0;
-      const hasRun = Array.isArray(btwList) && btwList.some((x) => x && (x.status === 'running' || x.status === 'waiting'));
+      const hasWaiting = Array.isArray(btwList) && btwList.some((x) => x && x.status === 'waiting');
+      const hasRun = Array.isArray(btwList) && btwList.some((x) => x && x.status === 'running');
+      const hasErr = Array.isArray(btwList) && btwList.some((x) => x && x.status === 'error' && x.unread !== false);
+      const hasUnread = Array.isArray(btwList) && btwList.some((x) => x && x.status === 'idle' && x.unread === true);
       btn.classList.toggle('active', btwPanelOpen);
-      btn.classList.toggle('is-running', hasRun);
+      btn.classList.toggle('has-waiting', hasWaiting);
+      btn.classList.toggle('is-running', hasRun || hasWaiting);
+      btn.classList.toggle('has-error', !hasWaiting && !hasRun && hasErr);
+      btn.classList.toggle('has-unread', !hasWaiting && !hasRun && !hasErr && hasUnread);
       if (cntEl) {
         cntEl.textContent = String(count);
         cntEl.hidden = count <= 0;
@@ -562,9 +581,14 @@
           tabsEl.hidden = false;
           const nextTabsHtml = btwList.map((sq) => {
             const isAct = Boolean(!btwComposeNew && sq.id === activeBtwId);
-            const isRun = sq.status === 'running' || sq.status === 'waiting';
+            const isWait = sq.status === 'waiting';
+            const isRun = sq.status === 'running';
+            const isErr = sq.status === 'error' && sq.unread !== false;
+            const isUnread = sq.status === 'idle' && sq.unread === true;
+            const showDot = Boolean(isWait || isRun || isErr || isUnread);
+            const dotCls = isWait ? ' is-waiting' : (isRun ? ' is-running' : (isErr ? ' is-error' : (isUnread ? ' is-unread' : '')));
             return '<button class="btw-tab' + (isAct ? ' active' : '') + '" data-btw-id="' + esc(sq.id) + '" type="button" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '" title="' + esc(sq.title || '副问题') + '">' +
-              (isRun ? '<span class="btw-tab-dot"></span>' : '') +
+              (showDot ? ('<span class="btw-tab-dot' + dotCls + '"></span>') : '') +
               '<span class="btw-tab-t">' + esc(sq.title || '副问题') + '</span>' +
             '</button>';
           }).join('');
@@ -698,8 +722,33 @@
         if (data?.ok) {
           btwDetailCache = data;
           const idx = btwList.findIndex((x) => x.id === targetSqId);
+          const isReadDone = (data.status === 'idle' || data.status === 'error');
           if (idx >= 0) {
-            btwList[idx] = { ...btwList[idx], title: data.title || btwList[idx].title, status: data.status, statusLabel: data.statusLabel };
+            btwList[idx] = {
+              ...btwList[idx],
+              title: data.title || btwList[idx].title,
+              status: data.status,
+              statusLabel: data.statusLabel,
+              ...(isReadDone ? { unread: false } : {})
+            };
+          }
+          if (isReadDone && latestSnap && Array.isArray(latestSnap.conversations)) {
+            const pConv = latestSnap.conversations.find((c) => c && c.id === targetParent);
+            if (pConv) {
+              const hasW = btwList.some((x) => x && x.status === 'waiting');
+              const hasR = btwList.some((x) => x && x.status === 'running');
+              const hasE = btwList.some((x) => x && x.status === 'error' && x.unread !== false);
+              const unreadList = btwList.filter((x) => x && x.status === 'idle' && x.unread === true);
+              pConv.hasWaitingSideQuestion = hasW;
+              pConv.hasRunningSideQuestion = hasR || hasW;
+              pConv.hasErrorSideQuestion = hasE;
+              pConv.hasUnreadSideQuestion = unreadList.length > 0;
+              pConv.sideQuestionUnreadCount = unreadList.length;
+              pConv.sideQuestionAttentionState = hasW ? 'waiting' : (hasR ? 'running' : (hasE ? 'error' : (unreadList.length > 0 ? 'unread' : '')));
+              if (typeof renderConversationList === 'function') {
+                renderConversationList(latestSnap, { skipNotifications: true });
+              }
+            }
           }
           updateBtwTopbarButton();
           renderBtwPanel();
@@ -746,14 +795,25 @@
       const bd = $('btw-backdrop');
       if (bd) bd.hidden = false;
       syncSidebarDockLayout();
-      if (opts?.composeNew || !btwList.length) {
+      if (opts?.composeNew) {
+        btwComposeNew = true;
+        activeBtwId = '';
+        btwDetailCache = null;
+      } else if (opts?.sideQuestionId && btwList.some((x) => x && x.id === opts.sideQuestionId)) {
+        btwComposeNew = false;
+        activeBtwId = opts.sideQuestionId;
+      } else if (opts?.sideQuestionId && !btwList.length) {
+        btwComposeNew = false;
+        activeBtwId = opts.sideQuestionId;
+        btwDetailCache = null;
+      } else if (!btwList.length) {
         btwComposeNew = true;
         activeBtwId = '';
         btwDetailCache = null;
       } else {
         btwComposeNew = false;
         if (!activeBtwId || !btwList.some((x) => x.id === activeBtwId)) {
-          activeBtwId = btwList[0].id;
+          activeBtwId = pickPriorityBtwId(btwList);
         }
       }
       updateBtwTopbarButton();
@@ -798,14 +858,14 @@
         clearBtwPollTimer();
         btwDetailCache = null;
         btwList = Array.isArray(snap?.sideQuestions) ? snap.sideQuestions.slice() : [];
-        activeBtwId = btwList.length ? btwList[0].id : '';
+        activeBtwId = pickPriorityBtwId(btwList);
         btwComposeNew = !activeBtwId;
         if (!nextParent && btwPanelOpen) closeBtwPanel();
         else if (btwPanelOpen && !btwComposeNew && activeBtwId) needLoadActive = true;
       } else if (nextParent && Array.isArray(snap?.sideQuestions)) {
         btwList = snap.sideQuestions.slice();
         if (!btwComposeNew && activeBtwId && !btwList.some((x) => x.id === activeBtwId)) {
-          activeBtwId = btwList.length ? btwList[0].id : '';
+          activeBtwId = pickPriorityBtwId(btwList);
           btwComposeNew = !activeBtwId;
           btwDetailCache = null;
           btwFetchSeq += 1;
@@ -814,6 +874,12 @@
           stateSwitched = true;
           if (btwPanelOpen && !btwComposeNew && activeBtwId) needLoadActive = true;
         }
+      }
+      if (nextParent && typeof pendingOpenBtwTarget === 'object' && pendingOpenBtwTarget && pendingOpenBtwTarget.parentId === nextParent) {
+        const targetSqId = pendingOpenBtwTarget.sqId || '';
+        pendingOpenBtwTarget = null;
+        openBtwPanel({ sideQuestionId: targetSqId });
+        return;
       }
       updateBtwTopbarButton();
       if (stateSwitched) {

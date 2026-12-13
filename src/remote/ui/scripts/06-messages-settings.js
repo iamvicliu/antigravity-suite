@@ -3,6 +3,16 @@
     let msgCacheEpoch = 0;
     const sessionMsgsByIndex = new Map();
     const openThoughtIdxSet = new Set();
+    const thoughtZhEnabledIdxSet = new Set();
+    const thoughtTranslatingIdxSet = new Set();
+    const thoughtTranslateErrorMap = new Map();
+    const thoughtZhLruCache = new Map();
+    const MAX_CLIENT_THOUGHT_ZH_ENTRIES = 200;
+    const MAX_CLIENT_THOUGHT_AUTO_BOXES = 5;
+    const activeThoughtTranslateCtrls = new Set();
+    const EMPTY_REPLY_RECOVER_PROMPT = '你上一轮只输出了思考过程，没有输出给用户的正式正文。请直接基于你刚才的思考结论，完整输出正式回答。';
+    let emptyReplyRecoverInflight = false;
+    const emptyReplyRecoveredKeySet = new Set();
     const foldStateMap = new Map();
     const clientConvSnapCache = new Map();
     let activeInlineEditState = null;
@@ -227,7 +237,7 @@
       }
       msgCacheEpoch += 1;
       sessionMsgsByIndex.clear();
-      openThoughtIdxSet.clear();
+      clearThoughtUiState();
       foldStateMap.clear();
       loadingEarlierMsgs = false;
       backfillingMsgGaps = false;
@@ -320,6 +330,7 @@
         historySource: activeMsgHistorySource,
         foldEntries: Array.from(foldStateMap.entries()),
         openThoughtIds: Array.from(openThoughtIdxSet),
+        thoughtZhEnabledIds: Array.from(thoughtZhEnabledIdxSet),
         savedAt: Date.now()
       });
       while (clientConvSnapCache.size > MAX_CLIENT_CONV_SNAP_CACHE) {
@@ -343,9 +354,12 @@
       for (const [k, v] of (rec.msgs || [])) {
         sessionMsgsByIndex.set(k, v);
       }
-      openThoughtIdxSet.clear();
+      clearThoughtUiState();
       for (const id of (rec.openThoughtIds || [])) {
         openThoughtIdxSet.add(id);
+      }
+      for (const id of (rec.thoughtZhEnabledIds || [])) {
+        thoughtZhEnabledIdxSet.add(id);
       }
       foldStateMap.clear();
       for (const [k, v] of (rec.foldEntries || [])) {
@@ -357,15 +371,8 @@
       return Boolean(renderSnapshot(hydratedSnap, { isClientCacheRestore: true }));
     }
     let remoteLongFoldEnabled = true;
-    const msgRailEl = $('msg-rail');
-    const msgRailTipEl = $('msg-rail-tip');
-    let railEntries = [];
-    let railScrollRaf = 0;
-    let railScrubRaf = 0;
-    let railTipTimer = null;
-    let railScrubbing = false;
-    let railLastFlashEl = null;
-    let railFlashTimer = null;
+    var navLastFlashEl = null;
+    var navFlashTimer = null;
     let loadingEarlierMsgs = false;
     let backfillingMsgGaps = false;
 
@@ -381,6 +388,126 @@
       return null;
     }
 
+    function clearThoughtUiState() {
+      openThoughtIdxSet.clear();
+      document.body?.classList?.remove?.('chat-nav-reveal-thinking');
+      thoughtZhEnabledIdxSet.clear();
+      thoughtTranslatingIdxSet.clear();
+      thoughtTranslateErrorMap.clear();
+      for (const ctrl of Array.from(activeThoughtTranslateCtrls)) {
+        try { ctrl.abort(); } catch {}
+      }
+      activeThoughtTranslateCtrls.clear();
+      emptyReplyRecoverInflight = false;
+      emptyReplyRecoveredKeySet.clear();
+    }
+
+    function getEmptyReplyRecoverKey(m) {
+      const sid = String(activeMsgSessionId || (typeof selectedConversationId !== 'undefined' ? selectedConversationId : '') || '').trim();
+      const idxNum = Number(m?.msgIndex);
+      const idxPart = Number.isFinite(idxNum) ? ('msg:' + idxNum) : String(m?.id || '').trim();
+      const sigPart = getThoughtContentSig(m);
+      return sid + '|' + idxPart + '|' + sigPart;
+    }
+
+    function isEmptyReplyRecoverQueued(snap) {
+      const qList = Array.isArray(snap?.queuedMessages) ? snap.queuedMessages : [];
+      return qList.some((q) => {
+        const txt = String(q?.text || q?.content || '').trim();
+        return txt.includes(EMPTY_REPLY_RECOVER_PROMPT);
+      });
+    }
+
+    function resolveEmptyReplyRecoverBtnState(m, snap) {
+      const key = getEmptyReplyRecoverKey(m);
+      const isQueued = isEmptyReplyRecoverQueued(snap);
+      const isRecovered = emptyReplyRecoveredKeySet.has(key);
+      const isSendingNow = emptyReplyRecoverInflight || (typeof sending !== 'undefined' && Boolean(sending));
+      if (emptyReplyRecoverInflight) {
+        return { label: '发送中…', disabled: true, title: '正在请求模型补出正式正文' };
+      }
+      if (isQueued) {
+        return { label: '已排队，等待输出', disabled: true, title: '补出正文请求已在发送队列中' };
+      }
+      if (isRecovered) {
+        return { label: '已请求补出', disabled: true, title: '已触发补出正文请求，等待本轮响应' };
+      }
+      if (isSendingNow) {
+        return { label: '发送中…', disabled: true, title: '当前有消息正在发送中' };
+      }
+      if (snap?.busy) {
+        return { label: '排队补出正文', disabled: false, title: '模型正在忙碌，点击后将排队请求补出正式正文' };
+      }
+      return { label: '补出正文', disabled: false, title: '向模型发送提示，直接基于上方思考过程输出正式正文' };
+    }
+
+    function refreshAllEmptyReplyRecoverButtons() {
+      if (!msgEl) return;
+      const snapRef = typeof latestSnap !== 'undefined' ? latestSnap : null;
+      msgEl.querySelectorAll?.('.empty-reply-recover-btn[data-recover-msg-idx]')?.forEach?.((btn) => {
+        const idx = Number(btn.getAttribute('data-recover-msg-idx'));
+        const m = Number.isFinite(idx) ? sessionMsgsByIndex.get(idx) : null;
+        const st = resolveEmptyReplyRecoverBtnState(m, snapRef);
+        btn.textContent = st.label;
+        btn.disabled = st.disabled;
+        btn.title = st.title;
+      });
+    }
+
+    async function triggerEmptyReplyRecover(msgIdx, btnEl) {
+      const idx = Number(msgIdx);
+      const m = Number.isFinite(idx) ? sessionMsgsByIndex.get(idx) : null;
+      const snapRef = typeof latestSnap !== 'undefined' ? latestSnap : null;
+      const recoverKey = getEmptyReplyRecoverKey(m);
+      if (
+        emptyReplyRecoverInflight ||
+        (typeof sending !== 'undefined' && sending) ||
+        emptyReplyRecoveredKeySet.has(recoverKey) ||
+        isEmptyReplyRecoverQueued(snapRef)
+      ) {
+        refreshAllEmptyReplyRecoverButtons();
+        return null;
+      }
+      emptyReplyRecoverInflight = true;
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '发送中…';
+      }
+      refreshAllEmptyReplyRecoverButtons();
+      try {
+        if (typeof stickBottom !== 'undefined') stickBottom = true;
+        const r = await apiAction({ action: 'send', text: EMPTY_REPLY_RECOVER_PROMPT, skipStagedUploads: true });
+        if (r && r.ok !== false) {
+          emptyReplyRecoveredKeySet.add(recoverKey);
+          const msgQueued = Boolean(r?.queued || r?.actionResult?.queued || snapRef?.busy);
+          if (typeof showToast === 'function') {
+            showToast(msgQueued ? '已加入队列，将自动补出正式正文' : '已请求模型补出正式正文');
+          }
+          if (typeof schedulePoll === 'function') schedulePoll(350);
+          return r;
+        }
+        if (typeof showToast === 'function') {
+          showToast(r?.error || r?.actionResult?.error || '补出正文请求失败，请稍后重试');
+        }
+        return r;
+      } catch (err) {
+        if (typeof showToast === 'function') {
+          showToast(typeof humanizeRemoteError === 'function' ? humanizeRemoteError(err?.message, '补出正文请求失败，请稍后重试') : '补出正文请求失败，请稍后重试');
+        }
+        return null;
+      } finally {
+        emptyReplyRecoverInflight = false;
+        refreshAllEmptyReplyRecoverButtons();
+      }
+    }
+
+    function getThoughtContentSig(m) {
+      if (!m) return '';
+      const txt = getThoughtFallbackText(m);
+      const cnt = Array.isArray(m.thoughts) ? m.thoughts.length : 0;
+      return cnt + ':' + txt.length + ':' + txt.slice(0, 32) + ':' + txt.slice(-32);
+    }
+
     function getThoughtFallbackText(m) {
       if (!m) return '';
       if (m.thoughtText) return String(m.thoughtText);
@@ -390,17 +517,290 @@
       return '';
     }
 
+    function shouldTranslateThoughtParagraph(text) {
+      const s = String(text || '').trim();
+      if (!s || s.length < 8) return false;
+      const zhCount = (s.match(/[\u4e00-\u9fff]/g) || []).length;
+      const enWords = (s.match(/\b[a-zA-Z]{2,}\b/g) || []).length;
+      return zhCount < 2 && enWords >= 3;
+    }
+
+    function setThoughtZhCacheEntry(rawSrc, zhText) {
+      const src = String(rawSrc || '').trim();
+      const zh = String(zhText || '').trim();
+      if (!src || !zh) return;
+      if (thoughtZhLruCache.has(src)) thoughtZhLruCache.delete(src);
+      thoughtZhLruCache.set(src, zh);
+      while (thoughtZhLruCache.size > MAX_CLIENT_THOUGHT_ZH_ENTRIES) {
+        const oldest = thoughtZhLruCache.keys().next().value;
+        if (oldest === undefined) break;
+        thoughtZhLruCache.delete(oldest);
+      }
+    }
+
+    function getThoughtZhCacheEntry(rawSrc) {
+      const src = String(rawSrc || '').trim();
+      if (!src) return '';
+      const hit = thoughtZhLruCache.get(src);
+      if (!hit) return '';
+      thoughtZhLruCache.delete(src);
+      thoughtZhLruCache.set(src, hit);
+      return hit;
+    }
+
+    function splitLongThoughtBlock(block, maxLen = 1200) {
+      const s = String(block || '');
+      if (s.length <= maxLen) return [s];
+      const parts = [];
+      let rest = s;
+      while (rest.length > Math.floor(maxLen * 1.15)) {
+        let cut = rest.lastIndexOf('\n', maxLen);
+        if (cut < maxLen * 0.4) cut = rest.lastIndexOf('. ', maxLen);
+        if (cut < maxLen * 0.4) cut = rest.lastIndexOf('; ', maxLen);
+        if (cut < maxLen * 0.4) cut = rest.lastIndexOf(', ', maxLen);
+        if (cut < maxLen * 0.4) cut = rest.lastIndexOf(' ', maxLen);
+        if (cut < maxLen * 0.2) cut = maxLen;
+        else cut += 1;
+        parts.push(rest.slice(0, cut));
+        rest = rest.slice(cut);
+      }
+      if (rest) parts.push(rest);
+      return parts;
+    }
+
+    function splitThoughtParagraphs(rawText) {
+      const text = String(rawText || '').replace(/\r\n?/g, '\n');
+      if (!text.trim()) return [];
+      const blocks = text.split(/\n{2,}/);
+      const out = [];
+      for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+        const block = blocks[bIdx];
+        if (bIdx > 0) out.push({ text: '\n\n', translatable: false });
+        if (block.length > 1200 && block.includes('\n')) {
+          const lines = block.split('\n');
+          for (let lIdx = 0; lIdx < lines.length; lIdx++) {
+            if (lIdx > 0) out.push({ text: '\n', translatable: false });
+            const line = lines[lIdx];
+            for (const seg of splitLongThoughtBlock(line, 1200)) {
+              out.push({ text: seg, translatable: shouldTranslateThoughtParagraph(seg) });
+            }
+          }
+        } else {
+          for (const seg of splitLongThoughtBlock(block, 1200)) {
+            out.push({ text: seg, translatable: shouldTranslateThoughtParagraph(seg) });
+          }
+        }
+      }
+      return out;
+    }
+
+    function collectThoughtEnglishParagraphs(m) {
+      if (!m) return [];
+      const sources = (Array.isArray(m.thoughts) && m.thoughts.length > 1)
+        ? m.thoughts.map((t) => String(t || '').trim()).filter(Boolean)
+        : [getThoughtFallbackText(m)].filter(Boolean);
+      const out = [];
+      const seen = new Set();
+      for (const src of sources) {
+        for (const seg of splitThoughtParagraphs(src)) {
+          if (!seg.translatable) continue;
+          const key = seg.text.trim();
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          out.push(key);
+        }
+      }
+      return out;
+    }
+
+    function hasThoughtEnglishContent(m) {
+      return collectThoughtEnglishParagraphs(m).length > 0;
+    }
+
+    function hasThoughtTranslatedCache(m) {
+      const paras = collectThoughtEnglishParagraphs(m);
+      return paras.some((p) => Boolean(getThoughtZhCacheEntry(p)));
+    }
+
+    function applyThoughtZhToText(rawText, useRaw) {
+      const text = String(rawText || '');
+      if (!text || useRaw) return text;
+      const segs = splitThoughtParagraphs(text);
+      if (!segs.length) return text;
+      return segs.map((seg) => {
+        if (!seg.translatable) return seg.text;
+        const zh = getThoughtZhCacheEntry(seg.text);
+        return zh || seg.text;
+      }).join('');
+    }
+
+    function resolveThoughtLangBtnState(m, idx) {
+      const isLoading = thoughtTranslatingIdxSet.has(idx);
+      const isZhEnabled = thoughtZhEnabledIdxSet.has(idx);
+      const hasTranslated = hasThoughtTranslatedCache(m);
+      const errMsg = thoughtTranslateErrorMap.get(idx);
+      if (isLoading) {
+        return { label: '翻译中…', cls: ' is-loading', disabled: true, title: '正在将思考过程翻译为中文' };
+      }
+      if (isZhEnabled && errMsg) {
+        return { label: '重译', cls: ' is-error', disabled: false, title: errMsg };
+      }
+      if (isZhEnabled && hasTranslated) {
+        return { label: '原文', cls: ' is-zh', disabled: false, title: '切换回原始英文思考过程' };
+      }
+      return { label: '译文', cls: '', disabled: false, title: '点击将思考过程翻译为中文' };
+    }
+
+    function syncThoughtBoxDomAfterChange(idx) {
+      const detailsEl = msgEl?.querySelector?.('.thought-box[data-thought-idx="' + idx + '"]');
+      if (!detailsEl) return;
+      const m = sessionMsgsByIndex.get(idx);
+      if (!m) return;
+      const langBtn = detailsEl.querySelector('.thought-lang-btn[data-thought-lang-idx]');
+      if (langBtn) {
+        const st = resolveThoughtLangBtnState(m, idx);
+        langBtn.textContent = st.label;
+        langBtn.title = st.title;
+        langBtn.disabled = st.disabled;
+        langBtn.classList?.toggle?.('is-loading', st.cls.includes('is-loading'));
+        langBtn.classList?.toggle?.('is-zh', st.cls.includes('is-zh'));
+        langBtn.classList?.toggle?.('is-error', st.cls.includes('is-error'));
+      }
+      const isOpen = Boolean(detailsEl.open || (typeof detailsEl.hasAttribute === 'function' && detailsEl.hasAttribute('open')));
+      if (isOpen) {
+        let bodyDiv = detailsEl.querySelector('.thought-body');
+        if (!bodyDiv) {
+          const fallbackTxt = getThoughtFallbackText(m);
+          if (fallbackTxt || (Array.isArray(m?.thoughts) && m.thoughts.length)) {
+            bodyDiv = document.createElement('div');
+            bodyDiv.className = 'thought-body';
+            detailsEl.appendChild(bodyDiv);
+          }
+        }
+        if (bodyDiv) {
+          const prevScrollTop = Number(bodyDiv.scrollTop || 0);
+          bodyDiv.innerHTML = buildThoughtBodyInnerHtml(m);
+          if (prevScrollTop > 0) bodyDiv.scrollTop = prevScrollTop;
+        }
+      }
+    }
+
+    async function translateThoughtIndices(indices, opts = {}) {
+      const list = Array.isArray(indices) ? indices : [indices];
+      const maxBoxes = Math.max(1, Number(opts.maxBoxes) || MAX_CLIENT_THOUGHT_AUTO_BOXES);
+      const uniqueIndices = [];
+      const seenIdx = new Set();
+      for (const rawIdx of list) {
+        const idx = Number(rawIdx);
+        if (!Number.isFinite(idx) || seenIdx.has(idx)) continue;
+        if (!thoughtZhEnabledIdxSet.has(idx)) continue;
+        if (thoughtTranslatingIdxSet.has(idx)) continue;
+        seenIdx.add(idx);
+        uniqueIndices.push(idx);
+      }
+      const targetIndices = uniqueIndices.slice(-maxBoxes);
+      const pendingTexts = [];
+      const seenText = new Set();
+      const activeIdxList = [];
+      for (const idx of targetIndices) {
+        const m = sessionMsgsByIndex.get(idx);
+        if (!m) continue;
+        const paras = collectThoughtEnglishParagraphs(m);
+        let needsFetch = false;
+        for (const p of paras) {
+          if (getThoughtZhCacheEntry(p)) continue;
+          needsFetch = true;
+          if (!seenText.has(p) && pendingTexts.length < MAX_CLIENT_THOUGHT_ZH_ENTRIES) {
+            seenText.add(p);
+            pendingTexts.push(p);
+          }
+        }
+        if (needsFetch && pendingTexts.length > 0) {
+          activeIdxList.push(idx);
+          thoughtTranslateErrorMap.delete(idx);
+        } else {
+          thoughtTranslateErrorMap.delete(idx);
+          syncThoughtBoxDomAfterChange(idx);
+        }
+      }
+      if (!pendingTexts.length || !activeIdxList.length) return;
+
+      const reqEpoch = msgCacheEpoch;
+      const reqSid = activeMsgSessionId;
+      for (const idx of activeIdxList) {
+        thoughtTranslatingIdxSet.add(idx);
+        syncThoughtBoxDomAfterChange(idx);
+      }
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      if (ctrl) activeThoughtTranslateCtrls.add(ctrl);
+      let hadError = false;
+      let lastErrorMsg = '';
+      try {
+        const headers = { ...(typeof authHeaders === 'function' ? authHeaders() : {}), 'Content-Type': 'application/json' };
+        for (let offset = 0; offset < pendingTexts.length; offset += 40) {
+          if (ctrl?.signal?.aborted || reqEpoch !== msgCacheEpoch || reqSid !== activeMsgSessionId) break;
+          const batchSlice = pendingTexts.slice(offset, offset + 40);
+          const res = await fetchWithTimeout(
+            (apiBase || '') + '/api/translate-thoughts',
+            { method: 'POST', headers, body: JSON.stringify({ texts: batchSlice }), cache: 'no-store' },
+            12000,
+            ctrl
+          );
+          const data = res ? await res.json().catch(() => null) : null;
+          if (!res || !res.ok) {
+            hadError = true;
+            lastErrorMsg = String(data?.error || '思考过程翻译失败，点击重试');
+            continue;
+          }
+          if (reqEpoch !== msgCacheEpoch || reqSid !== activeMsgSessionId) return;
+          if (Number(data?.stats?.rejected || 0) > 0 || Number(data?.stats?.failed || 0) > 0) {
+            hadError = true;
+            lastErrorMsg = Number(data?.stats?.rejected || 0) > 0
+              ? '部分内容超限未能翻译，点击重试'
+              : '部分段落翻译失败，点击重试';
+          }
+          const map = (data && data.translations && typeof data.translations === 'object') ? data.translations : {};
+          for (const [src, zh] of Object.entries(map)) {
+            if (typeof zh === 'string' && zh.trim()) {
+              setThoughtZhCacheEntry(src, zh);
+            }
+          }
+        }
+      } catch {
+        if (!ctrl?.signal?.aborted) {
+          hadError = true;
+          lastErrorMsg = '翻译请求失败，点击重试';
+        }
+      } finally {
+        if (ctrl) activeThoughtTranslateCtrls.delete(ctrl);
+        if (reqEpoch === msgCacheEpoch && reqSid === activeMsgSessionId) {
+          for (const idx of activeIdxList) {
+            thoughtTranslatingIdxSet.delete(idx);
+            const m = sessionMsgsByIndex.get(idx);
+            const hasMissing = m ? collectThoughtEnglishParagraphs(m).some((p) => !getThoughtZhCacheEntry(p)) : false;
+            if (hadError && hasMissing) {
+              thoughtTranslateErrorMap.set(idx, lastErrorMsg || '翻译失败，点击重试');
+            } else {
+              thoughtTranslateErrorMap.delete(idx);
+            }
+            syncThoughtBoxDomAfterChange(idx);
+          }
+        }
+      }
+    }
+
     function buildThoughtBodyInnerHtml(m) {
       if (!m) return '';
+      const useRaw = !thoughtZhEnabledIdxSet.has(m.msgIndex);
       const steps = Array.isArray(m.thoughts) && m.thoughts.length > 1
         ? m.thoughts.map((t) => String(t || '').trim()).filter(Boolean)
         : [];
       if (steps.length > 1) {
         return steps.map((txt, idx) => (
-          '<div class="thought-step"><div class="thought-step-hd">步骤 ' + (idx + 1) + '</div><div class="thought-step-txt">' + esc(txt) + '</div></div>'
+          '<div class="thought-step"><div class="thought-step-hd">步骤 ' + (idx + 1) + '</div><div class="thought-step-txt">' + esc(applyThoughtZhToText(txt, useRaw)) + '</div></div>'
         )).join('');
       }
-      return esc(getThoughtFallbackText(m));
+      return esc(applyThoughtZhToText(getThoughtFallbackText(m), useRaw));
     }
 
     function hydrateThoughtDetails(detailsEl) {
@@ -410,16 +810,17 @@
       const isOpen = Boolean(detailsEl.open || (typeof detailsEl.hasAttribute === 'function' && detailsEl.hasAttribute('open')));
       if (isOpen) {
         openThoughtIdxSet.add(idx);
+        const m = sessionMsgsByIndex.get(idx);
         if (!detailsEl.querySelector('.thought-body')) {
-          const m = sessionMsgsByIndex.get(idx);
           const fallbackTxt = getThoughtFallbackText(m);
           if (fallbackTxt || (Array.isArray(m?.thoughts) && m.thoughts.length)) {
             const bodyDiv = document.createElement('div');
             bodyDiv.className = 'thought-body';
+            const useRaw = !thoughtZhEnabledIdxSet.has(idx);
             if (Array.isArray(m.thoughts) && m.thoughts.length > 1) {
               bodyDiv.innerHTML = buildThoughtBodyInnerHtml(m);
             } else {
-              bodyDiv.textContent = fallbackTxt;
+              bodyDiv.textContent = applyThoughtZhToText(fallbackTxt, useRaw);
             }
             detailsEl.appendChild(bodyDiv);
           }
@@ -427,6 +828,47 @@
       } else {
         openThoughtIdxSet.delete(idx);
       }
+      if (typeof syncChatNavThinkState === 'function') syncChatNavThinkState();
+    }
+
+    function getAllThoughtBoxes(containerEl) {
+      const root = containerEl || msgEl;
+      if (!root) return [];
+      return Array.from(root.querySelectorAll('.thought-box'));
+    }
+
+    function hasHiddenThoughtBoxes(boxes) {
+      if (
+        !document.body?.classList?.contains?.('hide-thinking')
+        || document.body?.classList?.contains?.('chat-nav-reveal-thinking')
+      ) {
+        return false;
+      }
+      return Array.isArray(boxes) && boxes.some((b) => !b.closest?.('.msg.assistant.is-thought-only-final'));
+    }
+
+    function toggleAllThoughtBoxes(containerEl) {
+      const boxes = getAllThoughtBoxes(containerEl);
+      if (!boxes.length) return false;
+      const hiddenByPref = hasHiddenThoughtBoxes(boxes);
+      const shouldOpen = hiddenByPref || boxes.some((b) => !(b.open || (typeof b.hasAttribute === 'function' && b.hasAttribute('open'))));
+      if (shouldOpen) {
+        if (document.body?.classList?.contains?.('hide-thinking')) {
+          document.body.classList.add('chat-nav-reveal-thinking');
+        }
+      } else {
+        document.body?.classList?.remove?.('chat-nav-reveal-thinking');
+      }
+      for (const b of boxes) {
+        b.open = shouldOpen;
+        if (typeof b.setAttribute === 'function' && typeof b.removeAttribute === 'function') {
+          if (shouldOpen) b.setAttribute('open', '');
+          else b.removeAttribute('open');
+        }
+        hydrateThoughtDetails(b);
+      }
+      if (typeof syncChatNavThinkState === 'function') syncChatNavThinkState();
+      return true;
     }
 
     function getOrderedSessionMessages() {
@@ -1582,275 +2024,203 @@
         applyMobileLongFolds(snap);
       }
       attachMobileCopyActions();
-      renderMessageRail();
+      syncChatNavFloat();
     }
 
-    function hideMessageRail() {
-      railEntries = [];
-      if (msgRailEl) {
-        msgRailEl.innerHTML = '';
-        msgRailEl.hidden = true;
+    function hideChatNavFloat() {
+      const navEl = typeof $ === 'function' ? $('chat-nav-float') : null;
+      if (navEl) {
+        navEl.hidden = true;
+        navEl.classList?.remove?.('is-compact');
       }
-      if (msgRailTipEl) msgRailTipEl.hidden = true;
-      document.body?.classList?.remove('has-msg-rail');
+      document.body?.classList?.remove?.('has-chat-nav');
     }
 
-    function buildRailPreviewText(el, role, ordinal) {
-      let raw = '';
-      if (role === 'assistant') {
-        const mdBody = el.querySelector?.('.md-body');
-        if (mdBody) {
-          if (typeof mdBody.cloneNode === 'function') {
-            const clonedMd = mdBody.cloneNode(true);
-            clonedMd.querySelectorAll?.('.code-copy-bar, .fold-bar, .msg-actions').forEach((n) => n.remove());
-            raw = String(clonedMd.textContent || '');
-          } else {
-            raw = String(mdBody.textContent || '');
-          }
+    function getUserTurnElements() {
+      if (!msgEl) return [];
+      return Array.from(msgEl.children || []).filter((el) => (
+        el && (el.classList?.contains('msg-user-group') || (el.classList?.contains('msg') && el.classList?.contains('user')))
+      ));
+    }
+
+    function getMsgElementScrollTop(el) {
+      if (!el || !msgEl) return 0;
+      const m = typeof measureMsgViewportMetrics === 'function' ? measureMsgViewportMetrics(el) : null;
+      if (m && Number.isFinite(m.offset)) return Math.max(0, (msgEl.scrollTop || 0) + m.offset);
+      return Math.max(0, Number(el.offsetTop) || 0);
+    }
+
+    function getPreferredScrollBehavior() {
+      try {
+        if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+          return 'auto';
         }
-        if (!raw.trim()) {
-          const sum = el.querySelector?.('.thought-box summary');
-          raw = sum ? String(sum.textContent || '') : String(el.textContent || '');
+      } catch {}
+      return 'smooth';
+    }
+
+    function getLogicalScrollTop() {
+      if (programmaticScrollTop !== null && Date.now() < smoothScrollUntil) {
+        return Math.max(0, Number(programmaticScrollTop) || 0);
+      }
+      return Math.max(0, Number(msgEl?.scrollTop) || 0);
+    }
+
+    function flashNavTarget(el) {
+      if (!el) return;
+      if (navLastFlashEl) navLastFlashEl.classList?.remove?.('msg-rail-flash');
+      clearTimeout(navFlashTimer);
+      el.classList?.add?.('msg-rail-flash');
+      navLastFlashEl = el;
+      navFlashTimer = setTimeout(() => {
+        if (navLastFlashEl) navLastFlashEl.classList?.remove?.('msg-rail-flash');
+        navLastFlashEl = null;
+      }, 700);
+    }
+
+    function scrollMsgContainerTo(targetTop, opts = {}) {
+      if (!msgEl) return;
+      const maxScroll = Math.max(0, (msgEl.scrollHeight || 0) - (msgEl.clientHeight || 0));
+      const clamped = (msgEl.scrollHeight > 0 && msgEl.clientHeight > 0)
+        ? Math.max(0, Math.min(maxScroll, targetTop))
+        : Math.max(0, targetTop);
+      if (typeof opts.stickBottom === 'boolean') stickBottom = opts.stickBottom;
+      const behavior = opts.instant ? 'auto' : getPreferredScrollBehavior();
+      if (behavior === 'smooth' && typeof msgEl.scrollTo === 'function') {
+        programmaticScrollTop = clamped;
+        smoothScrollUntil = Math.max(smoothScrollUntil, Date.now() + 650);
+        try {
+          msgEl.scrollTo({ top: clamped, behavior: 'smooth' });
+        } catch {
+          setMsgScrollTop(clamped);
         }
       } else {
-        const bubble = el.classList?.contains('msg') ? el : el.querySelector?.('.msg.user');
-        raw = bubble ? String(bubble.textContent || '') : String(el.textContent || '');
+        setMsgScrollTop(clamped);
       }
-      const head = raw.length > 260 ? raw.slice(0, 260) : raw;
-      const line = head.split(/\r?\n/).map((s) => s.replace(/\s+/g, ' ').trim()).find(Boolean) || '';
-      const snippet = line.length > 26 ? (line.slice(0, 26) + '…') : line;
-      return (role === 'user' ? '我' : 'AI') + ' · #' + ordinal + (snippet ? (' ' + snippet) : '');
+      if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
     }
 
-    function showRailTip(entry, anchorClientY, sticky) {
-      if (!msgRailTipEl || !entry) return;
-      msgRailTipEl.textContent = entry.label || '';
-      const stageRect = msgRailEl?.parentElement?.getBoundingClientRect?.();
-      if (stageRect && stageRect.height > 44 && Number.isFinite(anchorClientY)) {
-        const relY = anchorClientY - stageRect.top;
-        const pad = Math.min(20, Math.max(12, Math.floor(stageRect.height * 0.14)));
-        const clamped = Math.max(pad, Math.min(stageRect.height - pad, relY));
-        msgRailTipEl.style.top = Math.round(clamped) + 'px';
-      } else {
-        msgRailTipEl.style.top = '';
-      }
-      msgRailTipEl.hidden = false;
-      clearTimeout(railTipTimer);
-      if (!sticky) {
-        railTipTimer = setTimeout(() => {
-          if (msgRailTipEl) msgRailTipEl.hidden = true;
-        }, 1200);
-      }
+    function scrollChatToTop() {
+      scrollMsgContainerTo(0, { stickBottom: false });
     }
 
-    function updateMessageRailActive(forcedIdx = null) {
-      if (!msgRailEl || msgRailEl.hidden || !railEntries.length) return;
-      let activePos = 0;
-      if (typeof forcedIdx === 'number' && forcedIdx >= 0 && forcedIdx < railEntries.length) {
-        activePos = forcedIdx;
-      } else if (stickBottom && (msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight) < 80) {
-        activePos = railEntries.length - 1;
-      } else {
-        const anchorY = (msgEl.scrollTop || 0) + Math.min(120, (msgEl.clientHeight || 400) * 0.28);
-        for (let i = 0; i < railEntries.length; i++) {
-          const itemEl = railEntries[i].el;
-          if (!itemEl) continue;
-          const m = measureMsgViewportMetrics(itemEl);
-          const top = m ? ((msgEl.scrollTop || 0) + m.offset) : (Number(itemEl.offsetTop) || 0);
-          if (top <= anchorY + 12) activePos = i;
-          else break;
+    function scrollChatToPrevTurn() {
+      if (!msgEl) return;
+      const curTop = getLogicalScrollTop();
+      const turns = getUserTurnElements();
+      let targetEl = null;
+      let targetTop = 0;
+      for (const el of turns) {
+        const relTop = getMsgElementScrollTop(el);
+        if (relTop < curTop - 16) {
+          targetEl = el;
+          targetTop = Math.max(0, relTop - 10);
         }
       }
-      const btns = msgRailEl.querySelectorAll('.msg-rail-item');
-      btns.forEach((btn, idx) => {
-        const isAct = idx === activePos;
-        btn.classList.toggle('is-active', isAct);
-        if (isAct) btn.setAttribute('aria-current', 'location');
-        else btn.removeAttribute('aria-current');
-      });
+      scrollMsgContainerTo(targetTop, { stickBottom: false });
+      if (targetEl) flashNavTarget(targetEl);
     }
 
-    function scheduleMessageRailSync() {
-      if (!msgRailEl || msgRailEl.hidden || !railEntries.length) return;
-      if (railScrollRaf) return;
-      const raf = typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame
-        : (fn) => setTimeout(fn, 16);
-      railScrollRaf = raf(() => {
-        railScrollRaf = 0;
-        updateMessageRailActive();
-      });
-    }
-
-    function scrollToRailMessage(pos, opts = {}) {
-      const entry = railEntries[pos];
-      if (!entry || !entry.el || !msgEl) return;
-      const isLast = pos === railEntries.length - 1;
-      stickBottom = isLast;
-      const m = measureMsgViewportMetrics(entry.el);
-      if (m) {
-        const targetTop = Math.max(0, (msgEl.scrollTop || 0) + m.offset - 10);
-        if (opts.instant || typeof msgEl.scrollTo !== 'function') {
-          setMsgScrollTop(targetTop);
-        } else {
-          programmaticScrollTop = targetTop;
-          smoothScrollUntil = Math.max(smoothScrollUntil, Date.now() + 650);
-          try {
-            msgEl.scrollTo({ top: targetTop, behavior: 'smooth' });
-          } catch {
-            setMsgScrollTop(targetTop);
-          }
+    function scrollChatToNextTurn() {
+      if (!msgEl) return;
+      const curTop = getLogicalScrollTop();
+      const maxScroll = Math.max(0, (msgEl.scrollHeight || 0) - (msgEl.clientHeight || 0));
+      if (maxScroll > 0 && curTop >= maxScroll - 2) {
+        scrollChatToBottom();
+        return;
+      }
+      const turns = getUserTurnElements();
+      for (const el of turns) {
+        const relTop = getMsgElementScrollTop(el);
+        const destTop = Math.max(0, relTop - 10);
+        const clampedDest = maxScroll > 0 ? Math.min(maxScroll, destTop) : destTop;
+        if (relTop > curTop + 24 && clampedDest > curTop + 2) {
+          scrollMsgContainerTo(destTop, { stickBottom: false });
+          flashNavTarget(el);
+          return;
         }
-      } else if (typeof entry.el.scrollIntoView === 'function') {
-        entry.el.scrollIntoView({ behavior: opts.instant ? 'auto' : 'smooth', block: 'start' });
       }
-      updateMessageRailActive(pos);
-      if (!opts.instant) {
-        if (railLastFlashEl) railLastFlashEl.classList.remove('msg-rail-flash');
-        clearTimeout(railFlashTimer);
-        entry.el.classList.add('msg-rail-flash');
-        railLastFlashEl = entry.el;
-        railFlashTimer = setTimeout(() => {
-          if (railLastFlashEl) railLastFlashEl.classList.remove('msg-rail-flash');
-          railLastFlashEl = null;
-        }, 850);
-      }
-      const btn = msgRailEl?.querySelector?.('[data-rail-pos="' + pos + '"]');
-      const btnRect = btn?.getBoundingClientRect?.();
-      const tipY = Number.isFinite(opts.clientY) ? opts.clientY : (btnRect ? (btnRect.top + btnRect.height / 2) : NaN);
-      showRailTip(entry, tipY, Boolean(opts.stickyTip));
+      scrollChatToBottom();
     }
 
-    function renderMessageRail() {
-      if (!msgRailEl || !msgEl) return;
+    function scrollChatToBottom() {
+      if (!msgEl) return;
+      const maxScroll = Math.max(0, (msgEl.scrollHeight || 0) - (msgEl.clientHeight || 0));
+      scrollMsgContainerTo(maxScroll, { stickBottom: true });
+    }
+
+    function syncChatNavThinkState() {
+      const thinkBtn = $('chat-nav-think');
+      if (!thinkBtn) return;
+      const boxes = getAllThoughtBoxes(msgEl);
+      const hiddenByPref = hasHiddenThoughtBoxes(boxes);
+      const allOpen = !hiddenByPref && boxes.length > 0 && boxes.every((b) => Boolean(b.open || (typeof b.hasAttribute === 'function' && b.hasAttribute('open'))));
+      const labelText = allOpen ? '收起思考' : '展开思考';
+      const labelEl = thinkBtn.querySelector?.('.chat-nav-label');
+      if (labelEl && labelEl.textContent !== labelText) labelEl.textContent = labelText;
+      thinkBtn.title = allOpen ? '一键收起当前对话全部思考过程' : '一键展开当前对话全部思考过程';
+      thinkBtn.setAttribute('aria-label', labelText);
+      thinkBtn.setAttribute('aria-pressed', allOpen ? 'true' : 'false');
+      thinkBtn.classList?.toggle?.('is-active', allOpen);
+    }
+
+    function toggleChatNavThinking() {
+      if (!toggleAllThoughtBoxes(msgEl)) {
+        showToast('当前对话暂无可展开的思考块');
+        syncChatNavThinkState();
+        return false;
+      }
+      return true;
+    }
+
+    function syncChatNavFloat() {
+      const navEl = typeof $ === 'function' ? $('chat-nav-float') : null;
+      if (!navEl || !msgEl) return;
       if (typeof getLocalRemotePrefs === 'function' && getLocalRemotePrefs().showMsgRail === false) {
-        hideMessageRail();
+        hideChatNavFloat();
+        return;
+      }
+      const kbOpen = Boolean(appEl?.classList?.contains?.('kb-open') || document.body?.classList?.contains?.('kb-open'));
+      if (kbOpen) {
+        hideChatNavFloat();
         return;
       }
       const rawNodes = Array.from(msgEl.children || []).filter((el) => (
-        el.matches?.('.msg.assistant, .msg.user, .msg-user-group')
+        el && (el.classList?.contains('msg') || el.classList?.contains('msg-user-group'))
       ));
-      if (rawNodes.length < 3) {
-        hideMessageRail();
+      if (!rawNodes.length) {
+        hideChatNavFloat();
         return;
       }
-      const baseMaxDots = isDesktopLayout() ? 32 : 24;
-      const stageH = Number(msgRailEl.parentElement?.clientHeight || msgEl.clientHeight || 0);
-      if (stageH > 0 && stageH < 52) {
-        hideMessageRail();
+      const stageH = Number(msgEl.clientHeight || navEl.parentElement?.clientHeight || 0);
+      if (stageH > 0 && stageH < 120) {
+        hideChatNavFloat();
         return;
       }
-      const maxDots = stageH > 0
-        ? Math.max(3, Math.min(baseMaxDots, Math.floor((stageH - 12) / 10)))
-        : baseMaxDots;
-      const pickedIndices = [];
-      if (rawNodes.length <= maxDots) {
-        for (let i = 0; i < rawNodes.length; i++) pickedIndices.push(i);
-      } else {
-        for (let slot = 0; slot < maxDots; slot++) {
-          const idx = Math.round((slot * (rawNodes.length - 1)) / (maxDots - 1));
-          if (!pickedIndices.length || pickedIndices[pickedIndices.length - 1] !== idx) {
-            pickedIndices.push(idx);
-          }
-        }
-      }
-      const entries = [];
-      const frag = document.createDocumentFragment();
-      pickedIndices.forEach((rawIdx, pos) => {
-        const el = rawNodes[rawIdx];
-        const isAssistant = el.classList?.contains('assistant');
-        const role = isAssistant ? 'assistant' : 'user';
-        let isLong = false;
-        if (isAssistant) {
-          const mdBody = el.querySelector?.('.md-body');
-          const h = Number(mdBody?.scrollHeight || el.scrollHeight || 0);
-          const len = String(mdBody?.textContent || '').trim().length;
-          isLong = h > 420 || len > 600;
-        }
-        const label = buildRailPreviewText(el, role, rawIdx + 1);
-        entries.push({ el, role, isLong, msgIdx: el.dataset?.msgIdx || String(rawIdx), label });
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'msg-rail-item ' + (isAssistant ? 'is-assistant' : 'is-user') + (isLong ? ' is-long' : '');
-        btn.dataset.railPos = String(pos);
-        btn.dataset.msgIdx = String(el.dataset?.msgIdx || rawIdx);
-        btn.setAttribute('aria-label', label);
-        btn.title = label;
-        const mark = document.createElement('span');
-        mark.className = 'msg-rail-mark';
-        mark.setAttribute('aria-hidden', 'true');
-        btn.appendChild(mark);
-        frag.appendChild(btn);
-      });
-      railEntries = entries;
-      msgRailEl.innerHTML = '';
-      msgRailEl.appendChild(frag);
-      msgRailEl.hidden = false;
-      document.body?.classList?.add('has-msg-rail');
-      updateMessageRailActive();
+      navEl.classList?.toggle?.('is-compact', stageH > 0 && stageH < 210);
+      navEl.hidden = false;
+      document.body?.classList?.add?.('has-chat-nav');
+      syncChatNavThinkState();
     }
 
-    if (msgRailEl) {
-      msgRailEl._refreshOnResize = renderMessageRail;
-      const resolveRailPosByClientY = (clientY) => {
-        if (!railEntries.length) return -1;
-        const rect = msgRailEl.getBoundingClientRect?.();
-        if (!rect || rect.height <= 0) return -1;
-        const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-        return Math.max(0, Math.min(railEntries.length - 1, Math.round(ratio * (railEntries.length - 1))));
-      };
-      msgRailEl.addEventListener('click', (e) => {
-        const item = e.target?.closest?.('.msg-rail-item[data-rail-pos]');
-        if (!item) return;
-        const pos = Number(item.dataset.railPos);
-        if (!Number.isInteger(pos) || pos < 0 || pos >= railEntries.length) return;
-        scrollToRailMessage(pos, { clientY: e.clientY });
-      });
-      msgRailEl.addEventListener('mousemove', (e) => {
-        if (railScrubbing) return;
-        const item = e.target?.closest?.('.msg-rail-item[data-rail-pos]');
-        if (!item) return;
-        const pos = Number(item.dataset.railPos);
-        if (Number.isInteger(pos) && railEntries[pos]) {
-          showRailTip(railEntries[pos], e.clientY, true);
+    {
+      const navEl = typeof $ === 'function' ? $('chat-nav-float') : null;
+      if (navEl) {
+        navEl._refreshOnResize = syncChatNavFloat;
+        const navBindings = [
+          ['chat-nav-top', scrollChatToTop],
+          ['chat-nav-prev', scrollChatToPrevTurn],
+          ['chat-nav-next', scrollChatToNextTurn],
+          ['chat-nav-bottom', scrollChatToBottom],
+          ['chat-nav-think', toggleChatNavThinking]
+        ];
+        for (const [btnId, handler] of navBindings) {
+          const btn = $(btnId);
+          if (!btn) continue;
+          btn.addEventListener('mousedown', (e) => { e?.preventDefault?.(); });
+          btn.addEventListener('click', () => { handler(); });
         }
-      });
-      msgRailEl.addEventListener('mouseleave', () => {
-        if (!railScrubbing && msgRailTipEl) msgRailTipEl.hidden = true;
-      });
-      msgRailEl.addEventListener('touchstart', (e) => {
-        if (!railEntries.length || e.touches.length !== 1) return;
-        railScrubbing = true;
-        const t = e.touches[0];
-        const pos = resolveRailPosByClientY(t.clientY);
-        if (pos >= 0) scrollToRailMessage(pos, { instant: true, clientY: t.clientY, stickyTip: true });
-      }, { passive: true });
-      msgRailEl.addEventListener('touchmove', (e) => {
-        if (!railScrubbing || !railEntries.length || e.touches.length !== 1) return;
-        e.preventDefault();
-        const t = e.touches[0];
-        if (railScrubRaf) return;
-        const raf = typeof requestAnimationFrame === 'function'
-          ? requestAnimationFrame
-          : (fn) => setTimeout(fn, 16);
-        const y = t.clientY;
-        railScrubRaf = raf(() => {
-          railScrubRaf = 0;
-          if (!railScrubbing) return;
-          const pos = resolveRailPosByClientY(y);
-          if (pos >= 0) scrollToRailMessage(pos, { instant: true, clientY: y, stickyTip: true });
-        });
-      }, { passive: false });
-      const endRailScrub = () => {
-        if (!railScrubbing) return;
-        railScrubbing = false;
-        clearTimeout(railTipTimer);
-        railTipTimer = setTimeout(() => {
-          if (msgRailTipEl) msgRailTipEl.hidden = true;
-        }, 600);
-      };
-      msgRailEl.addEventListener('touchend', endRailScrub, { passive: true });
-      msgRailEl.addEventListener('touchcancel', endRailScrub, { passive: true });
+      }
     }
 
     function renderMessagesView(snap, opts = {}) {
@@ -1870,20 +2240,38 @@
       if (!msgs.length && !snap?.busy) {
         const isNewProj = Boolean(snap?.isNewConversation && snap?.currentProjectName);
         const canOpenDrawer = !isLeftSidebarDocked() || document.body.classList.contains('sidebar-collapsed');
-        const emptyHtml = renderPanelStateHtml({
-          icon: EMPTY_CHAT_ICON_SVG,
-          title: isNewProj ? ('在「' + snap.currentProjectName + '」开始新对话') : '暂无对话消息',
-          desc: isNewProj
-            ? '在下方输入问题、上传图片或文件，或点选快捷提示词即可开始'
-            : ('在下方输入消息即可开始' + (isLeftSidebarDocked() ? '，或在左侧列表切换历史会话' : '，或右滑切换历史会话')),
-          actionId: (!isNewProj && canOpenDrawer) ? 'empty-open-drawer-btn' : '',
-          actionLabel: (!isNewProj && canOpenDrawer) ? '浏览历史会话' : ''
-        }) + recalledNoticeHtml;
+        const isIsoErr = Boolean(snap?.isolatedError && !snap?.isNewConversation);
+        const isoTitle = snap?.conversationMissing ? '该对话本地记录已移出或不存在' : '暂时无法读取该对话历史';
+        const rawIsoWarn = String(snap?.isolationWarning || '').trim();
+        const isoDesc = snap?.conversationMissing
+          ? '该会话的本地数据库文件可能已被归档移出或删除，可切换至其他历史对话'
+          : (rawIsoWarn || '请检查电脑端连接状态后重试加载');
+        const emptyHtml = isIsoErr
+          ? renderPanelStateHtml({
+              isError: true,
+              title: isoTitle,
+              desc: isoDesc,
+              actionId: snap?.conversationMissing
+                ? (canOpenDrawer ? 'empty-open-drawer-btn' : '')
+                : 'empty-retry-snap-btn',
+              actionLabel: snap?.conversationMissing
+                ? (canOpenDrawer ? '浏览历史会话' : '')
+                : '重试加载'
+            }) + recalledNoticeHtml
+          : renderPanelStateHtml({
+              icon: EMPTY_CHAT_ICON_SVG,
+              title: isNewProj ? ('在「' + snap.currentProjectName + '」开始新对话') : '暂无对话消息',
+              desc: isNewProj
+                ? '在下方输入问题、上传图片或文件，或点选快捷提示词即可开始'
+                : ('在下方输入消息即可开始' + (isLeftSidebarDocked() ? '，或在左侧列表切换历史会话' : '，或右滑切换历史会话')),
+              actionId: (!isNewProj && canOpenDrawer) ? 'empty-open-drawer-btn' : '',
+              actionLabel: (!isNewProj && canOpenDrawer) ? '浏览历史会话' : ''
+            }) + recalledNoticeHtml;
         if (msgEl.dataset.lastHtml !== emptyHtml) {
           setMessagesInnerHtmlPreservingPrompt(emptyHtml);
           msgEl.dataset.lastHtml = emptyHtml;
         }
-        hideMessageRail();
+        hideChatNavFloat();
         if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
         return;
       }
@@ -1895,7 +2283,7 @@
           (loadingEarlierMsgs ? ' disabled' : '') + '>' +
           (loadingEarlierMsgs ? '正在加载更早内容…' : ('↑ 加载更早的对话内容（前 ' + earliestIdx + ' 条）')) + '</button>';
       }
-      html += msgs.map((m) => {
+      html += msgs.map((m, msgPos) => {
         if (m.role === 'system-notice') {
           if (m.noticeKind === 'stop-hook') {
             const detail = String(m.detail || '').trim();
@@ -1973,25 +2361,47 @@
           return '<div class="msg user" data-msg-idx="' + m.msgIndex + '">' + (userText ? renderUserMessageInnerHtml(userText) : '') + '</div>';
         }
         const risk = m.highRisk ? '<span class="risk-tag">' + esc(m.riskText || '🛡️ 检测到高危命令，请人工核对') + '</span>' : '';
+        const hasBodyText = Boolean(String(m.html || '').trim() || String(m.text || '').trim());
         const hasThoughtBody = Boolean(m.thoughtText || (Array.isArray(m.thoughts) && m.thoughts.length));
+        const isEmptyReplyAnomaly = Boolean(m.emptyReplyAnomaly === true && !hasBodyText && hasThoughtBody);
+        const isThoughtOnly = Boolean(!hasBodyText && !m.highRisk && (m.thoughtLabel || hasThoughtBody));
+        const isLastRenderedMsg = msgPos === msgs.length - 1;
+        const isThoughtOnlyFinal = Boolean((isThoughtOnly && hasThoughtBody && (!snap?.busy || !isLastRenderedMsg)) || isEmptyReplyAnomaly);
         const isThoughtOpen = Boolean(hasThoughtBody && openThoughtIdxSet.has(m.msgIndex));
         const tCount = Math.max(Number(m.thoughtCount) || 0, Array.isArray(m.thoughts) ? m.thoughts.length : 0);
         const stepBadge = tCount > 1 ? (' · 共 ' + tCount + ' 步') : '';
+        const rawThoughtLabel = String(m.thoughtLabel || '').trim();
+        const displayThoughtLabel = (isThoughtOnlyFinal && (!rawThoughtLabel || rawThoughtLabel === '思考过程'))
+          ? '思考过程（无正文输出）'
+          : (rawThoughtLabel || '思考过程');
+        const langBtnHtml = (hasThoughtBody && hasThoughtEnglishContent(m))
+          ? (() => {
+              const st = resolveThoughtLangBtnState(m, m.msgIndex);
+              return '<button class="thought-lang-btn' + st.cls + '" type="button" data-thought-lang-idx="' + m.msgIndex + '" title="' + esc(st.title) + '"' + (st.disabled ? ' disabled' : '') + '>' + esc(st.label) + '</button>';
+            })()
+          : '';
+        const anomalyBannerHtml = isEmptyReplyAnomaly
+          ? (() => {
+              const btnSt = resolveEmptyReplyRecoverBtnState(m, snap);
+              return '<div class="empty-reply-banner" role="alert"><span class="empty-reply-banner-text">⚠️ 本轮模型仅输出了思考过程，未输出正式正文</span>' +
+                '<button class="empty-reply-recover-btn" type="button" data-recover-msg-idx="' + m.msgIndex + '" title="' + esc(btnSt.title) + '"' + (btnSt.disabled ? ' disabled' : '') + '>' + esc(btnSt.label) + '</button></div>';
+            })()
+          : '';
         const thought = (m.thoughtLabel || hasThoughtBody)
           ? '<details class="thought-box" data-thought-idx="' + m.msgIndex + '"' + (isThoughtOpen ? ' open' : '') + '><summary>' +
-              '<span class="thought-sum-left"><span class="thought-caret">▸</span><span>💡 ' + esc(m.thoughtLabel || '思考过程') + stepBadge + '</span>' +
+              '<span class="thought-sum-left"><span class="thought-caret">▸</span><span>💡 ' + esc(displayThoughtLabel) + stepBadge + '</span>' +
               (hasThoughtBody ? '<span class="thought-sum-meta"><span class="thought-cue-open">展开</span><span class="thought-cue-close">收起</span></span>' : '') +
               '</span>' +
-              (hasThoughtBody ? '<button class="thought-all-btn" type="button" title="一键展开或收起当前会话的全部思考过程">全部</button>' : '') +
+              (hasThoughtBody ? '<span class="thought-sum-actions">' + langBtnHtml + '<button class="thought-all-btn" type="button" title="一键展开或收起当前会话的全部思考过程">全部</button></span>' : '') +
             '</summary>' +
             (isThoughtOpen ? '<div class="thought-body">' + buildThoughtBodyInnerHtml(m) + '</div>' : '') + '</details>'
           : '';
-        const hasBodyText = Boolean(String(m.html || '').trim() || String(m.text || '').trim());
         const bodyHtml = hasBodyText
           ? (m.html ? '<div class="md-body">' + m.html + '</div>' : '<div class="md-body">' + renderMarkdownSafe(m.text || '') + '</div>')
           : '';
-        const thoughtOnlyCls = (!hasBodyText && !m.highRisk && thought) ? ' is-thought-only' : '';
-        return '<div class="msg assistant' + (m.highRisk ? ' is-risk' : '') + thoughtOnlyCls + '" data-msg-idx="' + m.msgIndex + '">' + risk + thought + bodyHtml + '</div>';
+        const thoughtOnlyCls = isThoughtOnly ? (' is-thought-only' + (isThoughtOnlyFinal ? ' is-thought-only-final' : '')) : '';
+        const anomalyCls = isEmptyReplyAnomaly ? ' is-empty-reply-anomaly' : '';
+        return '<div class="msg assistant' + (m.highRisk ? ' is-risk' : '') + thoughtOnlyCls + anomalyCls + '" data-msg-idx="' + m.msgIndex + '">' + risk + anomalyBannerHtml + thought + bodyHtml + '</div>';
       }).join('');
       if (optimisticAskFeedback) {
         const optAgeMs = Date.now() - Number(optimisticAskFeedback.submittedAt || 0);
@@ -2079,48 +2489,25 @@
         } else if (anchor) {
           restoreReadingAnchor(anchor);
         }
-        renderMessageRail();
+        syncChatNavFloat();
       } else {
         if (activeInlineEditState && !msgEl.querySelector('.msg-inline-edit-box')) {
           syncActiveInlineEditMount(false);
         }
         syncInlineEditRecoveryFromStorage();
+        syncChatNavFloat();
       }
       if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
     }
 
-    let jumpFlashTimer = null;
-    let jumpLastFlashEl = null;
-    function getLastUserMessageElement() {
-      if (!msgEl) return null;
-      const direct = Array.from(msgEl.children || []).filter((el) => (
-        el && (el.classList?.contains('msg-user-group') || (el.classList?.contains('msg') && el.classList?.contains('user')))
-      ));
-      return direct.length ? direct[direct.length - 1] : null;
-    }
-
     function syncFloatingScrollBtns() {
-      const jumpUpBtn = $('btn-jump-last-user');
       const jumpPromptBtn = $('btn-jump-prompt');
-      const kbOpen = Boolean(appEl?.classList?.contains?.('kb-open'));
-      if (jumpUpBtn) {
-        const lastUserEl = getLastUserMessageElement();
-        let showUp = false;
-        if (!kbOpen && lastUserEl && msgEl) {
-          const m = typeof getMsgRelativeMetrics === 'function' ? getMsgRelativeMetrics(lastUserEl) : null;
-          if (m && Number.isFinite(m.offset)) {
-            showUp = m.offset < -24;
-          } else {
-            showUp = (Number(lastUserEl.offsetTop) || 0) - (Number(msgEl.scrollTop) || 0) < -24;
-          }
-        }
-        jumpUpBtn.hidden = !showUp;
-      }
+      const kbOpen = Boolean(appEl?.classList?.contains?.('kb-open') || document.body?.classList?.contains?.('kb-open'));
       if (jumpPromptBtn) {
         const inlineHost = $('inline-prompt-host');
         let showPromptJump = false;
         if (!kbOpen && inlineHost && !inlineHost.hidden && String(inlineHost.innerHTML || '').trim() && msgEl) {
-          const m = typeof getMsgRelativeMetrics === 'function' ? getMsgRelativeMetrics(inlineHost) : null;
+          const m = typeof measureMsgViewportMetrics === 'function' ? measureMsgViewportMetrics(inlineHost) : null;
           const viewH = Number(msgEl.clientHeight) || 0;
           if (m && Number.isFinite(m.offset) && viewH > 0) {
             showPromptJump = m.offset > (viewH - 36);
@@ -2133,57 +2520,12 @@
     }
 
     {
-      const jumpUpBtn = $('btn-jump-last-user');
-      if (jumpUpBtn) {
-        jumpUpBtn.onclick = () => {
-          const lastUserEl = getLastUserMessageElement();
-          if (!lastUserEl || !msgEl) return;
-          stickBottom = false;
-          const m = typeof getMsgRelativeMetrics === 'function' ? getMsgRelativeMetrics(lastUserEl) : null;
-          const targetTop = m && Number.isFinite(m.offset)
-            ? Math.max(0, (msgEl.scrollTop || 0) + m.offset - 10)
-            : Math.max(0, (Number(lastUserEl.offsetTop) || 0) - 10);
-          if (typeof msgEl.scrollTo === 'function') {
-            programmaticScrollTop = targetTop;
-            programmaticScrollUntil = Math.max(programmaticScrollUntil, Date.now() + 650);
-            try {
-              msgEl.scrollTo({ top: targetTop, behavior: 'smooth' });
-            } catch {
-              setMsgScrollTop(targetTop);
-            }
-          } else {
-            setMsgScrollTop(targetTop);
-          }
-          if (jumpLastFlashEl) jumpLastFlashEl.classList?.remove?.('msg-rail-flash');
-          clearTimeout(jumpFlashTimer);
-          lastUserEl.classList?.add?.('msg-rail-flash');
-          jumpLastFlashEl = lastUserEl;
-          jumpFlashTimer = setTimeout(() => {
-            if (jumpLastFlashEl) jumpLastFlashEl.classList?.remove?.('msg-rail-flash');
-            jumpLastFlashEl = null;
-          }, 650);
-          syncFloatingScrollBtns();
-        };
-      }
       const jumpPromptBtn = $('btn-jump-prompt');
       if (jumpPromptBtn) {
         jumpPromptBtn.onclick = () => {
           const inlineHost = $('inline-prompt-host');
           if (!inlineHost || inlineHost.hidden || !msgEl) return;
-          stickBottom = true;
-          const targetTop = Math.max(0, (msgEl.scrollHeight || 0) - (msgEl.clientHeight || 0));
-          if (typeof msgEl.scrollTo === 'function') {
-            programmaticScrollTop = targetTop;
-            programmaticScrollUntil = Math.max(programmaticScrollUntil, Date.now() + 650);
-            try {
-              msgEl.scrollTo({ top: targetTop, behavior: 'smooth' });
-            } catch {
-              setMsgScrollTop(targetTop);
-            }
-          } else {
-            setMsgScrollTop(targetTop);
-          }
-          syncFloatingScrollBtns();
+          scrollChatToBottom();
         };
       }
     }
@@ -2462,9 +2804,9 @@
       if (chipsEl) chipsEl.dataset.sig = '';
       renderQuickChipsBar(latestSnap);
       if (localRemotePrefs.showMsgRail === false) {
-        if (typeof hideMessageRail === 'function') hideMessageRail();
-      } else if (typeof renderMessageRail === 'function') {
-        renderMessageRail();
+        if (typeof hideChatNavFloat === 'function') hideChatNavFloat();
+      } else if (typeof syncChatNavFloat === 'function') {
+        syncChatNavFloat();
       }
       if (localRemotePrefs.enableQuotePop === false && typeof hideQuotePop === 'function') {
         hideQuotePop();

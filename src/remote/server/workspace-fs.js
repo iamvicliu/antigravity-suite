@@ -19,6 +19,7 @@ function createWorkspaceFsDomain(catalog) {
     matchWorkspaceToProjectId,
     loadProjectsMetaFromDisk,
     withRaceTimeout,
+    isConversationNotFoundError,
     runRpcCallDetailed,
     callLocalLanguageServerDetailed,
     inspectSubagentRecord,
@@ -1279,6 +1280,13 @@ async function updateRemoteConversation(payload = {}, options = {}) {
     );
   }
   if (!outcome.ok) {
+    if (isConversationNotFoundError(outcome)) {
+      throw Object.assign(new Error(outcome.error || '目标对话本地记录已移出或不存在'), {
+        status: 404,
+        notFound: true,
+        code: 'CONVERSATION_NOT_FOUND'
+      });
+    }
     const status = outcome.kind === 'unavailable' ? 503 : (outcome.kind === 'timeout' ? 504 : 502);
     throw Object.assign(new Error(outcome.error || '更新对话状态失败，请稍后重试'), { status });
   }
@@ -1306,6 +1314,13 @@ async function deleteRemoteConversation(payload = {}, options = {}) {
     outcome = await invokeConversationLsRpc('DeleteCascadeTrajectory', { cascadeId: conversationId }, options, 5000);
   }
   if (!outcome.ok) {
+    if (isConversationNotFoundError(outcome)) {
+      throw Object.assign(new Error(outcome.error || '目标对话本地记录已移出或不存在'), {
+        status: 404,
+        notFound: true,
+        code: 'CONVERSATION_NOT_FOUND'
+      });
+    }
     const status = outcome.kind === 'unavailable' ? 503 : (outcome.kind === 'timeout' ? 504 : 502);
     throw Object.assign(new Error(outcome.error || '永久删除对话失败，请稍后重试'), { status });
   }

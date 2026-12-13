@@ -524,9 +524,11 @@ function detectLockConflictInReply(text, lockedProjectIds = []) {
   if (/(?:已完成开发|已完成修改|任务已完成|已释放[^\n。；]{0,12}锁|已提交审核|已运行\s*AT\s*release|状态改为\s*(?:done|review))/i.test(raw)) {
     return { conflict: false, mentionedProject: '', reason: '' };
   }
+  const negatedLockPhraseRe = /(?:(?:没有|并?无(?!法|力)|并未(?:发生|出现|遇到|触发|存在)?|未(?:发生|出现|遇到|触发)|不存在|不构成|不涉及|并非(?:因为)?|不是(?:因为)?|非因)[^\n。；，,]{0,8}(?:锁冲突|撞锁|项目被锁住|被独占锁定|文件冲突|scope\s*冲突|范围冲突)|(?:不存在|不涉及|并非(?:因为)?|不是(?:因为)?|非因)[^\n。；，,]{0,8}(?:独占锁|仓库锁|执行锁|项目锁)|(?:无需|不需要|不必)[^\n。；，,]{0,8}(?:申请|重新获取|获取|加|持有|占用)?[^\n。；，,]{0,4}(?:独占锁|仓库锁|执行锁|项目锁|锁)|(?:暂未|并未|未曾|尚未|没有|未)\s*(?:申请|持有|占用|加)\s*(?:任何)?(?:独占锁|仓库锁|执行锁|项目锁|锁))/gi;
+  const cleaned = raw.replace(negatedLockPhraseRe, ' ');
   const lockTermRe = /(?:独占锁|仓库锁|执行锁|项目锁|锁冲突|项目被锁住|被独占锁定|撞锁|未强行抢锁|无法获取锁|仍被[^\n。；]{0,40}持有|等[^\n。；]{0,30}释放[^\n。；]{0,12}锁|已有进行中的任务|仍在另一对话中|同目录并行改动)/;
   const stopContextRe = /(?:已先停下|仍未开工|尚未修改|继续停下等待|停下等待|暂停开工|未修改任何文件|无法开工|保持等待|尚未动手|未改动代码|不能并行改动|暂不修改)/;
-  if (!lockTermRe.test(raw) || !stopContextRe.test(raw)) {
+  if (!lockTermRe.test(cleaned) || !stopContextRe.test(cleaned)) {
     return { conflict: false, mentionedProject: '', reason: '' };
   }
   let mentionedProject = '';
@@ -537,7 +539,7 @@ function detectLockConflictInReply(text, lockedProjectIds = []) {
   for (const pid of ids) {
     const escaped = pid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(?:^|[^a-z0-9-])${escaped}(?:$|[^a-z0-9-])`, 'i');
-    if (re.test(raw)) {
+    if (re.test(cleaned)) {
       mentionedProject = pid;
       break;
     }

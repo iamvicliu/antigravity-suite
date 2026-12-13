@@ -27,6 +27,7 @@ const COMMON_FILES = [
   ...REMOTE_SERVER_MODULE_FILES,
   'lock-waitq.js',
   'src/shared/sidebar-organization.js',
+  'src/shared/zh-translator.js',
   'macos-dock-badge.js',
   'macos-dock-launcher.js',
   'remote-web-push.js',

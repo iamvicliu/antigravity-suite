@@ -1002,6 +1002,39 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
     sandbox.convViewMode = 'projects';
     sandbox.renderConversationList(snap, { forceList: true, skipNotifications: true });
     assert.doesNotMatch(els.get('conv-list').innerHTML, /c-folder-tags/);
+
+    // 4. 顶部「项目 (N)」Tab 计数必须排除空项目，仅统计有活跃对话的非空项目（含分页截断但服务端计数 > 0 的活跃项目）
+    sandbox.getLocalRemotePrefs = () => ({ collapseEmptyProjects: true });
+    const mixedSnap = {
+      sessionId: 'conv-1',
+      totalConversations: 5,
+      projects: [
+        { id: 'proj-a', name: 'proj-a', conversationCount: 2 },
+        { id: 'proj-paged', name: 'proj-paged', conversationCount: 3 },
+        { id: 'proj-empty-1', name: 'proj-empty-1', conversationCount: 0, isEmpty: true },
+        { id: 'proj-empty-2', name: 'proj-empty-2', conversationCount: 0, isEmpty: true }
+      ],
+      conversations: [
+        { id: 'conv-1', title: '任务A', projectId: 'proj-a', projectName: 'proj-a', updatedAt: 100, active: true },
+        { id: 'conv-2', title: '任务B', projectId: 'proj-a', projectName: 'proj-a', updatedAt: 90 }
+      ]
+    };
+    sandbox.renderConversationList(mixedSnap, { forceList: true, skipNotifications: true });
+    assert.equal(els.get('tab-proj-count').textContent, '(2)', '顶部项目计数应排除空项目并保留分页活跃项目');
+    assert.match(els.get('conv-list').innerHTML, /空项目[\s\S]*proj-count">2</, '底部空项目折叠区仍应展示 2 个空项目');
+
+    // 5. 全部项目均为空项目时，顶部不显示 (0)
+    const allEmptySnap = {
+      sessionId: '',
+      totalConversations: 0,
+      projects: [
+        { id: 'proj-empty-1', name: 'proj-empty-1', conversationCount: 0, isEmpty: true },
+        { id: 'proj-empty-2', name: 'proj-empty-2', conversationCount: 0, isEmpty: true }
+      ],
+      conversations: []
+    };
+    sandbox.renderConversationList(allEmptySnap, { forceList: true, skipNotifications: true });
+    assert.equal(els.get('tab-proj-count').textContent, '', '全为空项目时顶部项目计数应为空字符串');
   });
 
   it('桌面端已归入文件夹的对话在项目分组视图与原生侧栏行标题下方均渲染微胶囊标签，支持多标签同步更新与无损清理', async () => {

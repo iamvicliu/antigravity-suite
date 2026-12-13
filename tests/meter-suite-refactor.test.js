@@ -5364,8 +5364,8 @@ test('需求 21: Tab 补全 8 字截断悬停完整展示、单色 SVG 上方优
 
     assert.equal(DEFAULT_REMOTE_DISPLAY_CONFIG.showThinking, false, '远程端默认应隐藏原始思考过程折叠区');
     assert.ok(
-      mobileHtml.includes('body.hide-thinking .thought-box,body.hide-thinking .msg.assistant.is-thought-only{display:none!important}'),
-      '隐藏思考过程时应同步隐藏纯思考空气泡'
+      mobileHtml.includes('body.hide-thinking:not(.chat-nav-reveal-thinking) .msg.assistant:not(.is-thought-only-final) .thought-box,body.hide-thinking:not(.chat-nav-reveal-thinking) .msg.assistant.is-thought-only:not(.is-thought-only-final){display:none!important}'),
+      '隐藏思考过程时应保留已完成且无正文的纯思考兜底回复'
     );
     assert.ok(
       mobileHtml.includes('showThinking: raw.showThinking === true'),
@@ -8865,16 +8865,16 @@ test('PR #5 / 远程需求 28: 远程端切换防轮询假死与中止旧请求�
     assert.ok(msgEl.querySelector('.thought-box')?.hasAttribute?.('open') || msgEl.querySelector('.thought-box')?.open, '同会话重绘应保留已展开思考块状态');
     assert.ok((msgEl.querySelector('.thought-body')?.textContent || '').includes('LAZY_THOUGHT_PAYLOAD_200KB'));
 
-    // 经「展开/收起思考」chip 本地切换时，同样必须同步 openThoughtIdxSet 并按需填充 .thought-body
-    const thoughtToggleChip = env.doc.getElementById('chips').querySelectorAll('.chip').find((b) => (b.textContent || '').includes('展开/收起思考'));
-    assert.ok(thoughtToggleChip, '快捷操作条应包含「展开/收起思考」按钮');
-    thoughtToggleChip.click();
+    // 经右侧悬浮导航栏「展开/收起思考」按钮本地切换时，同样必须同步 openThoughtIdxSet 并按需填充 .thought-body
+    const thoughtToggleBtn = env.doc.getElementById('chat-nav-think');
+    assert.ok(thoughtToggleBtn, '右侧悬浮导航栏应包含「展开/收起思考」按钮');
+    thoughtToggleBtn.click();
     alphaSnap.snapSeq = 3;
     alphaSnap.messages[0].text = '正文二次更新';
     alphaSnap.messages[0].html = '<p>正文二次更新</p>';
     await snapTimerEntry.fn();
     assert.equal(msgEl.querySelector('.thought-body'), null, '点击收起思考后重绘不得继续挂载 .thought-body');
-    thoughtToggleChip.click();
+    thoughtToggleBtn.click();
     const chipExpandedBody = msgEl.querySelector('.thought-box')?.querySelector?.('.thought-body');
     assert.ok(chipExpandedBody && (chipExpandedBody.textContent || '').includes('LAZY_THOUGHT_PAYLOAD_200KB'), '再次点击展开/收起思考应同步挂载完整思考正文');
 
@@ -16996,7 +16996,8 @@ test('需求 33: 手机远程端单手快捷口令栏（方案 A：桌面配置�
     );
     assert.ok(directBtn && (directBtn.textContent || '').includes('⚡ 立即执行'), '支持直发项在直发模式下应带 ⚡ 前缀');
     assert.ok(insertBtn && (insertBtn.textContent || '').includes('✎ 带参模板'), '带参项在直发模式下仍应显示 ✎ 前缀');
-    assert.ok(compactBtn && thoughtBtn, '原有 /compact 与 展开/收起思考 按钮必须保留');
+    assert.ok(compactBtn, '原有 /compact 按钮必须保留');
+    assert.equal(Boolean(thoughtBtn), false, '底部快捷栏不再重复展示「展开/收起思考」（已统一收拢至右侧悬浮导航栏）');
 
     // 2a) 空输入框连点两次直发口令：发出 1 次，第 2 次被 800ms 防连点锁拦截
     inputEl.value = '';
@@ -17858,7 +17859,8 @@ test('需求 33: 手机远程端单手快捷口令栏（方案 A：桌面配置�
     );
     assert.ok(directBtn && (directBtn.textContent || '').includes('⚡ 立即执行'), '支持直发项在直发模式下应带 ⚡ 前缀');
     assert.ok(insertBtn && (insertBtn.textContent || '').includes('✎ 带参模板'), '带参项在直发模式下仍应显示 ✎ 前缀');
-    assert.ok(compactBtn && thoughtBtn, '原有 /compact 与 展开/收起思考 按钮必须保留');
+    assert.ok(compactBtn, '原有 /compact 按钮必须保留');
+    assert.equal(Boolean(thoughtBtn), false, '底部快捷栏不再重复展示「展开/收起思考」（已统一收拢至右侧悬浮导航栏）');
 
     // 2a) 空输入框连点两次直发口令：发出 1 次，第 2 次被 800ms 防连点锁拦截
     inputEl.value = '';
@@ -33420,17 +33422,21 @@ test('长消息、长 Markdown 与长代码块折叠：设置同步、桌面端�
   assert.ok(mrSrc.includes('.messages>.fold-bar.is-user{margin:-10px 0 2px;align-self:flex-end}'),
     'mobile-remote.js 应修正用户长消息折叠条上边距避免过大留白');
   assert.ok(
-    mrSrc.includes('id="msg-rail"') &&
-    mrSrc.includes('id="msg-rail-tip"') &&
-    mrSrc.includes('position:absolute;right:2px;left:auto;') &&
-    mrSrc.includes('position:absolute;right:26px;left:auto;') &&
-    mrSrc.includes('body.has-msg-rail .messages{padding-right:32px}') &&
-    !mrSrc.includes('body.has-msg-rail .messages{padding-left:24px}') &&
-    mrSrc.includes('renderMessageRail()') &&
-    mrSrc.includes('updateMessageRailActive(') &&
-    mrSrc.includes('scrollToRailMessage(') &&
-    mrSrc.includes('#msg-rail'),
-    'mobile-remote.js 应将对话点阵导览条与向左展开气泡定位在聊天区右侧边缘，避免遮挡左边缘右滑抽屉手势'
+    mrSrc.includes('id="chat-nav-float"') &&
+    mrSrc.includes('id="chat-nav-top"') &&
+    mrSrc.includes('id="chat-nav-prev"') &&
+    mrSrc.includes('id="chat-nav-next"') &&
+    mrSrc.includes('id="chat-nav-bottom"') &&
+    mrSrc.includes('id="chat-nav-think"') &&
+    mrSrc.includes('position:absolute;right:6px;left:auto;bottom:10px;') &&
+    mrSrc.includes('body.has-chat-nav .messages{padding-right:44px}') &&
+    mrSrc.includes('padding-right:max(126px,calc(50% - 410px))') &&
+    mrSrc.includes('right:max(14px,calc(50% - 524px))') &&
+    mrSrc.includes('syncChatNavFloat()') &&
+    mrSrc.includes('scrollChatToPrevTurn') &&
+    mrSrc.includes('scrollChatToNextTurn') &&
+    mrSrc.includes('#chat-nav-float'),
+    'mobile-remote.js 应将统一 5 键悬浮导航栏定位在聊天区右侧边缘，避免遮挡左边缘右滑抽屉手势'
   );
 
   // 4. 三方合并加固门禁与 5 语种 README 融合检查
@@ -46240,7 +46246,7 @@ test('手机端选择框全链路兜底（含 .surface-composer 卡片/前台 Tr
     const fnParseStart = html.indexOf('function parseNonNegativeInt(v)');
     const fnThoughtEnd = html.indexOf('function hydrateThoughtDetails(detailsEl)');
     const fnCopyStart = html.indexOf('function insertMobileFoldBar(');
-    const fnFoldEnd = html.indexOf('function hideMessageRail()');
+    const fnFoldEnd = html.indexOf('function hideChatNavFloat()');
     const clickStart = html.indexOf("msgEl.addEventListener('click', (e) => {", fnFoldEnd);
     const clickEnd = html.indexOf('const FV_WIDTH_STORAGE_KEY =', clickStart);
     assert.ok(fnParseStart > 0 && fnThoughtEnd > fnParseStart && fnCopyStart > 0 && fnFoldEnd > fnCopyStart && clickStart > 0 && clickEnd > clickStart);
@@ -46736,15 +46742,13 @@ test('三审全量修复回归验证 (S1-S4/S6/M2/M3/M5)', async () => {
     }
   }
 
-  // M3: 用户气泡复制兜底跳过 .fold-bar，buildRailPreviewText 不含 复制代码
+  // M3: 用户气泡复制兜底跳过 .fold-bar（旧点阵预览已统一替换为右侧 5 键悬浮导航栏）
   {
     const envM3 = createDomEnv();
     const fnParseStart = html.indexOf('function parseNonNegativeInt(v)');
     const fnThoughtEnd = html.indexOf('function hydrateThoughtDetails(detailsEl)');
     const fnCopyStart = html.indexOf('function insertMobileFoldBar(');
-    const fnFoldEnd = html.indexOf('function hideMessageRail()');
-    const railStart = html.indexOf('function buildRailPreviewText(');
-    const railEnd = html.indexOf('function showRailTip(', railStart);
+    const fnFoldEnd = html.indexOf('function hideChatNavFloat()');
     const clickStart = html.indexOf("msgEl.addEventListener('click', (e) => {", fnFoldEnd);
     const clickEnd = html.indexOf('const FV_WIDTH_STORAGE_KEY =', clickStart);
     const msgElM3 = envM3.doc.createElement('div');
@@ -46763,35 +46767,6 @@ test('三审全量修复回归验证 (S1-S4/S6/M2/M3/M5)', async () => {
     msgElM3.appendChild(uMsg);
     msgElM3.appendChild(foldBar);
     msgElM3.appendChild(uActions);
-
-    const aMsg = envM3.doc.createElement('div');
-    aMsg.setAttribute('class', 'msg assistant');
-    const mdBodyM3 = envM3.doc.createElement('div');
-    mdBodyM3.setAttribute('class', 'md-body');
-    const cBar = envM3.doc.createElement('div');
-    cBar.setAttribute('class', 'code-copy-bar');
-    cBar.textContent = '复制代码';
-    const preM3 = envM3.doc.createElement('pre');
-    const codeM3 = envM3.doc.createElement('code');
-    codeM3.textContent = 'const ok = true;';
-    preM3.appendChild(cBar);
-    preM3.appendChild(codeM3);
-    mdBodyM3.appendChild(preM3);
-    aMsg.appendChild(mdBodyM3);
-    const makeCloneable = (src) => {
-      src.cloneNode = (deep) => {
-        const copy = envM3.doc.createElement(src.tagName || 'div');
-        const cls = src.getAttribute?.('class');
-        if (cls) copy.setAttribute('class', cls);
-        if (!src.children.length && src.textContent) copy.textContent = src.textContent;
-        if (deep) {
-          for (const ch of src.children) copy.appendChild(makeCloneable(ch).cloneNode(true));
-        }
-        return makeCloneable(copy);
-      };
-      return src;
-    };
-    makeCloneable(mdBodyM3);
 
     const copiedTexts = [];
     envM3.win.isSecureContext = false;
@@ -46817,7 +46792,7 @@ test('三审全量修复回归验证 (S1-S4/S6/M2/M3/M5)', async () => {
     envM3.sandbox.remoteLongFoldEnabled = false;
     envM3.sandbox.foldStateMap = new Map();
     envM3.sandbox.showToast = () => {};
-    envM3.sandbox.scheduleMessageRailSync = () => {};
+    envM3.sandbox.syncFloatingScrollBtns = () => {};
     envM3.sandbox.openMediaLightbox = () => {};
     envM3.sandbox.openFilePreviewModal = async () => {};
     envM3.sandbox.$ = () => null;
@@ -46826,15 +46801,11 @@ test('三审全量修复回归验证 (S1-S4/S6/M2/M3/M5)', async () => {
     vm.runInContext([
       html.slice(fnParseStart, fnThoughtEnd),
       html.slice(fnCopyStart, fnFoldEnd),
-      html.slice(railStart, railEnd),
-      html.slice(clickStart, clickEnd),
-      'globalThis.__buildRail = buildRailPreviewText;'
+      html.slice(clickStart, clickEnd)
     ].join('\n'), envM3.sandbox);
 
     await msgElM3.dispatchEvent({ type: 'click', target: uCopyBtn, preventDefault() {}, stopPropagation() {} });
     assert.deepEqual(copiedTexts, ['用户真正提问内容'], '无缓存兜底复制必须跳过 .fold-bar 取到 .msg.user 正文');
-    const preview = envM3.sandbox.__buildRail(aMsg, 'assistant', 1);
-    assert.ok(preview.includes('const ok = true;') && !preview.includes('复制代码'), '导览条预览绝不得混入「复制代码」按钮文字');
     envM3.cleanup?.();
   }
 
@@ -52914,8 +52885,8 @@ test('移动端遥控端支持一键回上次提问悬浮圆钮、顶栏单行�
 
   // 1. 静态 HTML / CSS 契约校验
   assert.ok(html.includes('<div class="messages-stage">') && html.includes('id="inline-prompt-host"'));
-  assert.ok(html.includes('id="btn-jump-last-user" class="msg-fab-btn"') && html.includes('id="btn-jump-prompt" class="msg-fab-pill"'));
-  assert.ok(html.includes('id="btn-jump-last-user"') && html.includes('<line x1="5" y1="4.5" x2="19" y2="4.5"/>'), '回到上次提问按钮必须使用顶部带横线的向上箭头图标以区分发送按钮');
+  assert.ok(html.includes('id="chat-nav-float" class="chat-nav-float"') && html.includes('id="btn-jump-prompt" class="msg-fab-pill"'));
+  assert.ok(html.includes('id="chat-nav-prev"') && html.includes('id="chat-nav-think"'), '右侧悬浮导航栏必须包含逐轮导航与思考切换按键');
   const planePath = 'M21 3L14.2 21L10 14L3 9.8L21 3Z';
   const sendBtnBlock = html.slice(html.indexOf('id="btn-send"'), html.indexOf('</button>', html.indexOf('id="btn-send"')));
   const btwSendBtnBlock = html.slice(html.indexOf('id="btw-send-btn"'), html.indexOf('</button>', html.indexOf('id="btw-send-btn"')));
@@ -52926,7 +52897,7 @@ test('移动端遥控端支持一键回上次提问悬浮圆钮、顶栏单行�
       && !html.includes("const SEND_ARROW_SVG = '<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"12\" y1=\"19\" x2=\"12\" y2=\"5\"/><polyline points=\"5 12 12 5 19 12\"/></svg>';"),
     'SEND_ARROW_SVG 必须统一为纸飞机图标且不再使用旧向上箭头'
   );
-  assert.ok(html.includes('body.has-msg-rail .msg-float-controls{right:34px}'), '悬浮操作组必须避让右侧 #msg-rail 导览条');
+  assert.ok(html.includes('body.has-chat-nav .msg-float-controls{right:50px}'), '悬浮操作组必须避让右侧 #chat-nav-float 悬浮导航栏');
   assert.ok(html.includes('max-height:var(--composer-ta-max-h,148px)'), '输入框最大高度应绑定动态变量 --composer-ta-max-h');
   assert.ok(
     html.includes('overflow:hidden;flex-wrap:nowrap;overscroll-behavior:none;touch-action:manipulation;'),
@@ -53024,7 +52995,8 @@ test('移动端遥控端支持一键回上次提问悬浮圆钮、顶栏单行�
     const topbarEl = envUi.doc.querySelector('.topbar');
     const msgEl = envUi.doc.getElementById('messages');
     const inlineHost = envUi.doc.getElementById('inline-prompt-host');
-    const jumpUpBtn = envUi.doc.getElementById('btn-jump-last-user');
+    const chatNavEl = envUi.doc.getElementById('chat-nav-float');
+    const navPrevBtn = envUi.doc.getElementById('chat-nav-prev');
     const jumpPromptBtn = envUi.doc.getElementById('btn-jump-prompt');
     const appEl = envUi.doc.querySelector('.app');
     const taEl = envUi.doc.getElementById('input');
@@ -53040,7 +53012,7 @@ test('移动端遥控端支持一键回上次提问悬浮圆钮、顶栏单行�
     assert.equal(inlineHost.hidden, false);
     assert.equal(inlineHost.querySelectorAll('.prompt-opt').length, 1);
 
-    // 2C. 模拟滚动：最后一条用户消息滚出视口上方 -> 显示向上圆钮；点击后滚回该用户消息开头
+    // 2C. 模拟滚动：点击右侧悬浮导航「上一轮」滚回最后一条用户消息开头，并弹出「↓ 有待选问题」跳转胶囊
     const userNodes = msgEl.children.filter((el) => el.classList.contains('msg-user-group') || (el.classList.contains('msg') && el.classList.contains('user')));
     assert.equal(userNodes.length, 2);
     const lastUserNode = userNodes[userNodes.length - 1];
@@ -53051,15 +53023,15 @@ test('移动端遥控端支持一键回上次提问悬浮圆钮、顶栏单行�
     msgEl.scrollTop = 1100;
     let lastScrollTo = null;
     msgEl.scrollTo = (opts) => { lastScrollTo = opts; msgEl.scrollTop = opts.top; };
+    chatNavEl._refreshOnResize?.();
     msgEl.dispatchEvent({ type: 'scroll' });
 
-    assert.equal(jumpUpBtn.hidden, false, '最后一条用户消息开头滚出视口上方时应显示向上悬浮圆钮');
+    assert.equal(chatNavEl.hidden, false, '有对话消息时应显示右侧 5 键悬浮导航栏');
     assert.equal(jumpPromptBtn.hidden, true, '已在底部能看到内联选择题时不应显示待选问题跳转胶囊');
 
-    jumpUpBtn.onclick();
-    assert.ok(lastScrollTo && lastScrollTo.top === 310, '点击向上圆钮应滚动对齐最后一条用户消息顶部（留 10px 边距）');
+    navPrevBtn.dispatchEvent({ type: 'click' });
+    assert.ok(lastScrollTo && lastScrollTo.top === 310, '点击「上一轮」应滚动对齐最后一条用户消息顶部（留 10px 边距）');
     assert.equal(lastUserNode.classList.contains('msg-rail-flash'), true, '跳转后应短时闪烁定位提示');
-    assert.equal(jumpUpBtn.hidden, true, '已回到上次提问开头后向上圆钮应自动隐藏');
     assert.equal(jumpPromptBtn.hidden, false, '上滑远离底部待选问题时应显示 ↓ 有待选问题 跳转胶囊');
 
     jumpPromptBtn.onclick();
@@ -53729,7 +53701,7 @@ test('P1 #68 (前端): 左侧栏右下角设置入口、收拢外观切换、输
     const msgRailCb = envUi.doc.getElementById('rset-show-msg-rail');
     msgRailCb.checked = false;
     msgRailCb.dispatchEvent({ type: 'change', target: msgRailCb });
-    assert.equal(envUi.doc.getElementById('msg-rail').hidden, true, '关闭右侧点阵导览条开关后 #msg-rail 应隐藏');
+    assert.equal(envUi.doc.getElementById('chat-nav-float').hidden, true, '关闭右侧悬浮导航开关后 #chat-nav-float 应隐藏');
 
     // E. 行为偏好：关闭 48h 自动折叠 & 空项目收拢 & 桌面联动开关同步
     findTabBtn('behavior').click();

@@ -121,6 +121,8 @@ async function listSideQuestionsForParent(parentId, options = {}) {
         status: st,
         statusLabel: statusToLabel(st),
         updatedAt: Math.max(parseIsoTimestampMs(sum?.lastModifiedTime), Number(prev?.updatedAt) || 0),
+        lastViewedAt: Number(prev?.lastViewedAt) || 0,
+        unread: (st === 'idle' || st === 'error') ? Boolean(prev?.unread) : false,
         stepCount: Math.max(0, Number(sum?.stepCount ?? prev?.stepCount ?? 0) || 0)
       });
     }
@@ -268,6 +270,9 @@ async function fetchSideQuestionDetail(sideQuestionId, options = {}) {
   });
   const busy = Boolean(status === 'running' && !trajInteractions.hasWaitingStep);
   const title = String(options.knownTitle || catEntry?.title || deriveSideQuestionFallbackTitle(slicedRes.steps)).trim();
+  if ((status === 'idle' || status === 'error') && options.markViewed !== false) {
+    catStore.markSideQuestionRead?.(sqId, { ...catOpts, parentId, viewedAt: Date.now() });
+  }
 
   return {
     ok: true,
@@ -277,6 +282,7 @@ async function fetchSideQuestionDetail(sideQuestionId, options = {}) {
     status,
     statusLabel: statusToLabel(status) || (status === 'idle' ? '空闲' : ''),
     busy,
+    unread: false,
     messages,
     pendingApprovals: trajInteractions.pendingApprovals,
     pendingPrompts: trajInteractions.pendingPrompts,

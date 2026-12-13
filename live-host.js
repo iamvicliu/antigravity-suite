@@ -31,6 +31,12 @@ const {
   readProjectGroups,
   saveProjectGroups
 } = require('./src/shared/sidebar-organization');
+const {
+  getDefaultZhTranslator,
+  shouldAutoTranslateConversationTitle,
+  sanitizeLocalizedConversationTitle,
+  mapConcurrent
+} = require('./src/shared/zh-translator');
 const { startMobileRemoteServer, buildRemoteInfo, saveRemoteTunnelConfig, validateTailscaleCustomHost } = require('./mobile-remote');
 const { createMacosDockBadgeManager } = require('./macos-dock-badge');
 const { createMacosDockLauncherManager } = require('./macos-dock-launcher');
@@ -371,137 +377,7 @@ function readDesktopProjectCatalogSummary() {
   return { projects, conversations };
 }
 
-const translationCachePath = path.join(getStateDir(), 'zh-translation-cache.json');
-let translationCache = {};
-try {
-  const loaded = safeReadJsonSync(translationCachePath, {});
-  if (loaded.ok && loaded.data && typeof loaded.data === 'object' && !Array.isArray(loaded.data)) {
-    translationCache = loaded.data;
-  }
-} catch {}
-
-const inFlightTranslations = new Map();
-
-function persistTranslationCache() {
-  try {
-    const keys = Object.keys(translationCache);
-    if (keys.length > 3000) {
-      const keep = {};
-      for (const k of keys.slice(-2500)) keep[k] = translationCache[k];
-      translationCache = keep;
-    }
-    safeWriteJsonSync(translationCachePath, translationCache, {
-      indent: 2,
-      validate: (d) => d && typeof d === 'object' && !Array.isArray(d)
-    });
-  } catch {}
-}
-
-function splitTextForTranslate(text, maxLen = 1200) {
-  if (text.length <= maxLen) return [text];
-  const chunks = [];
-  let rest = text;
-  while (rest.length > maxLen) {
-    let cut = rest.lastIndexOf('\n', maxLen);
-    if (cut < maxLen * 0.4) cut = rest.lastIndexOf('. ', maxLen);
-    if (cut < maxLen * 0.4) cut = rest.lastIndexOf(' ', maxLen);
-    if (cut < maxLen * 0.2) cut = maxLen;
-    else cut += 1;
-    chunks.push(rest.slice(0, cut));
-    rest = rest.slice(cut);
-  }
-  if (rest) chunks.push(rest);
-  return chunks;
-}
-
-async function translateSingleChunkToZh(chunk) {
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`;
-  const resp = await fetch(url, {
-    method: 'GET',
-    headers: { 'User-Agent': 'AntigravityContextMeter/1.0' },
-    signal: AbortSignal.timeout(8000)
-  });
-  if (!resp.ok) throw new Error(`翻译接口 HTTP ${resp.status}`);
-  const data = await resp.json();
-  if (!Array.isArray(data) || !Array.isArray(data[0])) return null;
-  return data[0].map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : '')).join('');
-}
-
-function shouldAutoTranslateConversationTitle(rawTitle) {
-  const title = String(rawTitle || '').replace(/\s+/g, ' ').trim();
-  if (!title) return false;
-  if (/[\u4e00-\u9fff]/.test(title)) return false;
-  if (/^https?:\/\/\S+$/i.test(title)) return false;
-  if (/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(title)) return false;
-  if (!/\s/.test(title)) return false;
-  const cleaned = title
-    .split(/\s+/)
-    .filter((tok) => tok && !/[\\/]/.test(tok))
-    .map((tok) => tok.replace(/\.(?:js|mjs|cjs|ts|tsx|jsx|json|md|html|css|py|sh|yml|yaml|swift|cs|txt|log)$/i, ''))
-    .join(' ');
-  const enWords = (cleaned.match(/\b[a-zA-Z]{2,}\b/g) || []).length;
-  return enWords >= 2;
-}
-
-function sanitizeLocalizedConversationTitle(rawZh, sourceTitle = '') {
-  let s = String(rawZh || '').replace(/\s+/g, ' ').trim().slice(0, 120).trim();
-  if (!s) return '';
-  const src = String(sourceTitle || '').replace(/\s+/g, ' ').trim();
-  const srcQuoted = /^["'“‘].*["'”’]$/.test(src);
-  if (!srcQuoted) {
-    s = s.replace(/^(?:"([^"]+)"|'([^']+)'|“([^”]+)”|‘([^’]+)’)$/, (_, a, b, c, d) => (a || b || c || d || '').trim());
-  }
-  s = s.replace(/\s+/g, ' ').trim().slice(0, 120).trim();
-  if (!s || !/[\u4e00-\u9fff]/.test(s) || s === src) return '';
-  return s;
-}
-
-async function translateToZh(rawText) {
-  const text = String(rawText || '').trim();
-  if (!text) return '';
-  if (typeof translationCache[text] === 'string' && translationCache[text]) {
-    return translationCache[text];
-  }
-  if (inFlightTranslations.has(text)) {
-    return inFlightTranslations.get(text);
-  }
-  const job = (async () => {
-    try {
-      const chunks = splitTextForTranslate(text);
-      const parts = [];
-      for (const ch of chunks) {
-        const zh = await translateSingleChunkToZh(ch);
-        if (zh) parts.push(zh);
-      }
-      const merged = parts.join('').trim();
-      if (merged) {
-        translationCache[text] = merged;
-        return merged;
-      }
-      return null;
-    } catch {
-      return null;
-    } finally {
-      inFlightTranslations.delete(text);
-    }
-  })();
-  inFlightTranslations.set(text, job);
-  return job;
-}
-
-async function mapConcurrent(items, limit, worker) {
-  const results = new Array(items.length);
-  let nextIdx = 0;
-  const count = Math.min(Math.max(1, limit), items.length);
-  const runners = Array.from({ length: count }, async () => {
-    while (nextIdx < items.length) {
-      const idx = nextIdx++;
-      results[idx] = await worker(items[idx], idx);
-    }
-  });
-  await Promise.all(runners);
-  return results;
-}
+const zhTranslator = getDefaultZhTranslator();
 
 function cleanTextForTitle(raw) {
   let s = String(raw || '');
@@ -1075,39 +951,7 @@ async function startEmbeddedLiveBridge(options = {}) {
         }
         if (req.url === '/translate-zh') {
           const rawList = Array.isArray(request.texts) ? request.texts : [];
-          const uniqueTexts = [];
-          const seen = new Set();
-          for (const item of rawList) {
-            if (typeof item !== 'string') continue;
-            const trimmed = item.trim();
-            if (!trimmed || seen.has(trimmed)) continue;
-            seen.add(trimmed);
-            uniqueTexts.push(trimmed);
-            if (uniqueTexts.length >= MAX_TRANSLATE_BATCH) break;
-          }
-          const translations = {};
-          const pending = [];
-          for (const text of uniqueTexts) {
-            if (typeof translationCache[text] === 'string' && translationCache[text]) {
-              translations[text] = translationCache[text];
-            } else {
-              pending.push(text);
-            }
-          }
-          let added = false;
-          if (pending.length) {
-            const results = await mapConcurrent(pending, 4, async (text) => {
-              const zh = await translateToZh(text);
-              return [text, zh];
-            });
-            for (const [text, zh] of results) {
-              if (zh) {
-                translations[text] = zh;
-                added = true;
-              }
-            }
-          }
-          if (added) persistTranslationCache();
+          const { translations } = await zhTranslator.translateBatchToZh(rawList, { maxBatch: MAX_TRANSLATE_BATCH });
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: true, translations }));
           return;
@@ -1122,8 +966,9 @@ async function startEmbeddedLiveBridge(options = {}) {
             if (!id || !shouldAutoTranslateConversationTitle(title)) {
               continue;
             }
-            if (typeof translationCache[title] === 'string' && translationCache[title]) {
-              const cleanedCached = sanitizeLocalizedConversationTitle(translationCache[title], title);
+            const cachedTitle = zhTranslator.getCachedTranslation(title);
+            if (cachedTitle) {
+              const cleanedCached = sanitizeLocalizedConversationTitle(cachedTitle, title);
               if (cleanedCached) {
                 titles[id] = cleanedCached;
                 continue;
@@ -1134,10 +979,10 @@ async function startEmbeddedLiveBridge(options = {}) {
           let added = false;
           if (toTranslate.length) {
             const results = await mapConcurrent(toTranslate, 4, async ({ id, title }) => {
-              const zh = await translateToZh(title);
+              const zh = await zhTranslator.translateToZh(title);
               const cleaned = sanitizeLocalizedConversationTitle(zh, title);
-              if (cleaned && translationCache[title] !== cleaned) {
-                translationCache[title] = cleaned;
+              if (cleaned && zhTranslator.getCachedTranslation(title) !== cleaned) {
+                zhTranslator.setCachedTranslation(title, cleaned);
                 added = true;
               }
               return [id, cleaned];
@@ -1148,7 +993,7 @@ async function startEmbeddedLiveBridge(options = {}) {
               }
             }
           }
-          if (added) persistTranslationCache();
+          if (added) zhTranslator.persistCache();
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: true, titles }));
           return;

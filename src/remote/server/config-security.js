@@ -1622,7 +1622,9 @@ function extractRequestToken(req, urlObj) {
   return {
     token: queryToken || headerToken || cookieToken,
     fromQuery: Boolean(queryToken),
+    fromHeader: Boolean(!queryToken && headerToken),
     fromCookie: Boolean(!queryToken && !headerToken && cookieToken),
+    cookieToken,
     uiVersion: cookies.ag_ui_ver || ''
   };
 }

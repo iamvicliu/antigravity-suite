@@ -590,9 +590,8 @@
 
       syncModalKeyboardOffset();
       if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight();
-      const railNode = typeof $ === 'function' ? $('msg-rail') : null;
-      if (viewportLayoutChanged && railNode && typeof railNode._refreshOnResize === 'function') {
-        railNode._refreshOnResize();
+      if (viewportLayoutChanged && typeof syncChatNavFloat === 'function') {
+        syncChatNavFloat();
       }
       if (viewportLayoutChanged && !openModal && !isRightDrawerInputFocused && stickBottom) {
         if (typeof setMsgScrollTop === 'function') setMsgScrollTop(msgEl.scrollHeight);
@@ -639,7 +638,7 @@
         lastLayoutWidth = window.innerWidth || 0;
         syncViewportHeight();
         if (typeof syncSidebarA11y === 'function') syncSidebarA11y();
-        if (typeof scheduleMessageRailSync === 'function') scheduleMessageRailSync();
+        if (typeof syncChatNavFloat === 'function') syncChatNavFloat();
       }, 150);
     });
     syncViewportHeight();
@@ -660,13 +659,11 @@
       }
       if (programmaticScrollTop !== null && Math.abs(msgEl.scrollTop - programmaticScrollTop) <= 2) {
         programmaticScrollTop = null;
-        if (typeof scheduleMessageRailSync === 'function') scheduleMessageRailSync();
         if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
         return;
       }
       // smooth 跳底动画窗口内且无用户主动交互时，不覆写 stickBottom 也不误触加载更早历史
       if (!hasUserIntent && now < smoothScrollUntil) {
-        if (typeof scheduleMessageRailSync === 'function') scheduleMessageRailSync();
         if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
         return;
       }
@@ -675,7 +672,6 @@
       if (hasUserIntent && msgEl.scrollTop <= 50 && !stickBottom && msgEl.scrollHeight > msgEl.clientHeight + 40) {
         void loadEarlierMessages();
       }
-      if (typeof scheduleMessageRailSync === 'function') scheduleMessageRailSync();
       if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
     });
     msgEl.addEventListener('toggle', (e) => {
@@ -689,16 +685,49 @@
         void loadEarlierMessages();
         return;
       }
+      const recoverBtn = e.target?.closest?.('.empty-reply-recover-btn[data-recover-msg-idx]');
+      if (recoverBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rIdx = Number(recoverBtn.getAttribute('data-recover-msg-idx'));
+        if (Number.isFinite(rIdx) && typeof triggerEmptyReplyRecover === 'function') {
+          void triggerEmptyReplyRecover(rIdx, recoverBtn);
+        }
+        return;
+      }
+      const langBtn = e.target?.closest?.('.thought-lang-btn[data-thought-lang-idx]');
+      if (langBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = Number(langBtn.getAttribute('data-thought-lang-idx'));
+        if (Number.isFinite(idx)) {
+          const detailsEl = langBtn.closest('.thought-box') || msgEl.querySelector('.thought-box[data-thought-idx="' + idx + '"]');
+          const m = sessionMsgsByIndex.get(idx);
+          const hasError = thoughtTranslateErrorMap.has(idx);
+          const isZhEnabled = thoughtZhEnabledIdxSet.has(idx);
+          const hasTranslated = hasThoughtTranslatedCache(m);
+          thoughtTranslateErrorMap.delete(idx);
+          if (hasError || !isZhEnabled || !hasTranslated) {
+            thoughtZhEnabledIdxSet.add(idx);
+            if (detailsEl && !(detailsEl.open || (typeof detailsEl.hasAttribute === 'function' && detailsEl.hasAttribute('open')))) {
+              detailsEl.open = true;
+              if (typeof detailsEl.setAttribute === 'function') detailsEl.setAttribute('open', '');
+              hydrateThoughtDetails(detailsEl);
+            }
+            syncThoughtBoxDomAfterChange(idx);
+            void translateThoughtIndices([idx]);
+          } else {
+            thoughtZhEnabledIdxSet.delete(idx);
+            syncThoughtBoxDomAfterChange(idx);
+          }
+        }
+        return;
+      }
       const allBtn = e.target?.closest?.('.thought-all-btn');
       if (allBtn) {
         e.preventDefault();
         e.stopPropagation();
-        const boxes = Array.from(msgEl.querySelectorAll('.thought-box'));
-        const shouldOpen = boxes.some((b) => !b.open);
-        for (const b of boxes) {
-          b.open = shouldOpen;
-          hydrateThoughtDetails(b);
-        }
+        toggleAllThoughtBoxes(msgEl);
         return;
       }
       const sum = e.target?.closest?.('summary');

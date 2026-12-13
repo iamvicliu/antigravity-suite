@@ -1902,3 +1902,37 @@ test('lock-waitq HTTP 集成: 旧回复残留忽略、回复延迟不误结算�
     }
   }
 });
+
+test('detectLockConflictInReply: 忽略否定与澄清锁语句，保留真实阻塞与混合锁冲突识别', () => {
+  const lockedIds = ['proj-a', 'proj-real'];
+
+  // 1. 纯澄清/否定语句不得误判为锁冲突或触发跨仓迁移
+  const clarify1 = detectLockConflictInReply(
+    '本对话目标仓库并非 proj-a，本次仅做只读分析，暂未改动代码，未申请仓库锁，也没有锁冲突，无需加锁，不涉及项目锁占用。',
+    lockedIds
+  );
+  assert.equal(clarify1.conflict, false);
+  assert.equal(clarify1.mentionedProject, '');
+
+  const clarify2 = detectLockConflictInReply(
+    '说明：当前未遇到锁冲突，并未发生撞锁，也未持有独占锁，因此暂不修改任何文件。',
+    lockedIds
+  );
+  assert.equal(clarify2.conflict, false);
+
+  // 2. 混合句子（前句否定 + 后句真实锁阻塞）必须仍判 conflict=true 并准确提取目标项目
+  const mixedReal = detectLockConflictInReply(
+    '本对话尚未加锁，但检测到 proj-real 的独占锁仍被 T-261201-9999 持有，无法获取仓库锁且未强行抢锁，暂未改动代码，已先停下等待释放。',
+    lockedIds
+  );
+  assert.equal(mixedReal.conflict, true);
+  assert.equal(mixedReal.mentionedProject, 'proj-real');
+
+  // 3. "没有获取到仓库锁" 为真实抢锁失败，不得被否定规则误剥离
+  const acqFail = detectLockConflictInReply(
+    '当前没有获取到 proj-a 的仓库锁，暂不修改文件，保持等待。',
+    lockedIds
+  );
+  assert.equal(acqFail.conflict, true);
+  assert.equal(acqFail.mentionedProject, 'proj-a');
+});
