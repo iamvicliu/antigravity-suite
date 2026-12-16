@@ -82,3 +82,11 @@ test('双端项目名与新建按钮优化: 独立对话中文显示+新建按�
   assert.ok(enhSrc.includes('const isRawUuidProj ='));
   assert.ok(enhSrc.includes('!isRawUuidProj ? `<button type="button" class="ag-pg-pnew"'));
 });
+
+test('长回复与代码块折叠：自然高度缓存单调不回退、hover 冻结且带滞回防抖，防止鼠标悬停反复展开收起', () => {
+  const enhSrc = fs.readFileSync(path.join(REPO_ROOT, 'ag-enhancer-overlay.js'), 'utf8');
+  assert.ok(enhSrc.includes('if (liveH > cachedH)'), '自然高度缓存只增不减，避免内层代码块折叠或 hover 抖动覆写成矮值');
+  assert.ok(enhSrc.includes('function isHoveringFoldTarget(el)'), '应实现 hover 冻结检测');
+  assert.ok(enhSrc.includes('if (alreadyFolded && !isHoveringFoldTarget(md)) clearSingleLongFold(md);'), '长回复 hover 时禁止自动拆除折叠');
+  assert.ok(enhSrc.includes('if (alreadyFolded && !isHoveringFoldTarget(pre)) clearSingleLongFold(pre);'), '长代码块 hover 时禁止自动拆除折叠');
+});

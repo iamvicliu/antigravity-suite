@@ -1136,24 +1136,54 @@
       } else if (activeTab === 'usage') {
         bodyHtml = renderUsageBodyHtml(explicitUsageData !== undefined ? explicitUsageData : cachedUsageData);
       } else {
+        const computeWindowPace = (b, windowMs, windowLabel) => {
+          if (!b || b.disabled || typeof b.remainingFraction !== 'number' || !Number.isFinite(b.remainingFraction) || !b.resetTime || !(windowMs > 0)) return null;
+          const resetMs = new Date(b.resetTime).getTime();
+          if (!Number.isFinite(resetMs)) return null;
+          const remainingMs = resetMs - Date.now();
+          if (remainingMs <= 0 || remainingMs > windowMs + 60000) return null;
+          const expectedPct = Math.max(0, Math.min(100, (remainingMs / windowMs) * 100));
+          const actualPct = Math.max(0, Math.min(100, b.remainingFraction * 100));
+          const elapsedPct = Math.max(0, Math.min(100, 100 - expectedPct));
+          const deltaPct = actualPct - expectedPct;
+          const expRound = Math.round(expectedPct);
+          const absRound = Math.round(Math.abs(deltaPct));
+          let level = 'ok';
+          let text = absRound === 0 ? ('应剩 ' + expRound + '% · 同步') : ('应剩 ' + expRound + '% · 富余 ' + absRound + '%');
+          if (deltaPct < -0.05 && deltaPct > -10) {
+            level = 'warn';
+            text = '应剩 ' + expRound + '% · 偏快 ' + Math.max(1, absRound) + '%';
+          } else if (deltaPct <= -10) {
+            level = 'over';
+            text = '应剩 ' + expRound + '% · 超标 ' + absRound + '%';
+          }
+          const tip = '按 ' + windowLabel + '匀速：周期已过 ' + elapsedPct.toFixed(1) + '%，此刻应剩 ' + expectedPct.toFixed(1) + '%；当前剩 ' + actualPct.toFixed(1) + '%，' + (deltaPct >= 0 ? '富余 ' : '超标 ') + Math.abs(deltaPct).toFixed(1) + '%';
+          return { expectedPct, level, text, tip };
+        };
         const renderPool = (title, pool) => {
           const rows = [];
           if (pool?.fiveHour) {
-            rows.push(['5 小时限额', pool.fiveHour]);
+            rows.push(['5 小时限额', pool.fiveHour, 5 * 60 * 60 * 1000, '5 小时']);
           }
           if (pool?.weekly) {
-            rows.push(['每周限额', pool.weekly]);
+            rows.push(['每周限额', pool.weekly, 7 * 24 * 60 * 60 * 1000, '7 天']);
           }
           if (!rows.length && pool) {
-            rows.push(['当前额度', pool]);
+            rows.push(['当前额度', pool, 0, '']);
           }
-          return '<div class="qcard"><div class="qhead"><span>' + esc(title) + '</span><span style="color:' + qColor(pool?.remainingFraction) + '">' + fmtPctOne(pool?.remainingFraction) + '</span></div>' +
-            rows.map(([label, b]) => {
+          const hasDual = Boolean(pool?.fiveHour || pool?.weekly);
+          return '<div class="qcard"><div class="qhead"><span>' + esc(title) + '</span>' + (hasDual ? '' : ('<span style="color:' + qColor(pool?.remainingFraction) + '">' + fmtPctOne(pool?.remainingFraction) + '</span>')) + '</div>' +
+            rows.map(([label, b, windowMs, windowLabel]) => {
               const pct = typeof b.remainingFraction === 'number' ? Math.max(0, Math.min(100, b.remainingFraction * 100)) : 0;
               const col = qColor(b.remainingFraction);
-              return '<div class="qsub"><div class="qsub-row"><span>' + esc(label) + '</span><strong style="color:' + col + '">' + fmtPctOne(b.remainingFraction) + '</strong></div>' +
-                '<div class="qbar"><div class="qfill" style="width:' + pct.toFixed(1) + '%;background:' + col + '"></div></div>' +
-                '<div class="qreset">' + esc(fmtReset(b.resetTime)) + '</div></div>';
+              const pace = windowMs > 0 ? computeWindowPace(b, windowMs, windowLabel) : null;
+              return '<div class="qsub"' + (pace ? ' title="' + esc(pace.tip) + '"' : '') + '><div class="qsub-row"><span>' + esc(label) + '</span><strong style="color:' + col + '">' + fmtPctOne(b.remainingFraction) + '</strong></div>' +
+                '<div class="qbar"><div class="qbar-track"><div class="qfill" style="width:' + pct.toFixed(1) + '%;background:' + col + '"></div></div>' +
+                (pace ? '<div class="qpace-marker is-' + pace.level + '" style="left:' + pace.expectedPct.toFixed(1) + '%"></div>' : '') +
+                '</div>' +
+                '<div class="qreset-row"><span class="qreset">' + esc(fmtReset(b.resetTime)) + '</span>' +
+                (pace ? '<span class="qpace-tag is-' + pace.level + '">' + esc(pace.text) + '</span>' : '') +
+                '</div></div>';
             }).join('') + '</div>';
         };
         const effSnap = snap || latestSnap;
