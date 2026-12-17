@@ -109,16 +109,150 @@ function evalInElectronWebContents(wc, expression, timeoutMs = 4500) {
   });
 }
 
-function evalInTarget(target, expression, timeoutMs = 4500) {
+const CDP_SOCKET_IDLE_MS = 60000;
+const MAX_CDP_POOL_ENTRIES = 16;
+const cdpSocketPool = new Map();
+let totalPoolConnects = 0;
+let totalPoolReusedCalls = 0;
+
+function closePoolEntry(wsUrl, reasonErr = null) {
+  const entry = cdpSocketPool.get(wsUrl);
+  if (!entry) return;
+  cdpSocketPool.delete(wsUrl);
+  entry.closed = true;
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  const baseMsg = reasonErr?.message || 'CDP 连接已关闭';
+  for (const [, reqEntry] of entry.pending.entries()) {
+    if (reqEntry.timer) clearTimeout(reqEntry.timer);
+    const reqErr = new Error(baseMsg);
+    reqErr.cdpDispatched = Boolean(reqEntry.sent);
+    reqEntry.reject(reqErr);
+  }
+  entry.pending.clear();
+  try { entry.ws.close(); } catch {}
+}
+
+function closeAllCdpSockets() {
+  for (const wsUrl of Array.from(cdpSocketPool.keys())) {
+    closePoolEntry(wsUrl, new Error('CDP 连接池已关闭'));
+  }
+}
+
+function getPoolStats() {
+  let pendingCount = 0;
+  for (const e of cdpSocketPool.values()) {
+    pendingCount += e.pending.size;
+  }
+  return {
+    poolSize: cdpSocketPool.size,
+    pendingCount,
+    totalConnects: totalPoolConnects,
+    totalReusedCalls: totalPoolReusedCalls
+  };
+}
+
+function refreshPoolIdleTimer(entry) {
+  if (!entry || entry.closed) return;
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  if (entry.pending.size > 0) return;
+  entry.idleTimer = setTimeout(() => {
+    closePoolEntry(entry.wsUrl, new Error('CDP 空闲连接超时关闭'));
+  }, entry.idleTtlMs || CDP_SOCKET_IDLE_MS);
+  entry.idleTimer.unref?.();
+}
+
+function getOrCreatePoolEntry(wsUrl, options = {}) {
+  const existing = cdpSocketPool.get(wsUrl);
+  if (existing && !existing.closed && existing.ws && (existing.ws.readyState === 0 || existing.ws.readyState === 1 || existing.ws.readyState === undefined)) {
+    cdpSocketPool.delete(wsUrl);
+    cdpSocketPool.set(wsUrl, existing);
+    if (existing.idleTimer) {
+      clearTimeout(existing.idleTimer);
+      existing.idleTimer = null;
+    }
+    return { entry: existing, reused: true };
+  }
+  if (existing) closePoolEntry(wsUrl);
+  while (cdpSocketPool.size >= MAX_CDP_POOL_ENTRIES) {
+    const oldestKey = cdpSocketPool.keys().next().value;
+    if (oldestKey === undefined) break;
+    closePoolEntry(oldestKey, new Error('CDP 连接池容量淘汰'));
+  }
+  const WsCtor = typeof options.WebSocket === 'function' ? options.WebSocket : WebSocket;
+  const ws = new WsCtor(wsUrl);
+  totalPoolConnects += 1;
+  const entry = {
+    wsUrl,
+    ws,
+    opened: ws.readyState === 1,
+    openPromise: null,
+    pending: new Map(),
+    nextId: 1,
+    idleTimer: null,
+    idleTtlMs: Number(options.idleTtlMs) > 0 ? Number(options.idleTtlMs) : CDP_SOCKET_IDLE_MS,
+    closed: false
+  };
+  entry.openPromise = new Promise((resolve, reject) => {
+    if (entry.opened) {
+      resolve();
+      return;
+    }
+    const onOpen = () => {
+      entry.opened = true;
+      resolve();
+    };
+    const onEarlyClose = () => {
+      reject(new Error('CDP WebSocket 连接失败'));
+    };
+    ws.addEventListener('open', onOpen, { once: true });
+    ws.addEventListener('error', onEarlyClose, { once: true });
+    ws.addEventListener('close', onEarlyClose, { once: true });
+  });
+  ws.addEventListener('message', (ev) => {
+    try {
+      const msg = JSON.parse(String(ev.data));
+      const reqEntry = entry.pending.get(msg.id);
+      if (!reqEntry) return;
+      entry.pending.delete(msg.id);
+      if (reqEntry.timer) clearTimeout(reqEntry.timer);
+      refreshPoolIdleTimer(entry);
+      if (msg.error) {
+        reqEntry.reject(new Error(msg.error.message || 'CDP Runtime.evaluate 错误'));
+      } else if (msg.result?.exceptionDetails) {
+        const desc = msg.result.exceptionDetails.exception?.description || msg.result.exceptionDetails.text || '页面执行异常';
+        reqEntry.reject(new Error(desc));
+      } else {
+        reqEntry.resolve(msg.result?.result?.value);
+      }
+    } catch {}
+  });
+  ws.addEventListener('error', () => {
+    closePoolEntry(wsUrl, new Error('CDP 连接在执行期间断开'));
+  });
+  ws.addEventListener('close', () => {
+    closePoolEntry(wsUrl, new Error('CDP 连接在执行期间断开'));
+  });
+  cdpSocketPool.set(wsUrl, entry);
+  return { entry, reused: false };
+}
+
+function evalInTarget(target, expression, timeoutMs = 4500, options = {}) {
   if (target?.wc) {
     return evalInElectronWebContents(target.wc, expression, timeoutMs);
   }
-  return evalInCdpTarget(target.wsUrl, expression, timeoutMs);
+  return evalInCdpTarget(target.wsUrl, expression, timeoutMs, options);
 }
 
-function evalInCdpTarget(wsUrl, expression, timeoutMs = 4500) {
+function evalInCdpTargetOneShot(wsUrl, expression, timeoutMs = 4500, options = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
+    const WsCtor = typeof options.WebSocket === 'function' ? options.WebSocket : WebSocket;
+    const ws = new WsCtor(wsUrl);
     let settled = false;
     let requestSent = false;
     let timer = null;
@@ -139,6 +273,7 @@ function evalInCdpTarget(wsUrl, expression, timeoutMs = 4500) {
     timer = setTimeout(() => {
       finish(new Error('CDP 请求超时'));
     }, timeoutMs);
+    timer.unref?.();
 
     ws.addEventListener('open', () => {
       requestSent = true;
@@ -172,6 +307,60 @@ function evalInCdpTarget(wsUrl, expression, timeoutMs = 4500) {
 
     ws.addEventListener('error', () => finish(new Error(requestSent ? 'CDP 连接在执行期间断开' : 'CDP WebSocket 连接失败')));
     ws.addEventListener('close', () => finish(new Error(requestSent ? 'CDP 连接在执行期间断开' : 'CDP WebSocket 连接失败')));
+  });
+}
+
+function evalInCdpTarget(wsUrl, expression, timeoutMs = 4500, options = {}) {
+  const shouldUsePool = options.usePool === true || (!isCatalogTestEnv() && options.usePool !== false);
+  if (!shouldUsePool) {
+    return evalInCdpTargetOneShot(wsUrl, expression, timeoutMs, options);
+  }
+  const { entry, reused } = getOrCreatePoolEntry(wsUrl, options);
+  if (reused) totalPoolReusedCalls += 1;
+  return new Promise((resolve, reject) => {
+    const reqId = entry.nextId++;
+    let settled = false;
+    const reqState = {
+      sent: false,
+      timer: null,
+      resolve: (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      },
+      reject: (err) => {
+        if (settled) return;
+        settled = true;
+        if (err && err.cdpDispatched === undefined) err.cdpDispatched = reqState.sent;
+        reject(err);
+      }
+    };
+    reqState.timer = setTimeout(() => {
+      entry.pending.delete(reqId);
+      refreshPoolIdleTimer(entry);
+      reqState.reject(new Error('CDP 请求超时'));
+    }, timeoutMs);
+    reqState.timer.unref?.();
+    entry.pending.set(reqId, reqState);
+    entry.openPromise
+      .then(() => {
+        if (settled || entry.closed) return;
+        reqState.sent = true;
+        entry.ws.send(JSON.stringify({
+          id: reqId,
+          method: 'Runtime.evaluate',
+          params: {
+            expression,
+            awaitPromise: true,
+            returnByValue: true
+          }
+        }));
+      })
+      .catch((err) => {
+        entry.pending.delete(reqId);
+        refreshPoolIdleTimer(entry);
+        reqState.reject(err);
+      });
   });
 }
 
@@ -226,7 +415,9 @@ async function evalInPickedTarget(requestedId, expression, timeoutMs = 4500, opt
     evalInTarget,
     evalInCdpTarget,
     pickCdpTarget,
-    evalInPickedTarget
+    evalInPickedTarget,
+    closeAllCdpSockets,
+    getPoolStats
   };
 }
 

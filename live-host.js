@@ -20,9 +20,10 @@ const {
   savePluginSettings,
   launchCliSession,
   detectAvailableTerminals,
-  pickTerminalExecutableDialog
+  pickTerminalExecutableDialog,
+  getCollectorCacheStats
 } = require('./meter-collector');
-const { searchTranscripts } = require('./meter-search');
+const { searchTranscripts, getSearchCacheStats } = require('./meter-search');
 const { getStateDir } = require('./asar-engine');
 const { safeReadJsonSync, safeWriteJsonSync } = require('./meter-storage');
 const {
@@ -33,6 +34,7 @@ const {
 } = require('./src/shared/sidebar-organization');
 const { startMobileRemoteServer, buildRemoteInfo, saveRemoteTunnelConfig, validateTailscaleCustomHost } = require('./mobile-remote');
 const { createMacosDockBadgeManager } = require('./macos-dock-badge');
+const { createMacosDockLauncherManager } = require('./macos-dock-launcher');
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1MB 传输体积上限
 const MAX_RECORD_CALLS = 500; // 单批次最大记录数
@@ -70,14 +72,44 @@ const ALLOWED_ROUTES = [
   '/dock-badge-test',
   '/dock-badge-open-ax',
   '/dock-badge-reveal-app',
+  '/dock-launcher-status',
+  '/dock-launcher-install',
+  '/dock-launcher-remove',
+  '/dock-launcher-reveal',
   '/search-transcripts',
   '/turn-stats',
   '/get-conversation-folders',
   '/save-conversation-folders',
   '/get-project-groups',
   '/save-project-groups',
-  '/get-project-catalog'
+  '/get-project-catalog',
+  '/debug-memory'
 ];
+
+function collectProcessMemoryDiagnostics(remoteHandle = null) {
+  const remoteDiag = typeof remoteHandle?.getMemoryDiagnostics === 'function'
+    ? remoteHandle.getMemoryDiagnostics()
+    : null;
+  if (remoteDiag && typeof remoteDiag === 'object') return remoteDiag;
+  const mem = process.memoryUsage();
+  const toMB = (b) => Number(((Number(b) || 0) / (1024 * 1024)).toFixed(2));
+  return {
+    ok: true,
+    pid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    memory: {
+      rssMB: toMB(mem.rss),
+      heapUsedMB: toMB(mem.heapUsed),
+      heapTotalMB: toMB(mem.heapTotal),
+      externalMB: toMB(mem.external),
+      arrayBuffersMB: toMB(mem.arrayBuffers)
+    },
+    caches: {
+      collector: typeof getCollectorCacheStats === 'function' ? getCollectorCacheStats() : null,
+      search: typeof getSearchCacheStats === 'function' ? getSearchCacheStats() : null
+    }
+  };
+}
 
 function readSuitePackageVersion() {
   try {
@@ -748,9 +780,18 @@ async function startEmbeddedLiveBridge(options = {}) {
   );
   const stamp = options.stampPath || path.join(getStateDir(), '.live-session.json');
   const writeStamp = options.writeStamp !== false;
+  const dockBadgeDisabled = Boolean(
+    options.disableDockBadge === true ||
+    process.env.AG_DISABLE_DOCK_BADGE === '1' ||
+    process.argv.includes('--no-dock-badge')
+  );
   let remoteHandle = null;
   let dockBadge = null;
-  if (options.disableDockBadge !== true) {
+  const dockLauncher = options.dockLauncherManager || createMacosDockLauncherManager({
+    appDir: __dirname,
+    ...(options.dockLauncherOptions && typeof options.dockLauncherOptions === 'object' ? options.dockLauncherOptions : {})
+  });
+  if (!dockBadgeDisabled) {
     try {
       const initialUiPrefs = getPluginSettings()?.uiPreferences || {};
       dockBadge = createMacosDockBadgeManager({
@@ -897,6 +938,11 @@ async function startEmbeddedLiveBridge(options = {}) {
         if (req.url === '/get-project-catalog') {
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: true, ...readDesktopProjectCatalogSummary() }));
+          return;
+        }
+        if (req.url === '/debug-memory') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(collectProcessMemoryDiagnostics(remoteHandle)));
           return;
         }
         if (req.url === '/launch-cli') {
@@ -1526,6 +1572,49 @@ async function startEmbeddedLiveBridge(options = {}) {
           res.end(JSON.stringify(result));
           return;
         }
+        if (req.url === '/dock-launcher-status') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(dockLauncher.getStatus()));
+          return;
+        }
+        if (req.url === '/dock-launcher-install') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          const result = await dockLauncher.installAndPin();
+          res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/dock-launcher-remove') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          const result = await dockLauncher.removeAndUninstall();
+          res.end(JSON.stringify(result));
+          return;
+        }
+        if (req.url === '/dock-launcher-reveal') {
+          if (!request || typeof request !== 'object' || Array.isArray(request)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: '请求体必须为 JSON 对象' }));
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json');
+          const result = await dockLauncher.revealLauncherApp();
+          res.end(JSON.stringify(result));
+          return;
+        }
         if (req.url === '/search-transcripts') {
           if (!request || typeof request !== 'object' || Array.isArray(request)) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -1790,6 +1879,7 @@ if (require.main === module) {
 
 module.exports = {
   startEmbeddedLiveBridge,
+  collectProcessMemoryDiagnostics,
   resolveSafeExternalUrl,
   resolveSafeEditablePath,
   resolveSafeLocalPath,

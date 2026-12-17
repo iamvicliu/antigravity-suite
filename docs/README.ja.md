@@ -40,6 +40,7 @@
 
 - **戻ると自動消去・承認は見逃さない**：ウィンドウに戻ると青バッジは消え、赤の承認バッジは対応するまで残ります（`⚙️` → `🌐 Language & Appearance` でバッジのみ表示にも変更可能）。
 - **独立署名ヘルパー（`macOS 13.0+`）**：専用署名アプリ **`AntigravityDockOverlay.app`** により、本体更新や再起動後もアクセシビリティ権限が失われません。初回は **`⚙️` → `🌐 Language & Appearance`** の **Grant Access** から「アクセシビリティ」で **`AntigravityDockOverlay`** を許可してください（一覧に出ない場合は下の **Reveal in Finder** で表示されたアイコンをそのままドラッグ、または **Copy App Path** でコピーして `⌘⇧G` で指定。既存の項目が効かなくなった場合は一度 `-` で削除して再追加すると数秒で有効になります）。**Test Alert** で 5 秒間プレビューできます。
+- **ワンクリック Dock 拡張ランチャー（本体改変なし）**：**`⚙️` → `🌐 Language & Appearance`** の **macOS Dock Enhanced Launcher** から、紫バッジ付き `Antigravity 增强启动器.app` の Dock 固定・更新・Finder 表示・削除（`~/Applications` 内の `.app` も同時削除）をワンクリックで操作できます（CLI `ag-context-meter install-launcher` にも対応）。
 
 ### 3. 📱 スマホ / PC 超高速リモート操作（公式より圧倒的に高速）
 

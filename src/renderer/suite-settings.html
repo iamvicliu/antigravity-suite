@@ -125,6 +125,22 @@
           </div>
         </div>
 
+        <div id="settings-card-dock-launcher" class="settings-card-box">
+          <div class="settings-card-hdr">
+            <span class="settings-card-title">macOS 程序坞增强启动器</span>
+            <div class="settings-card-hdr-actions">
+              <button id="btn-dock-launcher-install" class="switch-pill-btn dock-launcher-primary-btn" type="button" title="生成带紫色闪电角标的独立启动器并固定到 macOS 程序坞（紧邻 Antigravity 右侧）">⚡ 一键添加到程序坞</button>
+              <button id="btn-dock-launcher-reveal" class="switch-pill-btn" type="button" hidden title="在访达（Finder）中定位 Antigravity 增强启动器.app">在访达中定位</button>
+              <button id="btn-dock-launcher-remove" class="switch-pill-btn" type="button" hidden title="从程序坞移出启动图标，并同步删除 ~/Applications/Antigravity 增强启动器.app">移出程序坞</button>
+            </div>
+          </div>
+          <div id="dock-launcher-status-note" class="settings-status-note">正在检查 macOS 程序坞增强启动器状态…</div>
+          <div class="dock-launcher-meta-list">
+            <div class="dock-launcher-meta-item">图标样式：沿用 Antigravity 图标 + 右下角紫色闪电徽章，便于与原版图标区分</div>
+            <div class="dock-launcher-meta-item">点击行为：未运行时带调试端口启动 · 无端口时弹窗重启 · 运行中时一键热重启插件（移出程序坞时会同步删除 ~/Applications 启动器应用）</div>
+          </div>
+        </div>
+
         <div id="settings-card-context-display" class="settings-card-box">
           <div class="settings-card-hdr">
             <span class="settings-card-title">上下文与指标精简显示</span>

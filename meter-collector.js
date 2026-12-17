@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const http = require('http');
 const https = require('https');
 const { fileURLToPath } = require('url');
 const { spawn, spawnSync } = require('child_process');
@@ -353,8 +354,11 @@ function sanitizeCascadeModelConfig(c) {
   };
 }
 
-const FILES_CACHE_MAX_ENTRIES = 512;
-const CONVERSATIONS_CACHE_MAX_ENTRIES = 32;
+const FILES_CACHE_MAX_ENTRIES = 128;
+const CONVERSATIONS_CACHE_MAX_ENTRIES = 8;
+const TRANSCRIPT_FILE_CACHE_MAX_ENTRIES = 16;
+const COLD_TRANSCRIPT_SUMMARY_MAX_ENTRIES = 2000;
+const COLD_TRANSCRIPT_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_LOCAL_RESPONSE_BYTES = 256 * 1024 * 1024;
 const filesCache = new Map();
 const conversations = new Map();
@@ -403,7 +407,7 @@ function request(origin, method, body, token, signal = null, reqOptions = {}) {
       ...(signal ? { signal } : {})
     };
     if (!isHttp) reqOpts.rejectUnauthorized = false;
-    const req = (isHttp ? require('http') : https).request(url, reqOpts, response => {
+    const req = (isHttp ? http : https).request(url, reqOpts, response => {
       const chunks = [];
       let size = 0;
       response.on('error', fail);
@@ -1095,7 +1099,7 @@ function resolveCollectorContextLimits(modelStr, modelId, mergedConfigs, capabil
 }
 
 async function collect(origin, id, options = {}) {
-  if (!/^https?:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f\d-]{36}$/i.test(id)) throw new Error('无效本机会话');
+  if (!isValidLocalLoopbackOrigin(origin) || !STRICT_UUID_RE.test(String(id || ''))) throw new Error('无效本机会话');
   const key = `${origin}/${id}`;
   const supersede = options.supersedePrevious === true;
   const mySeq = supersede ? (++collectSeqCounter) : 0;
@@ -3951,6 +3955,7 @@ let cachedTokenHistoryScope = '';
 let currentScanSequence = 0;
 const TRANSCRIPT_SKIP_DIRS = new Set(['steps', 'tasks', 'scratch', 'media', 'artifacts', 'node_modules', '.git', '__pycache__']);
 const transcriptFileCache = new Map();
+const coldTranscriptSummaryCache = new Map();
 
 function parseEventDurSec(rawDur) {
   if (rawDur == null) return null;
@@ -4191,6 +4196,8 @@ function loadIncrementalTranscriptRecords(jobPath, st, cacheMap = transcriptFile
   const cachedFile = cacheMap.get(jobPath);
   const sameIno = st.ino == null || cachedFile?.ino == null || cachedFile.ino === st.ino;
   if (cachedFile && cachedFile.size === st.size && cachedFile.mtimeMs === st.mtimeMs && sameIno) {
+    cacheMap.delete(jobPath);
+    cacheMap.set(jobPath, cachedFile);
     return { records: cachedFile.records, mode: 'cache-hit', bytesRead: 0, cachedEntry: cachedFile };
   }
 
@@ -4321,9 +4328,11 @@ function loadIncrementalTranscriptRecords(jobPath, st, cacheMap = transcriptFile
     }
   }
 
-  if (cacheMap.size > 1000 && !cacheMap.has(jobPath)) {
+  if (cacheMap.has(jobPath)) cacheMap.delete(jobPath);
+  while (cacheMap.size >= TRANSCRIPT_FILE_CACHE_MAX_ENTRIES) {
     const oldestKey = cacheMap.keys().next().value;
-    if (oldestKey) cacheMap.delete(oldestKey);
+    if (oldestKey !== undefined) cacheMap.delete(oldestKey);
+    else break;
   }
   const cacheEntry = {
     size: st.size,
@@ -4400,7 +4409,7 @@ let historyWorkerScriptPath = __filename;
 let historyWorkerIdleTimer = null;
 let historyWorkerReqId = 1;
 const historyWorkerPending = new Map();
-const HISTORY_WORKER_IDLE_MS = 300000;
+const HISTORY_WORKER_IDLE_MS = 15000;
 const DEFAULT_HISTORY_WORKER_TIMEOUT_MS = 45000;
 
 function clearAllHistoryWorkerPending(targetWorker = null, errReason = null) {
@@ -4767,6 +4776,52 @@ async function collectTokenHistoryCoreAsync(options = {}, extraContext = {}) {
   const seenEvents = new Set();
   const recentRequests = [];
 
+  const nowColdCheckMs = Date.now();
+  const canUseColdSummaryCache = !options.fs && !isFsMonkeyPatched();
+
+  const buildColdTranscriptSummary = (jobPath, st, sourceName) => {
+    const incRes = loadIncrementalTranscriptRecords(jobPath, st, new Map());
+    const fileRecords = incRes.records || [];
+    const dateKeysSet = new Set();
+    const tokenEvents = [];
+    for (let rIdx = 0; rIdx < fileRecords.length; rIdx++) {
+      const rec = fileRecords[rIdx];
+      const parsedDate = new Date(rec.created_at);
+      if (Number.isNaN(parsedDate.getTime())) continue;
+      const dateKey = formatLocalDateKey(parsedDate);
+      dateKeysSet.add(dateKey);
+      if (!rec.tot || !rec.eventId) continue;
+      tokenEvents.push({
+        eventId: rec.eventId,
+        cascadeId: rec.cascadeId,
+        stepIndex: rec.stepIndex,
+        requestedModel: rec.requestedModel,
+        model: rec.model,
+        modelExactId: rec.modelExactId,
+        modelLabel: rec.modelLabel,
+        ttftSec: rec.ttftSec,
+        streamingSec: rec.streamingSec,
+        error: rec.error,
+        inp: rec.inp,
+        outp: rec.outp,
+        cap: rec.cap,
+        thinking: rec.thinking,
+        tot: rec.tot,
+        created_at: rec.created_at,
+        dateKey,
+        timestamp: parsedDate.getTime()
+      });
+    }
+    return {
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      ino: st.ino ?? null,
+      source: sourceName,
+      dateKeys: Array.from(dateKeysSet),
+      tokenEvents
+    };
+  };
+
   for (let jIdx = 0; jIdx < transcriptJobs.length; jIdx++) {
     const job = transcriptJobs[jIdx];
     if (jIdx > 0 && jIdx % 15 === 0) {
@@ -4774,6 +4829,65 @@ async function collectTokenHistoryCoreAsync(options = {}, extraContext = {}) {
     }
     try {
       const st = fs.statSync(job.path);
+      const isColdFile = canUseColdSummaryCache && Number.isFinite(st.mtimeMs) && (nowColdCheckMs - st.mtimeMs) > COLD_TRANSCRIPT_AGE_MS;
+      if (isColdFile) {
+        let coldEntry = coldTranscriptSummaryCache.get(job.path);
+        const sameIno = st.ino == null || coldEntry?.ino == null || coldEntry.ino === st.ino;
+        if (!coldEntry || coldEntry.size !== st.size || coldEntry.mtimeMs !== st.mtimeMs || !sameIno || coldEntry.source !== job.source) {
+          coldEntry = buildColdTranscriptSummary(job.path, st, job.source);
+          setBoundedMap(coldTranscriptSummaryCache, job.path, coldEntry, COLD_TRANSCRIPT_SUMMARY_MAX_ENTRIES);
+        } else {
+          coldTranscriptSummaryCache.delete(job.path);
+          coldTranscriptSummaryCache.set(job.path, coldEntry);
+        }
+        for (const dk of coldEntry.dateKeys) {
+          registerDate(dk);
+        }
+        for (const ev of coldEntry.tokenEvents) {
+          if (seenEvents.has(ev.eventId)) continue;
+          seenEvents.add(ev.eventId);
+
+          const srcMap = scannedBySource[job.source] || scannedBySource.desktop;
+          if (!srcMap[ev.dateKey]) {
+            srcMap[ev.dateKey] = { total: 0, input: 0, output: 0, cache: 0, steps: 0 };
+          }
+          srcMap[ev.dateKey].total += ev.tot;
+          srcMap[ev.dateKey].input += ev.inp;
+          srcMap[ev.dateKey].output += ev.outp;
+          srcMap[ev.dateKey].cache += ev.cap;
+          srcMap[ev.dateKey].steps += 1;
+
+          const modelKey = normalizeModelId(ev.model);
+          const reqObj = {
+            callId: ev.eventId,
+            source: job.source,
+            cascadeId: ev.cascadeId,
+            stepIndex: ev.stepIndex,
+            model: ev.model,
+            modelKey,
+            inputTokens: ev.inp,
+            cacheTokens: ev.cap,
+            cacheReadTokens: ev.cap,
+            outputTokens: ev.outp,
+            thinkingTokens: ev.thinking,
+            totalTokens: ev.tot,
+            status: 'final',
+            isEstimated: false,
+            date: ev.dateKey,
+            dateSource: 'transcript',
+            dateIsProvisional: false,
+            created_at: ev.created_at || null,
+            timestamp: ev.timestamp
+          };
+          const costCalc = calculateRequestApiCost(reqObj);
+          reqObj.isPriced = costCalc.isPriced;
+          reqObj.costUSD = costCalc.costUSD ?? 0;
+
+          recentRequests.push(reqObj);
+        }
+        continue;
+      }
+
       const incRes = loadIncrementalTranscriptRecords(job.path, st, transcriptFileCache);
       const fileRecords = incRes.records || [];
 
@@ -7628,6 +7742,23 @@ async function collectTurnStats(origin, id, options = {}) {
   return fullResult;
 }
 
+function getCollectorCacheStats() {
+  return {
+    filesCacheSize: filesCache.size,
+    filesCacheMax: FILES_CACHE_MAX_ENTRIES,
+    conversationsCacheSize: conversations.size,
+    conversationsCacheMax: CONVERSATIONS_CACHE_MAX_ENTRIES,
+    transcriptFileCacheSize: transcriptFileCache.size,
+    transcriptFileCacheMax: TRANSCRIPT_FILE_CACHE_MAX_ENTRIES,
+    coldTranscriptSummarySize: coldTranscriptSummaryCache.size,
+    coldTranscriptSummaryMax: COLD_TRANSCRIPT_SUMMARY_MAX_ENTRIES,
+    turnStatsCacheSize: turnStatsCache.size,
+    turnStatsCacheMax: TURN_STATS_CACHE_MAX,
+    historyWorkerAlive: Boolean(historyWorkerInstance),
+    historyWorkerIdleMs: HISTORY_WORKER_IDLE_MS
+  };
+}
+
 module.exports = {
   sanitizeCascadeModelConfig,
   parseAvailableModelsResponse,
@@ -7694,6 +7825,7 @@ module.exports = {
   OFFICIAL_RELEASES_ATOM,
   OFFICIAL_RELEASES_LATEST,
   OFFICIAL_RELEASES_WEB_BASE,
+  getCollectorCacheStats,
   resolveNodeRuntime,
   OFFICIAL_REPO
 };
