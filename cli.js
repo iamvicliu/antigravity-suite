@@ -283,7 +283,8 @@ async function main() {
       cwd: __dirname,
       encoding: 'utf8',
       timeout,
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
     }).trim();
     const dirty = runGit(['status', '--porcelain', '--untracked-files=no'], 3000);
     if (dirty) {
@@ -362,4 +363,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { cmdStatus, cmdCheck };
+module.exports = { cmdStatus, cmdCheck, queryLiveWindow, ensureLiveBridgeIfNeeded };

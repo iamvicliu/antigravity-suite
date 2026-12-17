@@ -209,6 +209,30 @@
         return 'both';
     }
 
+    function isPulseCapsuleEnabled() {
+        try {
+            const attrVal = typeof document !== 'undefined'
+                ? document.documentElement?.getAttribute?.('data-ag-show-pulse-capsule')
+                : null;
+            if (attrVal === 'false') return false;
+            if (attrVal === 'true') return true;
+        } catch (e) {}
+        try {
+            const rawFlags = localStorage.getItem('ag_suite_feature_flags');
+            if (rawFlags) {
+                const parsed = JSON.parse(rawFlags);
+                if (typeof parsed?.showPulseCapsule === 'boolean') return parsed.showPulseCapsule;
+            }
+        } catch (e) {}
+        try {
+            const cfgVal = typeof window !== 'undefined'
+                ? window.__AGContextMeterSettings?.uiPreferences?.featureFlags?.showPulseCapsule
+                : undefined;
+            if (typeof cfgVal === 'boolean') return cfgVal;
+        } catch (e) {}
+        return true;
+    }
+
     async function triggerCapsuleCompactAction(ev, triggerBtn) {
         const enhancer = typeof window !== 'undefined' ? window.__AGEnhancer : null;
         if (enhancer && typeof enhancer.triggerCompact === 'function') {
@@ -2680,13 +2704,14 @@
         const warnTextColor = light ? '#b45309' : MORANDI_3A.yellow;
         const dangerTextColor = light ? '#dc2626' : MORANDI_3A.red;
         const alertState = resolveCacheAlertState(usageData);
+        const capsuleEnabled = isPulseCapsuleEnabled();
         const displayMode = getContextDisplayMode();
         const isHighWaterPct = Number(usageData?.usagePercent || 0) >= 85;
         const isAlertActive = Boolean(alertState.isCacheDrop || alertState.isCliff328k || alertState.isWarn240k || isHighWaterPct);
         const alertKind = alertState.isCacheDrop
             ? 'drop'
             : (alertState.isCliff328k ? 'cliff' : (isAlertActive ? 'warn' : 'none'));
-        const calmHidden = displayMode === 'topbar' && !isAlertActive;
+        const calmHidden = !capsuleEnabled || (displayMode === 'topbar' && !isAlertActive);
 
         capsuleBtn.setAttribute('data-agy-display-mode', displayMode);
         capsuleBtn.setAttribute('data-agy-alert-state', alertKind);
@@ -2715,7 +2740,7 @@
         if (compactBtn) {
             compactBtn.setAttribute('data-ag-theme', light ? 'light' : 'dark');
             compactBtn.setAttribute('data-alert-kind', alertKind);
-            if (isAlertActive) {
+            if (capsuleEnabled && isAlertActive) {
                 compactBtn.hidden = false;
                 compactBtn.style.display = 'inline-flex';
                 const compactLabel = isEn ? '⚡ /compact' : '⚡ 一键压缩';
@@ -2727,6 +2752,9 @@
                 compactBtn.hidden = true;
                 compactBtn.style.display = 'none';
             }
+        }
+        if (calmHidden) {
+            return;
         }
         const color = getEffectiveCapsuleColor(usageData, capsuleBtn);
         const remainPct = Math.max(0, Math.min(100, 100 - usageData.usagePercent));
