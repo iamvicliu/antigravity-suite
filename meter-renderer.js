@@ -2738,6 +2738,9 @@
       grid-template-columns:repeat(2,minmax(0,1fr));
       gap:6px;
     }
+    .settings-feature-grid > .settings-feature-item:nth-last-child(1):nth-child(odd){
+      grid-column:1 / -1;
+    }
     .settings-feature-item{
       display:flex;
       align-items:center;
@@ -4649,16 +4652,16 @@
             <span class="settings-card-title">上下文与指标精简显示</span>
             <button id="btn-reset-context-display" class="switch-pill-btn" type="button" title="恢复上下文显示与指标默认设置">恢复默认</button>
           </div>
-          <div class="settings-card-desc">默认同时保留右上角进度环、顶栏推理速度、输入框底部脉冲胶囊与 API 参考估算费用；需要极简界面时，可随时切换仅顶栏显示或按需隐藏。</div>
+          <div class="settings-card-desc">默认同时保留右上角进度环、顶栏推理速度、输入框底部状态胶囊与 API 参考估算费用；需要极简界面时，可随时切换仅顶栏显示或按需隐藏。</div>
           <div class="settings-pref-list">
             <div class="settings-pref-row">
               <div class="settings-pref-meta">
                 <span class="settings-pref-name">上下文显示位置</span>
-                <span class="settings-pref-desc">切至「右上角顶栏」时底部胶囊平时自动收起，仅在满 240K 或缓存失效时浮现预警与一键 /compact 入口</span>
+                <span class="settings-pref-desc">切至「右上角顶栏」时底部状态胶囊平时自动收起，仅在满 240K 或缓存失效时浮现预警与一键 /compact 入口</span>
               </div>
               <div class="source-switch-bar" role="group" aria-label="上下文显示位置">
                 <button id="set-ctx-pos-topbar" class="switch-pill-btn" type="button" data-ctx-pos="topbar">右上角顶栏</button>
-                <button id="set-ctx-pos-footer" class="switch-pill-btn" type="button" data-ctx-pos="footer">输入框底部胶囊</button>
+                <button id="set-ctx-pos-footer" class="switch-pill-btn" type="button" data-ctx-pos="footer">输入框底部状态胶囊</button>
                 <button id="set-ctx-pos-both" class="switch-pill-btn active" type="button" data-ctx-pos="both">同时显示（默认）</button>
               </div>
             </div>
@@ -4717,6 +4720,10 @@
             <label class="settings-feature-item">
               <span class="settings-feature-name">左侧：对话文件夹</span>
               <input id="set-feat-folders" type="checkbox" class="settings-checkbox" />
+            </label>
+            <label class="settings-feature-item">
+              <span class="settings-feature-name">输入框底部状态胶囊（关闭后彻底隐藏）</span>
+              <input id="set-feat-pulse-capsule" type="checkbox" class="settings-checkbox" checked />
             </label>
           </div>
         </div>
@@ -13146,11 +13153,11 @@ function shouldShowApiRefCost() {
     '语言与明暗外观': 'Language & Appearance',
     '上下文与指标精简显示': 'Context & Metric Display',
     '恢复上下文显示与指标默认设置': 'Restore default context display & metric settings',
-    '默认同时保留右上角进度环、顶栏推理速度、输入框底部脉冲胶囊与 API 参考估算费用；需要极简界面时，可随时切换仅顶栏显示或按需隐藏。': 'Shows the topbar context ring, inline streaming speed, composer capsule, and API reference cost estimates by default; switch to Topbar-only mode or toggle items off anytime for a minimal UI.',
+    '默认同时保留右上角进度环、顶栏推理速度、输入框底部状态胶囊与 API 参考估算费用；需要极简界面时，可随时切换仅顶栏显示或按需隐藏。': 'Shows the topbar context ring, inline streaming speed, composer status capsule, and API reference cost estimates by default; switch to Topbar-only mode or toggle items off anytime for a minimal UI.',
     '上下文显示位置': 'Context Display Position',
-    '切至「右上角顶栏」时底部胶囊平时自动收起，仅在满 240K 或缓存失效时浮现预警与一键 /compact 入口': 'When set to Topbar, the bottom capsule stays tucked away until context hits 240K+ or cache expires, surfacing a compact alert and one-click /compact',
+    '切至「右上角顶栏」时底部状态胶囊平时自动收起，仅在满 240K 或缓存失效时浮现预警与一键 /compact 入口': 'When set to Topbar, the bottom status capsule stays tucked away until context hits 240K+ or cache expires, surfacing a compact alert and one-click /compact',
     '右上角顶栏': 'Topbar Only',
-    '输入框底部胶囊': 'Composer Capsule',
+    '输入框底部状态胶囊': 'Composer Status Capsule',
     '同时显示（默认）': 'Show Both (Default)',
     '顶栏常驻显示流式生成速度 (tok/s)': 'Always Show Streaming Speed in Topbar (tok/s)',
     '关闭时隐藏顶栏内联 tok/s 徽章，点击上下文圆环仍可在详情面板查看完整输出速度与首字延迟': 'Hides the inline tok/s badge in the topbar; full speed and TTFT metrics remain available inside the context detail panel',
@@ -13287,6 +13294,9 @@ function shouldShowApiRefCost() {
     '顶部：模型配额胶囊': 'Topbar: Quota Badge',
     '顶部：手机远程入口': 'Topbar: Remote Badge',
     '输入框快捷操作栏': 'Composer Quick Bar',
+    '输入框底部状态胶囊（关闭后彻底隐藏）': 'Composer Status Capsule (Hide Completely When Off)',
+    '左侧：项目分组管理': 'Sidebar: Project Groups',
+    '左侧：对话文件夹': 'Sidebar: Conversation Folders',
     '对话右侧悬浮导航': 'Chat Navigation Float',
     '左侧：自定义文件夹': 'Sidebar: Custom Folders',
     '当前会话上下文': 'Session Context',
@@ -13681,6 +13691,7 @@ function shouldShowApiRefCost() {
     showTopbarQuota: true,
     showTopbarRemote: true,
     showQuickBar: true,
+    showPulseCapsule: true,
     showChatNav: true,
     showProjectGroups: false,
     showSidebarFolders: false
@@ -14432,6 +14443,9 @@ function shouldShowApiRefCost() {
         }
       }
     }
+    if (suiteFeatureFlags.showPulseCapsule === false && normalizeContextDisplayMode(suiteEnhancerPrefs.contextDisplayMode) !== 'topbar') {
+      suiteEnhancerPrefs.contextDisplayMode = 'topbar';
+    }
   } catch {}
 
   function isRealShadowDomTree() {
@@ -14570,6 +14584,7 @@ function shouldShowApiRefCost() {
         document.documentElement.setAttribute('data-ag-suite-locale', activeLocale);
         document.documentElement.setAttribute('data-ag-hans-lang', hansLangVal);
         document.documentElement.setAttribute('data-ag-context-display-mode', activeCtxPos);
+        document.documentElement.setAttribute('data-ag-show-pulse-capsule', suiteFeatureFlags.showPulseCapsule !== false ? 'true' : 'false');
       }
     } catch {}
     try {
@@ -15109,6 +15124,10 @@ function shouldShowApiRefCost() {
       if (partialPrefs.contextDisplayMode !== undefined) {
         suiteEnhancerPrefs.contextDisplayMode = normalizeContextDisplayMode(partialPrefs.contextDisplayMode);
         savePayload.contextDisplayMode = suiteEnhancerPrefs.contextDisplayMode;
+        if ((suiteEnhancerPrefs.contextDisplayMode === 'footer' || suiteEnhancerPrefs.contextDisplayMode === 'both') && suiteFeatureFlags.showPulseCapsule === false) {
+          suiteFeatureFlags.showPulseCapsule = true;
+          savePayload.featureFlags = { ...suiteFeatureFlags };
+        }
       }
       if (typeof partialPrefs.showTopbarSpeed === 'boolean') {
         suiteEnhancerPrefs.showTopbarSpeed = partialPrefs.showTopbarSpeed;
@@ -15120,6 +15139,7 @@ function shouldShowApiRefCost() {
       }
     }
     syncContextDisplayControls();
+    syncFeatureFlagControls();
     applySuiteFeatureFlags();
     dispatchSuitePrefsChanged();
     if (opts.syncHost !== false && Object.keys(savePayload).length > 0) {
@@ -15166,6 +15186,7 @@ function shouldShowApiRefCost() {
       ['set-feat-quota', 'showTopbarQuota'],
       ['set-feat-remote', 'showTopbarRemote'],
       ['set-feat-quickbar', 'showQuickBar'],
+      ['set-feat-pulse-capsule', 'showPulseCapsule'],
       ['set-feat-chatnav', 'showChatNav'],
       ['set-feat-proj-groups', 'showProjectGroups'],
       ['set-feat-folders', 'showSidebarFolders']
@@ -15191,6 +15212,9 @@ function shouldShowApiRefCost() {
           suiteFeatureFlags[k] = partialFlags[k];
         }
       }
+      if (partialFlags.showPulseCapsule === false && normalizeContextDisplayMode(suiteEnhancerPrefs.contextDisplayMode) !== 'topbar') {
+        suiteEnhancerPrefs.contextDisplayMode = 'topbar';
+      }
     }
     syncContextDisplayControls();
     syncFeatureFlagControls();
@@ -15199,6 +15223,7 @@ function shouldShowApiRefCost() {
     if (opts.syncHost !== false) {
       await saveSuiteUiPrefs({
         featureFlags: { ...suiteFeatureFlags },
+        contextDisplayMode: normalizeContextDisplayMode(suiteEnhancerPrefs.contextDisplayMode),
         enableProjectGroups: Boolean(suiteFeatureFlags.showProjectGroups),
         enableConversationFolders: Boolean(suiteFeatureFlags.showSidebarFolders)
       });
@@ -16008,6 +16033,9 @@ function shouldShowApiRefCost() {
         if (typeof uiPrefs.featureFlags[k] === 'boolean') {
           suiteFeatureFlags[k] = uiPrefs.featureFlags[k];
         }
+      }
+      if (suiteFeatureFlags.showPulseCapsule === false && normalizeContextDisplayMode(suiteEnhancerPrefs.contextDisplayMode) !== 'topbar') {
+        suiteEnhancerPrefs.contextDisplayMode = 'topbar';
       }
       if (!uiPrefs.quickPool && !localStorage?.getItem?.('ag_suite_quick_pool')) {
         if (typeof uiPrefs.featureFlags.showQuickCopyId === 'boolean') {
@@ -18083,6 +18111,7 @@ function shouldShowApiRefCost() {
     ['set-feat-quota', 'showTopbarQuota'],
     ['set-feat-remote', 'showTopbarRemote'],
     ['set-feat-quickbar', 'showQuickBar'],
+    ['set-feat-pulse-capsule', 'showPulseCapsule'],
     ['set-feat-chatnav', 'showChatNav'],
     ['set-feat-proj-groups', 'showProjectGroups'],
     ['set-feat-folders', 'showSidebarFolders']

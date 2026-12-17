@@ -2,7 +2,7 @@
 
 **简体中文** · [English](docs/README.en.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Español](docs/README.es.md)
 
-> **让 macOS 版 Google Antigravity 更顺手：全中文界面、切屏不漏提醒、手机极速遥控与点选卡片、长对话防卡死。**
+> **让 macOS / Windows 版 Google Antigravity 更顺手：全中文界面、切屏不漏提醒、手机极速遥控与点选卡片、长对话防卡死。**
 > **纯运行时加载，绝不修改官方安装包与系统签名，不影响官方升级，随时一键关闭或还原。**
 
 <p align="center">
@@ -100,7 +100,7 @@
 
 ## 二、1 分钟安装（二选一）
 
-适用于 **macOS + Google Antigravity（兼容 `2.32.x ～ 2.39+`）**。
+适用于 **macOS / Windows + Google Antigravity（兼容 `2.32.x ～ 2.41+`）**（注：macOS Dock 未读角标为 macOS 专属）。
 
 ### 方式 1：复制一句话发给你的 AI 助手（最省心）
 
@@ -108,15 +108,16 @@
 
 ```text
 请帮我安装并配置 https://github.com/iamvicliu/antigravity-suite 这套 Antigravity 增强套件。
-请克隆到 ~/.local/share/antigravity-suite，并严格按照仓库 README.md 中折叠的「AI Agent 自动安装执行规范」完成环境检查、安装与开启随客户端自启。
-完成后运行 ~/.local/bin/ag-context-meter status 向我汇报各项状态，并简单告诉我日常怎么开关和卸载。
+请自动识别当前系统（macOS 或 Windows），并严格按照仓库 README.md 中折叠的「AI Agent 自动安装执行规范」完成环境检查、克隆安装与开启随客户端自启。
+完成后检查各项状态并向我汇报，同时简单告诉我日常怎么开关和卸载。
 ```
 
 <details>
 <summary>📋 展开查看：AI Agent 自动安装执行规范（人类用户无需阅读）</summary>
 
-请按序执行以下 4 步，并用通俗中文汇报结果：
+请先判断当前操作系统（macOS / Windows），再按对应分支顺序执行，并用通俗中文汇报结果：
 
+#### macOS 分支
 1. **只读预检**：检查 `node -v >= v22.4.0`；探测 Antigravity 调试端口（`~/Library/Application Support/Antigravity/DevToolsActivePort` 或 `lsof -nP -a -c Antigravity -iTCP -sTCP:LISTEN`），如未开启（`2.33.0+` 默认关闭）则提醒用户装完执行 `ag-context-meter restart` 或 `⌘Q` 重开。
 2. **下载仓库**：
    ```bash
@@ -129,9 +130,23 @@
    ```
 4. **验收状态**：运行 `~/.local/bin/ag-context-meter status` 确认各项生效，并提示用户将 `~/.local/bin` 加入 `~/.zshrc` 的 `PATH`。
 
+#### Windows 分支
+1. **只读预检**：检查 `git` 与 `node -v >= v22.4.0`（若未装 Node.js，内置无黑框启动器会自动借用 Antigravity 自带 Electron 运行时兜底）。
+2. **下载仓库**：
+   ```powershell
+   git clone https://github.com/iamvicliu/antigravity-suite.git "$env:USERPROFILE\.local\share\antigravity-suite"
+   ```
+3. **运行 Windows 一步到位安装脚本**（自动备份并把桌面/开始菜单/任务栏的 Antigravity 快捷方式切换为无黑框合并启动，保留原版图标，使用 `--remote-debugging-port=0` 动态空闲端口防止官方自动更新重启时抢端口；默认同时注册登录自启后台守望 `AntigravitySuiteWatch`，无管理员权限时自动降级到当前用户 Startup 目录；可选 `-NoAuto` / `-NoRemote`）：
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\antigravity-suite\scripts\setup-windows-cdp.ps1"
+   ```
+4. **验收状态**（不要强杀当前 Antigravity 窗口）：运行 `node "$env:USERPROFILE\.local\share\antigravity-suite\cli.js" check` 与 `node "$env:USERPROFILE\.local\share\antigravity-suite\scripts\windows-launcher.js" watch-status` 汇报结果；若当前窗口未带调试端口，提醒用户**彻底退出后直接点桌面或开始菜单原图标重开**即可一步到位生效。
+
 </details>
 
-### 方式 2：终端手动 3 步安装
+### 方式 2：终端手动安装（macOS / Windows）
+
+#### macOS 手动 3 步安装
 
 前置环境：已安装 **Node.js `22.4.0+`**（没装可运行 `brew install node@22`，常见 Node 版本管理器均兼容）。
 
@@ -158,6 +173,38 @@ ag-context-meter status
 
 看到 **「中文汉化：✅ 已生效」** 且右上角出现 **`📱 远程`** 和 **`⚙️`** 就装好了。如果界面暂时没变，**按 `⌘Q` 彻底退出再重开一次 Antigravity**（或运行 `ag-context-meter restart`）即可。
 
+<details>
+<summary>🪟 展开查看：Windows 手动 2 步安装与一键卸载（无黑框一步到位）</summary>
+
+前置环境：建议安装 **Node.js `22.4.0+`**（未安装时无黑框启动器也会自动借用 Antigravity 内置运行时兜底）。
+
+**第 1 步：在 PowerShell 下载并配置一步到位启动**
+
+```powershell
+git clone https://github.com/iamvicliu/antigravity-suite.git "$env:USERPROFILE\.local\share\antigravity-suite"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\antigravity-suite\scripts\setup-windows-cdp.ps1"
+```
+
+- 脚本会自动备份并切换桌面 / 开始菜单 / 任务栏的 Antigravity 快捷方式（保留原图标），以后**直接点原图标即可自动带 `--remote-debugging-port=0` 启动并热加载，全程无黑框**。
+- 同时会注册登录自启轻量守望（官方自动升级重启后自动恢复加载），无管理员权限时自动降级到用户 Startup 目录；不想开后台守望可追加 `-NoAuto`，不想开远程端口可追加 `-NoRemote`。
+
+**第 2 步：彻底退出后点原图标重开即可生效**
+
+新开终端可直接运行 `ag-context-meter status` / `auto-off` / `auto-on` / `watch-status` / `update`。
+
+**Windows 一键还原与卸载：**
+
+```powershell
+# 第 1 步：还原快捷方式、关闭后台守望并移除安装目录
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\antigravity-suite\scripts\setup-windows-cdp.ps1" -Uninstall
+Remove-Item -Recurse -Force "$env:USERPROFILE\.local\share\antigravity-suite"
+
+# 第 2 步（可选）：同时清空本机缓存与个人设置
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\AntigravityContextMeter"
+```
+
+</details>
+
 ---
 
 ## 三、日常开关与卸载
@@ -175,6 +222,8 @@ ag-context-meter status
 
 ### 怎么彻底卸载？（2 步清干净，不影响官方软件）
 
+#### macOS 卸载
+
 ```bash
 # 第 1 步：关闭自动加载并移除本工具文件
 ~/.local/bin/ag-context-meter auto-off 2>/dev/null || true
@@ -188,6 +237,17 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 ```
 
 *(如曾开启 Dock 提醒，顺手在系统设置「隐私与安全性 → 辅助功能」里取消勾选 `AntigravityDockOverlay` 即可。)*
+
+#### Windows 卸载
+
+```powershell
+# 第 1 步：一键还原桌面/开始菜单/任务栏快捷方式、关闭后台守望并删除安装目录
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\antigravity-suite\scripts\setup-windows-cdp.ps1" -Uninstall
+Remove-Item -Recurse -Force "$env:USERPROFILE\.local\share\antigravity-suite"
+
+# 第 2 步（可选）：同时清空本地缓存与个人设置
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\AntigravityContextMeter"
+```
 
 ---
 
@@ -225,7 +285,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
   - `ag-context-meter upstreams`（与 [`scripts/upstreams.json`](scripts/upstreams.json) 比对上游参考仓库）
 - **开发者快捷工具**：
   - **一键开终端与代理设置**：点击右上角 `>_ CLI` 自动识别常用 macOS 终端打开 `agy`，并在 **`⚙️` → `🧰 终端与网络`** 配置命令行与更新检查使用的本地代理地址。
-- **Windows / Linux 手动用法**：自动挂载与 Dock 提醒为 macOS 专属；Windows / Linux 用户安装 Node.js `22.4.0+` 并以 `--remote-debugging-port=9222` 启动 Antigravity 后，在仓库目录运行 `node cli.js live` 加载、运行 `node cli.js dispose` 卸载。
+- **Windows / Linux 说明**：Windows 推荐使用 [`scripts/setup-windows-cdp.ps1`](scripts/setup-windows-cdp.ps1) 配置无黑框一步到位启动器与可选后台守望（采用 `--remote-debugging-port=0` 动态端口，避免自动升级重启时抢端口）；Linux（或 Windows 手动调试）用户安装 Node.js `22.4.0+` 并以 `--remote-debugging-port=0` 启动 Antigravity 后，在仓库目录运行 `node cli.js live` 加载、运行 `node cli.js dispose` 卸载。
 
 </details>
 

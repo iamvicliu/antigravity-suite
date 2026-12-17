@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · **Español**
 
-> **Mejora Google Antigravity en macOS: interfaz bilingüe al instante, alertas en el Dock al cambiar de ventana, control remoto ultrarrápido con tarjetas de preguntas y permisos, y compactación preventiva sin congelamientos.**
+> **Mejora Google Antigravity en macOS y Windows: interfaz bilingüe al instante, alertas en el Dock al cambiar de ventana, control remoto ultrarrápido con tarjetas de preguntas y permisos, y compactación preventiva sin congelamientos.**
 > **Se carga solo en memoria en tiempo de ejecución — nunca altera el paquete oficial ni las firmas de Apple, resiste actualizaciones oficiales y se desactiva al instante.**
 
 <p align="center">
@@ -99,7 +99,7 @@ Acceso rápido: [Funciones clave](#funciones-clave) · [Instalación en 1 minuto
 
 ## Instalación en 1 minuto (macOS)
 
-Compatible con **macOS** + **Google Antigravity (`2.32.x–2.39+`)** y **Node.js `22.4.0+`**.
+Compatible con **macOS / Windows** + **Google Antigravity (`2.32.x–2.41+`)** y **Node.js `22.4.0+`** (las alertas del Dock son exclusivas de macOS).
 
 ```bash
 git clone https://github.com/iamvicliu/antigravity-suite.git ~/.local/share/antigravity-suite
@@ -165,7 +165,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 - **Opciones**: `--no-auto` (sin inicio automático; usa `ag-context-meter install-launcher` para crear un lanzador en `~/Applications`), `--no-remote` (apaga el servidor remoto).
 - **Comandos extra**: `live [--no-remote]`, `open` / `launch [--force]`, `check`, `status --json`, `remote --tunnel on|off --reset-token --json`, `install-launcher`, `upstreams`.
 - **Utilidades de desarrollo**: lanzador **`>_ CLI`** (`agy`) y proxy opcional en **`⚙️` → `🧰 Terminal & Network`**.
-- **Windows / Linux**: Inicia Antigravity con `--remote-debugging-port=9222` y ejecuta `node cli.js live` (`node cli.js dispose` para desmontar).
+- **Windows / Linux**: En Windows ejecuta `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\antigravity-suite\scripts\setup-windows-cdp.ps1"` para habilitar inicio en un clic sin consola (`--remote-debugging-port=0`) y vigilancia automática opcional (`-NoAuto` para omitir, `-Uninstall` para restaurar). En Linux inicia Antigravity con `--remote-debugging-port=0` y ejecuta `node cli.js live` (`node cli.js dispose` para desmontar).
 
 </details>
 

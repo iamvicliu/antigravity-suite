@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) · [English](README.en.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md)
 
-> **macOS 版 Google Antigravity をさらに快適に：簡体字中国語／英語 UI の即時切替、離席時の Dock 通知、高速スマホ操作＆質問・権限カード応答、長文会話のフリーズ防止。**
+> **macOS / Windows 版 Google Antigravity をさらに快適に：簡体字中国語／英語 UI の即時切替、離席時の Dock 通知、高速スマホ操作＆質問・権限カード応答、長文会話のフリーズ防止。**
 > **メモリ上のみで動作し、公式アプリ本体や Apple 署名は一切変更しません。公式アップデートに影響せず、いつでも無効化できます。**
 
 <p align="center">
@@ -99,7 +99,7 @@
 
 ## 1分インストール（macOS）
 
-**macOS** + **Google Antigravity（`2.32.x–2.39+` 対応）** + **Node.js `22.4.0+`** で動作します。
+**macOS / Windows** + **Google Antigravity（`2.32.x–2.41+` 対応）** + **Node.js `22.4.0+`** で動作します（Dock 通知は macOS 専用）。
 
 ```bash
 git clone https://github.com/iamvicliu/antigravity-suite.git ~/.local/share/antigravity-suite
@@ -165,7 +165,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 - **導入オプション**：`--no-auto`（LaunchAgent 登録をスキップ、`ag-context-meter install-launcher` で `~/Applications` にランチャー作成可）、`--no-remote`（リモート機能を無効化）。
 - **追加コマンド**：`live [--no-remote]`、`open` / `launch [--force]`、`check`、`status --json`、`remote --tunnel on|off --reset-token --json`、`install-launcher`、`upstreams`。
 - **開発者ツール**：**`>_ CLI`** 起動（`agy`）および **`⚙️` → `🧰 Terminal & Network`** での CLI・更新用プロキシ設定。
-- **Windows / Linux**：`--remote-debugging-port=9222` 付きで起動後、`node cli.js live` で読み込み（`node cli.js dispose` で解除）。
+- **Windows / Linux**：Windows では `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\antigravity-suite\scripts\setup-windows-cdp.ps1"` で黒画面なしの一括起動（`--remote-debugging-port=0`）と自動監視を設定可能（`-NoAuto` で監視オフ、`-Uninstall` で完全復元）。Linux は `--remote-debugging-port=0` 付きで起動後、`node cli.js live` で読み込み（`node cli.js dispose` で解除）。
 
 </details>
 

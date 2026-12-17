@@ -1,4 +1,5 @@
 'use strict';
+process.noAsar = true;
 // 本地开发与实时会话桥接服务。常规启动时由 Electron IPC 接管。
 const fs = require('fs');
 const os = require('os');

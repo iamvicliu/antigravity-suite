@@ -1322,7 +1322,8 @@ function detectHostIdentityMeta(options = {}) {
         const out = execFn(bin, ['status', '--json'], {
           timeout: 800,
           encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore']
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true
         });
         const parsed = JSON.parse(out);
         tailscaleBackendState = String(parsed?.BackendState || '').trim();
@@ -1429,14 +1430,16 @@ function cleanupTailscaleServeHttps(port, options = {}) {
     const statusRaw = execFn(bin, ['serve', 'status', '--json'], {
       timeout: 1500,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
     });
     const inspected = inspectTailscaleServe443Target(statusRaw, numPort);
     if (!inspected.parsed || !inspected.occupiedBySelf) return false;
     execFn(bin, ['serve', '--https=443', 'off'], {
       timeout: 2000,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
     });
     if (cachedTailscaleServe.port === numPort) {
       cachedTailscaleServe = { active: false, port: 0, url: '', hint: '', createdByUs: false, checkedAt: 0 };
@@ -1493,7 +1496,8 @@ function ensureTailscaleServeHttps(port, options = {}) {
     const statusRaw = execFn(bin, ['serve', 'status', '--json'], {
       timeout: 2000,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
     });
     inspected = inspectTailscaleServe443Target(statusRaw, numPort);
   } catch {}
@@ -1518,7 +1522,8 @@ function ensureTailscaleServeHttps(port, options = {}) {
     execFn(bin, ['serve', '--bg', String(numPort)], {
       timeout: 3000,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
     });
     const okState = { active: true, port: numPort, url: targetUrl, hint: '', createdByUs: true, checkedAt: now };
     if (!useCustomExec) cachedTailscaleServe = okState;

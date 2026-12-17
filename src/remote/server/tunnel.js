@@ -82,7 +82,8 @@ function resolveCloudflaredBinary() {
     const out = execFileSync(cmd, ['cloudflared'], {
       timeout: 600,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore']
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true
     }).split(/\r?\n/)[0]?.trim();
     if (out && fs.existsSync(out)) return cacheResult(out);
   } catch {}

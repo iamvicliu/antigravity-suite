@@ -130,16 +130,16 @@
             <span class="settings-card-title">上下文与指标精简显示</span>
             <button id="btn-reset-context-display" class="switch-pill-btn" type="button" title="恢复上下文显示与指标默认设置">恢复默认</button>
           </div>
-          <div class="settings-card-desc">默认同时保留右上角进度环、顶栏推理速度、输入框底部脉冲胶囊与 API 参考估算费用；需要极简界面时，可随时切换仅顶栏显示或按需隐藏。</div>
+          <div class="settings-card-desc">默认同时保留右上角进度环、顶栏推理速度、输入框底部状态胶囊与 API 参考估算费用；需要极简界面时，可随时切换仅顶栏显示或按需隐藏。</div>
           <div class="settings-pref-list">
             <div class="settings-pref-row">
               <div class="settings-pref-meta">
                 <span class="settings-pref-name">上下文显示位置</span>
-                <span class="settings-pref-desc">切至「右上角顶栏」时底部胶囊平时自动收起，仅在满 240K 或缓存失效时浮现预警与一键 /compact 入口</span>
+                <span class="settings-pref-desc">切至「右上角顶栏」时底部状态胶囊平时自动收起，仅在满 240K 或缓存失效时浮现预警与一键 /compact 入口</span>
               </div>
               <div class="source-switch-bar" role="group" aria-label="上下文显示位置">
                 <button id="set-ctx-pos-topbar" class="switch-pill-btn" type="button" data-ctx-pos="topbar">右上角顶栏</button>
-                <button id="set-ctx-pos-footer" class="switch-pill-btn" type="button" data-ctx-pos="footer">输入框底部胶囊</button>
+                <button id="set-ctx-pos-footer" class="switch-pill-btn" type="button" data-ctx-pos="footer">输入框底部状态胶囊</button>
                 <button id="set-ctx-pos-both" class="switch-pill-btn active" type="button" data-ctx-pos="both">同时显示（默认）</button>
               </div>
             </div>
@@ -198,6 +198,10 @@
             <label class="settings-feature-item">
               <span class="settings-feature-name">左侧：对话文件夹</span>
               <input id="set-feat-folders" type="checkbox" class="settings-checkbox" />
+            </label>
+            <label class="settings-feature-item">
+              <span class="settings-feature-name">输入框底部状态胶囊（关闭后彻底隐藏）</span>
+              <input id="set-feat-pulse-capsule" type="checkbox" class="settings-checkbox" checked />
             </label>
           </div>
         </div>

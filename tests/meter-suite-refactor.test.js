@@ -2444,7 +2444,7 @@ test('需求 10: 功能显示开关实时隐藏/显示顶栏入口与对话区�
   const host = env.getHost();
   const shadow = env.getShadow();
 
-  // 1. 默认开启全部 6 项功能
+  // 1. 默认状态检查（9 项功能：7 开 2 关）
   assert.ok(shadow.getElementById('settings-card-features'), '设置面板首页应包含功能显示开关卡片');
   const toggleIds = [
     ['set-feat-tokens', 'showTopbarTokens', true],
@@ -2452,6 +2452,7 @@ test('需求 10: 功能显示开关实时隐藏/显示顶栏入口与对话区�
     ['set-feat-quota', 'showTopbarQuota', true],
     ['set-feat-remote', 'showTopbarRemote', true],
     ['set-feat-quickbar', 'showQuickBar', true],
+    ['set-feat-pulse-capsule', 'showPulseCapsule', true],
     ['set-feat-chatnav', 'showChatNav', true],
     ['set-feat-proj-groups', 'showProjectGroups', false],
     ['set-feat-folders', 'showSidebarFolders', false]
@@ -2480,8 +2481,8 @@ test('需求 10: 功能显示开关实时隐藏/显示顶栏入口与对话区�
   chkCli.dispatchEvent({ type: 'change', target: chkCli });
   assert.equal(host.getAttribute('data-hide-cli'), 'true', '关闭 CLI 开关后应标记 data-hide-cli="true"');
 
-  // 3. 关闭配额胶囊、手机远程、快捷操作栏、悬浮导航与自定义文件夹
-  for (const id of ['set-feat-quota', 'set-feat-remote', 'set-feat-quickbar', 'set-feat-chatnav', 'set-feat-folders']) {
+  // 3. 关闭配额胶囊、手机远程、快捷操作栏、底部状态胶囊、悬浮导航与自定义文件夹
+  for (const id of ['set-feat-quota', 'set-feat-remote', 'set-feat-quickbar', 'set-feat-pulse-capsule', 'set-feat-chatnav', 'set-feat-folders']) {
     const chk = shadow.getElementById(id);
     chk.checked = false;
     chk.dispatchEvent({ type: 'change', target: chk });
@@ -2499,7 +2500,35 @@ test('需求 10: 功能显示开关实时隐藏/显示顶栏入口与对话区�
   assert.equal(savedJson.showTopbarTokens, false);
   assert.equal(savedJson.showTopbarCli, false);
   assert.equal(savedJson.showQuickBar, false);
+  assert.equal(savedJson.showPulseCapsule, false);
+  assert.equal(env.doc.documentElement.getAttribute('data-ag-show-pulse-capsule'), 'false', '关闭底部状态胶囊开关后应标记 data-ag-show-pulse-capsule="false"');
   assert.equal(savedJson.showSidebarFolders, false);
+
+  // 3b. 验证底部状态胶囊开关与「上下文显示位置 = both / footer」的双向防冲突联动
+  assert.equal(env.doc.documentElement.getAttribute('data-ag-context-display-mode'), 'topbar', '在 both 模式下关闭底部胶囊开关时应自动切至右上角顶栏');
+
+  shadow.getElementById('set-ctx-pos-both')?.click();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(shadow.getElementById('set-feat-pulse-capsule')?.checked, true, '切回同时显示时应自动重新勾选底部状态胶囊开关');
+  assert.equal(env.doc.documentElement.getAttribute('data-ag-context-display-mode'), 'both');
+
+  const chkPulseForFooter = shadow.getElementById('set-feat-pulse-capsule');
+  chkPulseForFooter.checked = false;
+  chkPulseForFooter.dispatchEvent({ type: 'change', target: chkPulseForFooter });
+  await new Promise(r => setTimeout(r, 15));
+
+  shadow.getElementById('set-ctx-pos-footer')?.click();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(shadow.getElementById('set-feat-pulse-capsule')?.checked, true, '切至仅输入框底部状态胶囊时应自动重新勾选底部状态胶囊开关');
+  assert.equal(env.doc.documentElement.getAttribute('data-ag-show-pulse-capsule'), 'true');
+  assert.equal(env.doc.documentElement.getAttribute('data-ag-context-display-mode'), 'footer');
+
+  const chkPulse = shadow.getElementById('set-feat-pulse-capsule');
+  chkPulse.checked = false;
+  chkPulse.dispatchEvent({ type: 'change', target: chkPulse });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(env.doc.documentElement.getAttribute('data-ag-show-pulse-capsule'), 'false');
+  assert.equal(env.doc.documentElement.getAttribute('data-ag-context-display-mode'), 'topbar', '仅底部显示模式下关闭底部胶囊开关时应自动切回右上角顶栏');
   assert.equal(lastPrefDetail?.featureFlags?.showChatNav, false);
   assert.equal(lastPrefDetail?.featureFlags?.showSidebarFolders, false);
   assert.equal(enhancer.getFeatureFlags().showQuickBar, false);

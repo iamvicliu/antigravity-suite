@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) · **English** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
 
-> **Make Google Antigravity on macOS smoother to use: instant Simplified Chinese UI, Dock alerts when away, ultra-fast mobile remote with native question/permission cards, and anti-freeze compaction.**
+> **Make Google Antigravity on macOS & Windows smoother to use: instant Simplified Chinese UI, Dock alerts when away, ultra-fast mobile remote with native question/permission cards, and anti-freeze compaction.**
 > **Loads purely in memory at runtime — never alters the official app bundle or Apple code signatures, safe across official updates, and instant to turn off.**
 
 <p align="center">
@@ -99,7 +99,7 @@ Quick links: [Core Highlights](#core-highlights) · [1-Minute Install](#1-minute
 
 ## 1-Minute Install (macOS)
 
-Compatible with **macOS** + **Google Antigravity (`2.32.x–2.39+`)** and **Node.js `22.4.0+`**.
+Compatible with **macOS / Windows** + **Google Antigravity (`2.32.x–2.41+`)** and **Node.js `22.4.0+`** (Dock alerts are macOS-only).
 
 ```bash
 git clone https://github.com/iamvicliu/antigravity-suite.git ~/.local/share/antigravity-suite
@@ -165,7 +165,7 @@ rm -rf ~/Library/Application\ Support/AntigravityContextMeter ~/.config/antigrav
 - **Installer flags**: `./scripts/setup-macos-cdp.sh --no-auto` (skip LaunchAgent; use `ag-context-meter install-launcher` for a standalone `~/Applications` launcher); `--no-remote` (disable remote server).
 - **Additional CLI commands**: `live [--no-remote]`, `open` / `launch [--force]`, `check`, `status --json`, `remote --tunnel on|off --reset-token --json`, `install-launcher`, `upstreams`.
 - **Developer utilities**: **`>_ CLI`** launcher (`agy`) with optional proxy settings in **`⚙️` → `🧰 Terminal & Network`**.
-- **Windows / Linux**: Launch Antigravity with `--remote-debugging-port=9222`, then run `node cli.js live` to attach (`node cli.js dispose` to unload).
+- **Windows / Linux**: On Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\antigravity-suite\scripts\setup-windows-cdp.ps1"` for one-click windowless launch (`--remote-debugging-port=0`) + optional logon watcher (`-NoAuto` to skip, `-Uninstall` to restore). On Linux, launch Antigravity with `--remote-debugging-port=0`, then run `node cli.js live` (`node cli.js dispose` to unload).
 
 </details>
 
