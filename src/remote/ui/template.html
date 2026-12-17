@@ -100,13 +100,30 @@
         <section id="inline-prompt-host" class="inline-prompt-host" hidden></section>
       </main>
       <div class="msg-float-controls">
-        <button id="btn-jump-last-user" class="msg-fab-btn" type="button" hidden aria-label="回到本轮上次提问开头" title="回到上次提问开头">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="4.5" x2="19" y2="4.5"/><line x1="12" y1="20" x2="12" y2="9"/><polyline points="6.5 14.5 12 9 17.5 14.5"/></svg>
-        </button>
         <button id="btn-jump-prompt" class="msg-fab-pill" type="button" hidden aria-label="查看底部待选问题">↓ 有待选问题</button>
       </div>
-      <nav id="msg-rail" class="msg-rail" aria-label="对话消息导览" hidden></nav>
-      <div id="msg-rail-tip" class="msg-rail-tip" role="status" aria-live="polite" hidden></div>
+      <nav id="chat-nav-float" class="chat-nav-float" aria-label="对话右侧悬浮导航" hidden>
+        <button id="chat-nav-top" class="chat-nav-btn" type="button" title="跳回当前对话最顶部" aria-label="顶部">
+          <span class="chat-nav-icon" aria-hidden="true"><svg class="chat-nav-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m17 11-5-5-5 5"></path><path d="m17 18-5-5-5 5"></path></svg></span>
+          <span class="chat-nav-label">顶部</span>
+        </button>
+        <button id="chat-nav-prev" class="chat-nav-btn" type="button" title="跳到上一条用户提问" aria-label="上一轮">
+          <span class="chat-nav-icon" aria-hidden="true"><svg class="chat-nav-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"></path></svg></span>
+          <span class="chat-nav-label">上一轮</span>
+        </button>
+        <button id="chat-nav-next" class="chat-nav-btn" type="button" title="跳到下一条用户提问" aria-label="下一轮">
+          <span class="chat-nav-icon" aria-hidden="true"><svg class="chat-nav-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg></span>
+          <span class="chat-nav-label">下一轮</span>
+        </button>
+        <button id="chat-nav-bottom" class="chat-nav-btn" type="button" title="直达最新回复底部" aria-label="底部">
+          <span class="chat-nav-icon" aria-hidden="true"><svg class="chat-nav-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 6 5 5 5-5"></path><path d="m7 13 5 5 5-5"></path></svg></span>
+          <span class="chat-nav-label">底部</span>
+        </button>
+        <button id="chat-nav-think" class="chat-nav-btn" type="button" title="一键展开或收起当前对话全部思考过程" aria-label="展开思考" aria-pressed="false">
+          <span class="chat-nav-icon" aria-hidden="true"><svg class="chat-nav-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></svg></span>
+          <span class="chat-nav-label">展开思考</span>
+        </button>
+      </nav>
     </div>
     <button id="quote-pop-btn" class="quote-pop-btn" type="button" hidden aria-label="引用选中文本追问"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg><span>引用追问</span></button>
 
@@ -589,8 +606,8 @@
             </div>
             <div class="rset-row no-top">
               <div class="rset-meta">
-                <span class="rset-name">右侧对话消息点阵导览条</span>
-                <span class="rset-sub">长对话右侧快速定位每轮问答的极简点阵导航</span>
+                <span class="rset-name">对话右侧悬浮导航</span>
+                <span class="rset-sub">长对话右侧快捷跳转顶部、上/下一轮、底部与展开思考</span>
               </div>
               <label class="rset-switch"><input id="rset-show-msg-rail" type="checkbox" checked><span class="rset-switch-track"></span></label>
             </div>

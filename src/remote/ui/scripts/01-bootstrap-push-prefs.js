@@ -370,6 +370,7 @@
       }
     }
     let pendingOpenConvId = urlOpenConvId;
+    let pendingOpenBtwTarget = null;
 
     function computeClientCompletedUnreadCount(convs) {
       if (!Array.isArray(convs)) return 0;

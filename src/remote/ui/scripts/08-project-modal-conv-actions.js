@@ -1464,6 +1464,13 @@
           closeConvDialog();
           showToast('已重命名为「' + nextTitle + '」');
         } catch (err) {
+          if (err?.data?.staleRemoved) {
+            closeConvDialog();
+            await switchAwayFromRemovedConv(conv.id, err.data.snapshot);
+            syncArchiveBadgeUi(err.data.snapshot || latestSnap);
+            showToast(err.data.error || '该对话本地记录已移出或不存在，已从列表清理');
+            return;
+          }
           showToast(humanizeRemoteError(err?.message, '重命名对话失败，请重试', { context: 'conversation' }));
           if (saveBtn) {
             saveBtn.textContent = '保存名称';
@@ -1498,6 +1505,12 @@
         }
         showToast(nextPinned ? ('已置顶「' + (conv.title || '') + '」') : '已取消置顶');
       } catch (err) {
+        if (err?.data?.staleRemoved) {
+          await switchAwayFromRemovedConv(conv.id, err.data.snapshot);
+          syncArchiveBadgeUi(err.data.snapshot || latestSnap);
+          showToast(err.data.error || '该对话本地记录已移出或不存在，已从列表清理');
+          return;
+        }
         applyLocalConvPatch(conv.id, { pinned: prevPinned });
         if (latestSnap) renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
         showToast(humanizeRemoteError(err?.message, '更新置顶状态失败，请重试', { context: 'conversation' }));
@@ -1616,6 +1629,14 @@
             seedItem: conv
           });
           if (!data) return;
+          if (data.staleRemoved) {
+            invalidateArchivedAfterMutation(conv.id, 'remove');
+            closeConvDialog();
+            await switchAwayFromRemovedConv(conv.id, data.snapshot);
+            syncArchiveBadgeUi(data.snapshot || latestSnap);
+            showToast(data.notice || ('「' + (conv.title || '') + '」本地记录已移出，已从列表移除'));
+            return;
+          }
           invalidateArchivedAfterMutation(conv.id, 'archive');
           archivedConvsCache = [{ ...conv, archived: true, pinned: false, updatedAt: Date.now() }, ...archivedConvsCache.filter((x) => x && x.id !== conv.id)];
           archivedConvsTotal = Math.max(archivedConvsTotal + 1, archivedConvsCache.length);
@@ -1661,6 +1682,19 @@
         showToast('已恢复「' + (conv.title || '') + '」到 ' + (conv.projectName || '原项目'));
         return { ok: true, id: conv.id };
       } catch (err) {
+        if (err?.data?.staleRemoved) {
+          invalidateArchivedAfterMutation(conv.id, 'remove');
+          archivedConvsTotal = Math.max(0, archivedConvsTotal - 1);
+          if (err.data.snapshot && err.data.snapshot.ok !== false) {
+            renderSnapshot(err.data.snapshot, { advanceFloorOnApply: true });
+          } else if (latestSnap) {
+            renderConversationList(latestSnap, { forceList: true, skipNotifications: true });
+          }
+          syncArchiveBadgeUi(err.data.snapshot || latestSnap);
+          const staleMsg = err.data.error || '该对话本地记录已移出或不存在，已从列表清理';
+          showToast(staleMsg);
+          return { ok: false, staleRemoved: true, error: staleMsg };
+        }
         const msg = humanizeRemoteError(err?.message, '恢复对话失败，请重试', { context: 'conversation' });
         showToast(msg);
         return { ok: false, error: msg };
@@ -1683,8 +1717,8 @@
         closeConvDialog();
         await switchAwayFromRemovedConv(conv.id, data.snapshot);
         syncArchiveBadgeUi(data.snapshot || latestSnap);
-        showToast('已永久删除「' + (conv.title || '') + '」');
-        return { ok: true, id: conv.id };
+        showToast(data.staleRemoved ? (data.notice || ('「' + (conv.title || '') + '」本地记录已不存在，已从列表清理')) : ('已永久删除「' + (conv.title || '') + '」'));
+        return { ok: true, id: conv.id, staleRemoved: Boolean(data.staleRemoved) };
       } finally {
         convMutationBusy = false;
       }
@@ -2610,6 +2644,14 @@
         if (latestSnap) renderConversationList(latestSnap);
       }
     });
+    $('conv-list').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const btwPill = e.target?.closest?.('[data-open-btw-cid]');
+      if (!btwPill) return;
+      e.preventDefault();
+      e.stopPropagation();
+      btwPill.click();
+    });
     $('conv-list').addEventListener('scroll', cancelConvLongPress, { passive: true });
     $('conv-list').addEventListener('contextmenu', (e) => {
       if (projSortMode) return;
@@ -2770,6 +2812,28 @@
           ));
           await persistRemoteConvFolders({ ...remoteConvFoldersData, folders: nextFolders });
           showToast('已从文件夹移出');
+        }
+        return;
+      }
+
+      const btwPill = e.target?.closest?.('[data-open-btw-cid]');
+      if (btwPill) {
+        e.stopPropagation();
+        e.preventDefault();
+        const targetCid = btwPill.getAttribute('data-open-btw-cid') || '';
+        const targetSqId = btwPill.getAttribute('data-open-btw-sqid') || '';
+        if (targetCid) {
+          const curSid = String((typeof selectedConversationId === 'string' && selectedConversationId) || latestSnap?.sessionId || '').trim();
+          if (curSid === targetCid) {
+            if (typeof openBtwPanel === 'function') openBtwPanel({ sideQuestionId: targetSqId });
+            if (!isLeftSidebarDocked() && typeof closeDrawer === 'function') closeDrawer();
+          } else {
+            pendingOpenBtwTarget = { parentId: targetCid, sqId: targetSqId };
+            if (!isLeftSidebarDocked() && typeof closeDrawer === 'function') closeDrawer();
+            if (typeof switchConversationById === 'function') {
+              void switchConversationById(targetCid);
+            }
+          }
         }
         return;
       }
@@ -2946,7 +3010,7 @@
           dock.innerHTML = '';
           dock.dataset.promptSig = '';
         }
-        hideMessageRail();
+        if (typeof hideChatNavFloat === 'function') hideChatNavFloat();
       }
       if (!isLeftSidebarDocked()) closeDrawer();
       stickBottom = true;
@@ -3507,7 +3571,7 @@
           (!isRightSidebarDocked() && $('agents-backdrop') && !$('agents-backdrop').hidden) ||
           (!isRightSidebarDocked() && $('waitq-backdrop') && !$('waitq-backdrop').hidden)
         ) return;
-        if (target?.closest?.('.topbar, .topbar-actions, .topbar-metrics, .btw-tabs, .conv-search-projects, pre, .md-table-wrap, .chips, textarea, select, #msg-rail, .fv-ws-bar, .fv-ws-persistent-bar, .fv-preview-toolbar, .fv-resize-handle')) return;
+        if (target?.closest?.('.topbar, .topbar-actions, .topbar-metrics, .btw-tabs, .conv-search-projects, pre, .md-table-wrap, .chips, textarea, select, #chat-nav-float, .fv-ws-bar, .fv-ws-persistent-bar, .fv-preview-toolbar, .fv-resize-handle')) return;
         if (t.clientX > window.innerWidth * 0.85) return;
       }
       swipeState = {

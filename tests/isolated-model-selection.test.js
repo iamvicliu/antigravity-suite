@@ -1881,3 +1881,614 @@ test('remote UI: renderSnapshot 跨会话切换且新帧列表为空、orchestra
     for (const t of timers) clearInterval(t);
   }
 });
+
+test('remote http-server: 未发送草稿所选模型与暂存附件跨服务重启/新运行时完整保留，发送晋升/切会话/换 Token 立即失效', async () => {
+  const { createRemoteServerRuntime } = require('../src/remote/server');
+  const { createConfigSecurityDomain } = require('../src/remote/server/config-security');
+  clearRemoteClientSessionsForTests();
+  const tmpDir = makeTempDir('ag-draft-persist-');
+  const token1 = 'tok-draft-persist-1-abcdef123456';
+  const token2 = 'tok-draft-persist-2-zyxwvu654321';
+  const clientId = 'cli-draft-persist-1';
+  const performCalls = [];
+  let srv1 = null;
+  let srv2 = null;
+  let srv3 = null;
+
+  const makeDesktopSnap = () => ({
+    ok: true,
+    sessionId: 'conv-desktop-1',
+    activeConversationId: 'conv-desktop-1',
+    title: 'Desktop Chat 1',
+    currentProjectId: 'proj-a',
+    currentProjectName: 'proj-a',
+    model: 'Claude Opus 5.5 (Medium)',
+    selectedModelId: 'claude-opus-5-5-medium',
+    modelOptions: [
+      { label: 'Orchestrator', modelId: 'gemini-pro-orchestrator', selected: false },
+      { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', selected: false },
+      { label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium', selected: true }
+    ],
+    orchestratorConfig: {
+      enabled: true,
+      canSelectPlanner: true,
+      active: false,
+      orchestratorModelId: 'gemini-pro-orchestrator',
+      orchestratorLabel: 'Orchestrator',
+      pickedValue: 1532,
+      pickedModelId: 'gemini-4-neon-high',
+      pickedLabel: 'Gemini 4 Neon (High)',
+      defaultModelId: 'gemini-4-neon-high',
+      planners: [
+        { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532, selected: true },
+        { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 1533, selected: false }
+      ]
+    },
+    defaultModelSnapshot: {
+      model: 'Gemini 4 Neon (High)',
+      selectedModelId: 'gemini-4-neon-high',
+      orchestrator: false
+    },
+    projects: [{ id: 'proj-a', name: 'proj-a', path: '/Users/demo/proj-a' }],
+    conversations: [{ id: 'conv-desktop-1', title: 'Desktop Chat 1', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() }],
+    messages: []
+  });
+
+  const startServerWithFreshRuntime = async (activeToken, presetDefaultModel = null) => {
+    const rt = createRemoteServerRuntime();
+    const handler = rt.createRemoteHttpHandler(
+      { token: activeToken, configDir: tmpDir },
+      {
+        configDir: tmpDir,
+        stateDir: tmpDir,
+        getRemoteSettings: () => ({
+          uiPreferences: {
+            newChatModelPolicy: 'preset',
+            newChatDefaultModel: presetDefaultModel
+          }
+        }),
+        fetchSnapshot: async () => makeDesktopSnap(),
+        performAction: async (payload) => {
+          performCalls.push(payload);
+          if (payload.action === 'send' && payload.draftNewIsolated) {
+            return {
+              ok: true,
+              actionResult: { ok: true, createdConversationId: 'conv-created-after-restart' },
+              snapshot: {
+                ...makeDesktopSnap(),
+                sessionId: 'conv-created-after-restart',
+                activeConversationId: 'conv-created-after-restart'
+              }
+            };
+          }
+          return { ok: true, actionResult: { ok: true }, snapshot: makeDesktopSnap() };
+        }
+      }
+    );
+    const srv = http.createServer(handler);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    return { srv, port: srv.address().port };
+  };
+
+  try {
+    // 1) 实例 1：新建 __new__ 草稿，切换 Orchestrator · Neon (XHigh) 并暂存 1 个附件
+    const inst1 = await startServerWithFreshRuntime(token1, { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', orchestrator: false });
+    srv1 = inst1.srv;
+    const h1 = { 'X-AG-Remote-Token': token1, Origin: `http://127.0.0.1:${inst1.port}`, 'X-AG-Client-Id': clientId };
+
+    await requestJson(inst1.port, '/api/action', {
+      method: 'POST',
+      headers: h1,
+      body: { action: 'new-conversation', isolated: true, projectId: 'proj-a', projectName: 'proj-a', clientNavSeq: 1 }
+    });
+    const selOrch = await requestJson(inst1.port, '/api/action', {
+      method: 'POST',
+      headers: h1,
+      body: {
+        action: 'select-model',
+        conversationId: '__new__',
+        label: 'Orchestrator · Neon (XHigh)',
+        modelId: 'gemini-pro-orchestrator',
+        orchestrator: true,
+        plannerModelId: 'gemini-4-neon-xhigh',
+        plannerLabel: 'Gemini 4 Neon (XHigh)',
+        plannerValue: 1533,
+        effortKey: 'xhigh'
+      }
+    });
+    assert.equal(selOrch.status, 200);
+    assert.equal(selOrch.json?.snapshot?.model, 'Orchestrator · Neon (XHigh)');
+
+    const upRes = await requestJson(inst1.port, '/api/action', {
+      method: 'POST',
+      headers: h1,
+      body: {
+        action: 'upload-image',
+        conversationId: '__new__',
+        name: 'sample.png',
+        mimeType: 'image/png',
+        base64: Buffer.from('fake-png-data').toString('base64')
+      }
+    });
+    assert.equal(upRes.status, 200);
+    assert.equal(upRes.json?.actionResult?.pendingCount, 1);
+
+    // 校验落盘文件：不含明文 Token，POSIX 下权限为 0600
+    const draftFile = path.join(tmpDir, 'remote-draft-sessions.json');
+    assert.equal(fs.existsSync(draftFile), true);
+    const rawDisk = fs.readFileSync(draftFile, 'utf8');
+    assert.equal(rawDisk.includes(token1), false, '持久化文件严禁写入明文远程 Token');
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(draftFile).mode & 0o777, 0o600, '持久化文件应设置 0600 权限');
+    }
+
+    // 2) 关闭实例 1，启动全新运行时实例 2（模拟服务重启/热重载）
+    srv1.closeAllConnections?.();
+    await new Promise((r) => srv1.close(r));
+    srv1 = null;
+
+    const inst2 = await startServerWithFreshRuntime(token1, { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', orchestrator: false });
+    srv2 = inst2.srv;
+    const h2 = { 'X-AG-Remote-Token': token1, Origin: `http://127.0.0.1:${inst2.port}`, 'X-AG-Client-Id': clientId };
+
+    // 轮询 /api/snapshot?conversationId=__new__：必须恢复 Orchestrator · Neon (XHigh)，不得回退 preset 默认模型
+    const snapAfterRestart = await requestJson(inst2.port, '/api/snapshot?conversationId=__new__&draftProjectId=proj-a', { headers: h2 });
+    assert.equal(snapAfterRestart.status, 200);
+    assert.equal(snapAfterRestart.json?.isNewConversation, true);
+    assert.equal(snapAfterRestart.json?.model, 'Orchestrator · Neon (XHigh)', '重启后草稿模型不得回退到 preset/defaultModelSnapshot');
+    assert.equal(snapAfterRestart.json?.orchestratorConfig?.active, true);
+    assert.equal(snapAfterRestart.json?.orchestratorConfig?.pickedValue, 1533);
+
+    // 3) 再次重启到实例 3，在未轮询 snapshot 的情况下直接发送首条消息：必须完整透传模型与暂存附件，晋升后立即清除磁盘记录
+    srv2.closeAllConnections?.();
+    await new Promise((r) => srv2.close(r));
+    srv2 = null;
+
+    const inst3 = await startServerWithFreshRuntime(token1, { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', orchestrator: false });
+    srv3 = inst3.srv;
+    const h3 = { 'X-AG-Remote-Token': token1, Origin: `http://127.0.0.1:${inst3.port}`, 'X-AG-Client-Id': clientId };
+
+    const sendRes = await requestJson(inst3.port, '/api/action', {
+      method: 'POST',
+      headers: h3,
+      body: { action: 'send', conversationId: '__new__', text: 'sample message after restart' }
+    });
+    assert.equal(sendRes.status, 200);
+    assert.equal(sendRes.json?.ok, true);
+    assert.equal(performCalls.length, 1);
+    assert.equal(performCalls[0].draftModelSelection?.orchestrator, true);
+    assert.equal(performCalls[0].draftModelSelection?.plannerValue, 1533);
+    assert.equal(performCalls[0].draftPendingUploads?.length, 1);
+    assert.equal(performCalls[0].draftPendingUploads?.[0]?.name, 'sample.png');
+
+    const afterSendDisk = JSON.parse(fs.readFileSync(draftFile, 'utf8'));
+    assert.equal(afterSendDisk.entries[clientId], undefined, '首条消息晋升后必须清除持久化草稿记录');
+
+    // 4) 新选普通模型后，验证：切换会话清除、重新点击新建清除、Token 轮换失效、TTL 过期与超限附件裁剪保护
+    await requestJson(inst3.port, '/api/action', {
+      method: 'POST',
+      headers: h3,
+      body: { action: 'new-conversation', isolated: true, projectId: 'proj-a', clientNavSeq: 2 }
+    });
+    await requestJson(inst3.port, '/api/action', {
+      method: 'POST',
+      headers: h3,
+      body: { action: 'select-model', conversationId: '__new__', label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium' }
+    });
+    assert.ok(JSON.parse(fs.readFileSync(draftFile, 'utf8')).entries[clientId]?.draftModelSelection?.modelId === 'claude-opus-5-5-medium');
+
+    // 切换至已有会话后立即清除磁盘记录
+    await requestJson(inst3.port, '/api/action', {
+      method: 'POST',
+      headers: h3,
+      body: { action: 'switch-conversation', id: 'conv-desktop-1', isolated: true, clientNavSeq: 3 }
+    });
+    assert.equal(JSON.parse(fs.readFileSync(draftFile, 'utf8')).entries[clientId], undefined, '切换到已有会话必须清除未发送草稿持久化');
+
+    // 重新进入草稿选模型后，再次点击 new-conversation（preset 模式）亦必须清除旧草稿模型，防止串台
+    await requestJson(inst3.port, '/api/action', {
+      method: 'POST',
+      headers: h3,
+      body: { action: 'new-conversation', isolated: true, projectId: 'proj-a', clientNavSeq: 4 }
+    });
+    await requestJson(inst3.port, '/api/action', {
+      method: 'POST',
+      headers: h3,
+      body: { action: 'select-model', conversationId: '__new__', label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium' }
+    });
+    assert.equal(JSON.parse(fs.readFileSync(draftFile, 'utf8')).entries[clientId]?.draftModelSelection?.modelId, 'claude-opus-5-5-medium');
+    await requestJson(inst3.port, '/api/action', {
+      method: 'POST',
+      headers: h3,
+      body: { action: 'new-conversation', isolated: true, projectId: 'proj-a', clientNavSeq: 5 }
+    });
+    assert.equal(JSON.parse(fs.readFileSync(draftFile, 'utf8')).entries[clientId], undefined, 'preset 模式下重新点击新建对话必须清除旧草稿模型');
+
+    // 直接验证 Token 轮换隔离、24h TTL 过期与超限附件降级保护（仍保留模型选型）
+    const sec = createConfigSecurityDomain();
+    const bigB64 = 'A'.repeat(2048);
+    const persistRes = sec.persistClientDraftSession({
+      clientId: 'cli-unit-cap-1',
+      draftNewIsolated: true,
+      draftNewIsolatedAt: 1000,
+      draftProjectId: 'proj-a',
+      draftModelSelection: { label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium', orchestrator: false },
+      draftModelExplicit: true,
+      draftPendingUploads: [{ name: 'huge.bin', mimeType: 'application/octet-stream', base64: bigB64 }]
+    }, token1, { stateDir: tmpDir, now: 2000, maxUploadBytesPerClient: 512 });
+    assert.equal(persistRes.persisted, true);
+    assert.equal(persistRes.uploadCount, 0, '超字节上限附件应被跳过裁剪');
+    assert.equal(persistRes.uploadsTruncated, true);
+
+    // 同 Token 且在 TTL 内：恢复模型选型
+    const hydratedOk = sec.getOrCreateClientSession('cli-unit-cap-1', token1, 3000, { stateDir: tmpDir });
+    assert.equal(hydratedOk.draftModelSelection?.modelId, 'claude-opus-5-5-medium');
+    assert.deepEqual(hydratedOk.draftPendingUploads, []);
+
+    // Token 轮换（token2）：旧 Token 持久化记录严禁恢复
+    const sec2 = createConfigSecurityDomain();
+    const hydratedWrongTok = sec2.getOrCreateClientSession('cli-unit-cap-1', token2, 3000, { stateDir: tmpDir });
+    assert.equal(hydratedWrongTok.draftModelSelection, null, 'Token 轮换后不得恢复旧 Token 的草稿模型');
+    assert.equal(hydratedWrongTok.draftNewIsolated, false);
+
+    // 超过 24h TTL：自动过期不恢复
+    const sec3 = createConfigSecurityDomain();
+    const hydratedExpired = sec3.getOrCreateClientSession('cli-unit-cap-1', token1, 2000 + 25 * 3600 * 1000, { stateDir: tmpDir });
+    assert.equal(hydratedExpired.draftModelSelection, null, '超过 24h TTL 的草稿记录不得恢复');
+    assert.equal(hydratedExpired.draftNewIsolated, false);
+  } finally {
+    try { clearRemoteClientSessionsForTests(); } catch {}
+    try { srv1?.closeAllConnections?.(); } catch {}
+    try { if (srv1) await new Promise((r) => srv1.close(r)); } catch {}
+    try { srv2?.closeAllConnections?.(); } catch {}
+    try { if (srv2) await new Promise((r) => srv2.close(r)); } catch {}
+    try { srv3?.closeAllConnections?.(); } catch {}
+    try { if (srv3) await new Promise((r) => srv3.close(r)); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('remote config-security & http-server: 同一运行时同 clientId/Token 不同 stateDir 交替访问完全隔离且互不污染', async () => {
+  const { createRemoteServerRuntime } = require('../src/remote/server');
+  const dirA = makeTempDir('ag-draft-iso-a-');
+  const dirB = makeTempDir('ag-draft-iso-b-');
+  const sharedToken = 'tok-shared-multi-dir-1234567890ab';
+  const sharedClientId = 'cli-shared-multi-dir-1';
+  const performCallsA = [];
+  const performCallsB = [];
+  let srvA = null;
+  let srvB = null;
+
+  const makeSnap = () => ({
+    ok: true,
+    sessionId: 'conv-desk-shared',
+    activeConversationId: 'conv-desk-shared',
+    title: 'Desktop Shared',
+    currentProjectId: 'proj-a',
+    currentProjectName: 'proj-a',
+    model: 'Gemini 4 Neon (High)',
+    selectedModelId: 'gemini-4-neon-high',
+    modelOptions: [
+      { label: 'Orchestrator', modelId: 'gemini-pro-orchestrator', selected: false },
+      { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', selected: true },
+      { label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium', selected: false }
+    ],
+    orchestratorConfig: {
+      enabled: true,
+      canSelectPlanner: true,
+      active: false,
+      orchestratorModelId: 'gemini-pro-orchestrator',
+      orchestratorLabel: 'Orchestrator',
+      pickedValue: 1532,
+      pickedModelId: 'gemini-4-neon-high',
+      pickedLabel: 'Gemini 4 Neon (High)',
+      defaultModelId: 'gemini-4-neon-high',
+      planners: [
+        { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532, selected: true },
+        { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 1533, selected: false }
+      ]
+    },
+    defaultModelSnapshot: {
+      model: 'Gemini 4 Neon (High)',
+      selectedModelId: 'gemini-4-neon-high',
+      orchestrator: false
+    },
+    projects: [{ id: 'proj-a', name: 'proj-a', path: '/Users/demo/proj-a' }],
+    conversations: [{ id: 'conv-desk-shared', title: 'Desktop Shared', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() }],
+    messages: []
+  });
+
+  try {
+    // 同一运行时实例挂载两个不同 stateDir 的 handler（共享完全相同的 clientId 与 token）
+    const rt = createRemoteServerRuntime();
+    const handlerA = rt.createRemoteHttpHandler(
+      { token: sharedToken, configDir: dirA },
+      {
+        configDir: dirA,
+        stateDir: dirA,
+        getRemoteSettings: () => ({ uiPreferences: { newChatModelPolicy: 'preset', newChatDefaultModel: null } }),
+        fetchSnapshot: async () => makeSnap(),
+        performAction: async (payload) => {
+          performCallsA.push(payload);
+          return { ok: true, actionResult: { ok: true, createdConversationId: 'conv-created-a' }, snapshot: makeSnap() };
+        }
+      }
+    );
+    const handlerB = rt.createRemoteHttpHandler(
+      { token: sharedToken, configDir: dirB },
+      {
+        configDir: dirB,
+        stateDir: dirB,
+        getRemoteSettings: () => ({ uiPreferences: { newChatModelPolicy: 'preset', newChatDefaultModel: null } }),
+        fetchSnapshot: async () => makeSnap(),
+        performAction: async (payload) => {
+          performCallsB.push(payload);
+          return { ok: true, actionResult: { ok: true, createdConversationId: 'conv-created-b' }, snapshot: makeSnap() };
+        }
+      }
+    );
+    srvA = http.createServer(handlerA);
+    srvB = http.createServer(handlerB);
+    await new Promise((r) => srvA.listen(0, '127.0.0.1', r));
+    await new Promise((r) => srvB.listen(0, '127.0.0.1', r));
+    const portA = srvA.address().port;
+    const portB = srvB.address().port;
+    const hA = { 'X-AG-Remote-Token': sharedToken, Origin: `http://127.0.0.1:${portA}`, 'X-AG-Client-Id': sharedClientId };
+    const hB = { 'X-AG-Remote-Token': sharedToken, Origin: `http://127.0.0.1:${portB}`, 'X-AG-Client-Id': sharedClientId };
+
+    // 1) 目录 A 选 Claude + 传 file-a.png；目录 B 选 Orchestrator · Neon (XHigh) + 传 file-b.png
+    await requestJson(portA, '/api/action', {
+      method: 'POST', headers: hA,
+      body: { action: 'new-conversation', isolated: true, projectId: 'proj-a', clientNavSeq: 1 }
+    });
+    await requestJson(portA, '/api/action', {
+      method: 'POST', headers: hA,
+      body: { action: 'select-model', conversationId: '__new__', label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium' }
+    });
+    await requestJson(portA, '/api/action', {
+      method: 'POST', headers: hA,
+      body: { action: 'upload-image', conversationId: '__new__', name: 'file-a.png', mimeType: 'image/png', base64: Buffer.from('img-a').toString('base64') }
+    });
+
+    await requestJson(portB, '/api/action', {
+      method: 'POST', headers: hB,
+      body: { action: 'new-conversation', isolated: true, projectId: 'proj-a', clientNavSeq: 1 }
+    });
+    await requestJson(portB, '/api/action', {
+      method: 'POST', headers: hB,
+      body: {
+        action: 'select-model',
+        conversationId: '__new__',
+        label: 'Orchestrator · Neon (XHigh)',
+        modelId: 'gemini-pro-orchestrator',
+        orchestrator: true,
+        plannerModelId: 'gemini-4-neon-xhigh',
+        plannerLabel: 'Gemini 4 Neon (XHigh)',
+        plannerValue: 1533,
+        effortKey: 'xhigh'
+      }
+    });
+    await requestJson(portB, '/api/action', {
+      method: 'POST', headers: hB,
+      body: { action: 'upload-image', conversationId: '__new__', name: 'file-b.png', mimeType: 'image/png', base64: Buffer.from('img-b').toString('base64') }
+    });
+
+    // 2) 交替轮询与按目录查找内存会话：两端模型与附件严格隔离互不覆盖
+    const snapA1 = await requestJson(portA, '/api/snapshot?conversationId=__new__', { headers: hA });
+    const snapB1 = await requestJson(portB, '/api/snapshot?conversationId=__new__', { headers: hB });
+    const snapA2 = await requestJson(portA, '/api/snapshot?conversationId=__new__', { headers: hA });
+    assert.equal(snapA1.json?.model, 'Claude Opus 5.5 (Medium)');
+    assert.equal(snapB1.json?.model, 'Orchestrator · Neon (XHigh)');
+    assert.equal(snapA2.json?.model, 'Claude Opus 5.5 (Medium)');
+
+    const sessA = rt.getRemoteClientSession(sharedClientId, { stateDir: dirA });
+    const sessB = rt.getRemoteClientSession(sharedClientId, { stateDir: dirB });
+    assert.equal(sessA?.draftModelSelection?.modelId, 'claude-opus-5-5-medium');
+    assert.deepEqual(sessA?.draftPendingUploads?.map((x) => x.name), ['file-a.png']);
+    assert.equal(sessB?.draftModelSelection?.plannerValue, 1533);
+    assert.deepEqual(sessB?.draftPendingUploads?.map((x) => x.name), ['file-b.png']);
+
+    // 3) 目录 A 切回已有会话清空 A 的草稿 + 按目录清理 A 内存会话：目录 B 的模型与附件必须纹丝不动
+    await requestJson(portA, '/api/action', {
+      method: 'POST', headers: hA,
+      body: { action: 'switch-conversation', id: 'conv-desk-shared', isolated: true, clientNavSeq: 2 }
+    });
+    rt.clearRemoteClientSessionsForTests({ stateDir: dirA });
+    assert.equal(rt.getRemoteClientSession(sharedClientId, { stateDir: dirA }), null);
+    assert.equal(rt.getRemoteClientSession(sharedClientId, { stateDir: dirB })?.draftModelSelection?.plannerValue, 1533);
+
+    // 目录 B 发出首条消息仍完整携带 file-b.png 与 Orchestrator · Neon (XHigh)
+    const sendB = await requestJson(portB, '/api/action', {
+      method: 'POST', headers: hB,
+      body: { action: 'send', conversationId: '__new__', text: 'sample message for dirB' }
+    });
+    assert.equal(sendB.status, 200);
+    assert.equal(performCallsB.length, 1);
+    assert.equal(performCallsB[0].draftModelSelection?.plannerValue, 1533);
+    assert.deepEqual(performCallsB[0].draftPendingUploads?.map((x) => x.name), ['file-b.png']);
+    assert.equal(performCallsA.length, 0);
+  } finally {
+    try { srvA?.closeAllConnections?.(); } catch {}
+    try { if (srvA) await new Promise((r) => srvA.close(r)); } catch {}
+    try { srvB?.closeAllConnections?.(); } catch {}
+    try { if (srvB) await new Promise((r) => srvB.close(r)); } catch {}
+    try { fs.rmSync(dirA, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(dirB, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('remote config-security & http-server: 跨新运行时 Token A → B → A 轮换永久作废旧草稿与附件，绝不复活', async () => {
+  const { createRemoteServerRuntime } = require('../src/remote/server');
+  const { createConfigSecurityDomain } = require('../src/remote/server/config-security');
+  const tmpDir = makeTempDir('ag-draft-tok-aba-');
+  const unitDir = makeTempDir('ag-draft-tok-aba-unit-');
+  const tokA = 'tok-rotate-A-1111222233334444';
+  const tokB = 'tok-rotate-B-5555666677778888';
+  const clientId = 'cli-rotate-aba-1';
+  const performCalls = [];
+  let srvA1 = null;
+  let srvB = null;
+  let srvA2 = null;
+
+  const makeSnap = () => ({
+    ok: true,
+    sessionId: 'conv-desk-aba',
+    activeConversationId: 'conv-desk-aba',
+    title: 'Desktop ABA',
+    currentProjectId: 'proj-a',
+    currentProjectName: 'proj-a',
+    model: 'Gemini 4 Neon (High)',
+    selectedModelId: 'gemini-4-neon-high',
+    modelOptions: [
+      { label: 'Orchestrator', modelId: 'gemini-pro-orchestrator', selected: false },
+      { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', selected: true },
+      { label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium', selected: false }
+    ],
+    orchestratorConfig: {
+      enabled: true,
+      canSelectPlanner: true,
+      active: false,
+      orchestratorModelId: 'gemini-pro-orchestrator',
+      orchestratorLabel: 'Orchestrator',
+      pickedValue: 1532,
+      pickedModelId: 'gemini-4-neon-high',
+      pickedLabel: 'Gemini 4 Neon (High)',
+      defaultModelId: 'gemini-4-neon-high',
+      planners: [
+        { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532, selected: true },
+        { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 1533, selected: false }
+      ]
+    },
+    defaultModelSnapshot: {
+      model: 'Gemini 4 Neon (High)',
+      selectedModelId: 'gemini-4-neon-high',
+      orchestrator: false
+    },
+    projects: [{ id: 'proj-a', name: 'proj-a', path: '/Users/demo/proj-a' }],
+    conversations: [{ id: 'conv-desk-aba', title: 'Desktop ABA', projectId: 'proj-a', active: true, status: 'idle', updatedAt: Date.now() }],
+    messages: []
+  });
+
+  const startFresh = async (activeToken) => {
+    const rt = createRemoteServerRuntime();
+    const handler = rt.createRemoteHttpHandler(
+      { token: activeToken, configDir: tmpDir },
+      {
+        configDir: tmpDir,
+        stateDir: tmpDir,
+        getRemoteSettings: () => ({ uiPreferences: { newChatModelPolicy: 'preset', newChatDefaultModel: null } }),
+        fetchSnapshot: async () => makeSnap(),
+        performAction: async (payload) => {
+          performCalls.push(payload);
+          return { ok: true, actionResult: { ok: true, createdConversationId: 'conv-after-aba' }, snapshot: makeSnap() };
+        }
+      }
+    );
+    const srv = http.createServer(handler);
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    return { srv, port: srv.address().port };
+  };
+
+  try {
+    // 1) 运行时 A1（Token A）：保存草稿模型 Orchestrator · Neon (XHigh) 与附件 secret-a.png
+    const instA1 = await startFresh(tokA);
+    srvA1 = instA1.srv;
+    const hA1 = { 'X-AG-Remote-Token': tokA, Origin: `http://127.0.0.1:${instA1.port}`, 'X-AG-Client-Id': clientId };
+    await requestJson(instA1.port, '/api/action', {
+      method: 'POST', headers: hA1,
+      body: { action: 'new-conversation', isolated: true, projectId: 'proj-a', clientNavSeq: 1 }
+    });
+    await requestJson(instA1.port, '/api/action', {
+      method: 'POST', headers: hA1,
+      body: {
+        action: 'select-model',
+        conversationId: '__new__',
+        label: 'Orchestrator · Neon (XHigh)',
+        modelId: 'gemini-pro-orchestrator',
+        orchestrator: true,
+        plannerModelId: 'gemini-4-neon-xhigh',
+        plannerLabel: 'Gemini 4 Neon (XHigh)',
+        plannerValue: 1533,
+        effortKey: 'xhigh'
+      }
+    });
+    await requestJson(instA1.port, '/api/action', {
+      method: 'POST', headers: hA1,
+      body: { action: 'upload-image', conversationId: '__new__', name: 'secret-a.png', mimeType: 'image/png', base64: Buffer.from('secret-a').toString('base64') }
+    });
+    const draftFile = path.join(tmpDir, 'remote-draft-sessions.json');
+    assert.ok(JSON.parse(fs.readFileSync(draftFile, 'utf8')).entries[clientId], 'Token A 应已落盘草稿');
+
+    srvA1.closeAllConnections?.();
+    await new Promise((r) => srvA1.close(r));
+    srvA1 = null;
+
+    // 2) 运行时 B（轮换为 Token B）：启动即清除磁盘中旧 Token A 的持久化记录
+    const instB = await startFresh(tokB);
+    srvB = instB.srv;
+    const diskUnderB = JSON.parse(fs.readFileSync(draftFile, 'utf8'));
+    assert.deepEqual(diskUnderB.entries, {}, '轮换为 Token B 后磁盘中旧 Token A 草稿必须被立即清除');
+
+    const hB = { 'X-AG-Remote-Token': tokB, Origin: `http://127.0.0.1:${instB.port}`, 'X-AG-Client-Id': clientId };
+    const snapB = await requestJson(instB.port, '/api/snapshot?conversationId=__new__', { headers: hB });
+    assert.equal(snapB.json?.model, 'Gemini 4 Neon (High)', 'Token B 下不得恢复 Token A 的草稿模型');
+
+    srvB.closeAllConnections?.();
+    await new Promise((r) => srvB.close(r));
+    srvB = null;
+
+    // 3) 运行时 A2（换回旧 Token A）：旧草稿模型与附件严禁复活
+    const instA2 = await startFresh(tokA);
+    srvA2 = instA2.srv;
+    const hA2 = { 'X-AG-Remote-Token': tokA, Origin: `http://127.0.0.1:${instA2.port}`, 'X-AG-Client-Id': clientId };
+    const snapA2 = await requestJson(instA2.port, '/api/snapshot?conversationId=__new__', { headers: hA2 });
+    assert.equal(snapA2.json?.model, 'Gemini 4 Neon (High)', '换回 Token A 后旧草稿模型绝不能复活');
+    assert.equal(snapA2.json?.orchestratorConfig?.active, false);
+
+    const sendA2 = await requestJson(instA2.port, '/api/action', {
+      method: 'POST', headers: hA2,
+      body: { action: 'send', conversationId: '__new__', text: 'sample message after A-B-A' }
+    });
+    assert.equal(sendA2.status, 200);
+    assert.equal(performCalls.length, 1);
+    assert.equal(performCalls[0].draftModelSelection, undefined, '换回 Token A 后首条发送不得复活旧草稿模型');
+    assert.equal(performCalls[0].draftPendingUploads, undefined, '换回 Token A 后首条发送不得复活旧暂存附件');
+
+    // 4) 脱离 http-server 启动钩子，直接验证 config-security 域跨实例 Token A → B → A（即使 B 仅被另一客户端访问）
+    const secA1 = createConfigSecurityDomain();
+    secA1.persistClientDraftSession({
+      clientId: 'cli-direct-a',
+      draftNewIsolated: true,
+      draftNewIsolatedAt: 1000,
+      draftProjectId: 'proj-a',
+      draftModelSelection: { label: 'Claude Opus 5.5 (Medium)', modelId: 'claude-opus-5-5-medium', orchestrator: false },
+      draftModelExplicit: true,
+      draftPendingUploads: [{ name: 'att-a.png', mimeType: 'image/png', base64: Buffer.from('a').toString('base64') }]
+    }, tokA, { stateDir: unitDir, now: 2000 });
+    assert.ok(JSON.parse(fs.readFileSync(path.join(unitDir, 'remote-draft-sessions.json'), 'utf8')).entries['cli-direct-a']);
+
+    const secB = createConfigSecurityDomain();
+    const sessB = secB.getOrCreateClientSession('cli-other-b', tokB, 3000, { stateDir: unitDir });
+    assert.equal(sessB.draftModelSelection, null);
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(unitDir, 'remote-draft-sessions.json'), 'utf8')).entries,
+      {},
+      'Token B 实例首次访问即应将磁盘中 Token A 记录彻底作废清除'
+    );
+
+    const secA2 = createConfigSecurityDomain();
+    const sessA2 = secA2.getOrCreateClientSession('cli-direct-a', tokA, 4000, { stateDir: unitDir });
+    assert.equal(sessA2.draftNewIsolated, false, '换回 Token A 后旧会话草稿态不得复活');
+    assert.equal(sessA2.draftModelSelection, null, '换回 Token A 后旧模型不得复活');
+    assert.deepEqual(sessA2.draftPendingUploads, [], '换回 Token A 后旧附件不得复活');
+  } finally {
+    try { srvA1?.closeAllConnections?.(); } catch {}
+    try { if (srvA1) await new Promise((r) => srvA1.close(r)); } catch {}
+    try { srvB?.closeAllConnections?.(); } catch {}
+    try { if (srvB) await new Promise((r) => srvB.close(r)); } catch {}
+    try { srvA2?.closeAllConnections?.(); } catch {}
+    try { if (srvA2) await new Promise((r) => srvA2.close(r)); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(unitDir, { recursive: true, force: true }); } catch {}
+  }
+});

@@ -33,6 +33,7 @@ COMMON_FILES = [
     *collect_dir_files("src/remote/server"),
     "lock-waitq.js",
     "src/shared/sidebar-organization.js",
+    "src/shared/zh-translator.js",
     "macos-dock-badge.js",
     "macos-dock-launcher.js",
     "remote-web-push.js",

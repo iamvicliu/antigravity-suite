@@ -838,9 +838,9 @@ test('远程端 UI: 无编辑恢复横幅时 hideInlineEditRecoveryBanner 必须
   }
 });
 
-test('远程端 UI: 短视口下右侧消息轨道必须约束在 .messages-stage 内且点数随高度收敛', async () => {
+test('远程端 UI: 右侧统一 5 键悬浮导航栏支持短视口紧凑态、软键盘隐藏与开关控制', async () => {
   const manyMsgs = [];
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 6; i++) {
     manyMsgs.push({ id: `u-${i}`, role: 'user', text: `sample q ${i}`, stepIndex: i * 2, msgIndex: i * 2 });
     manyMsgs.push({ id: `a-${i}`, role: 'assistant', text: `sample a ${i}`, html: `<p>sample a ${i}</p>`, msgIndex: i * 2 + 1 });
   }
@@ -848,22 +848,148 @@ test('远程端 UI: 短视口下右侧消息轨道必须约束在 .messages-stag
   const app = bootMobileAppInEnv(env, { mockMessages: manyMsgs });
   try {
     await new Promise((r) => setTimeout(r, 60));
-    const railEl = env.doc.getElementById('msg-rail');
+    const navEl = env.doc.getElementById('chat-nav-float');
     const stageEl = env.doc.querySelector('.messages-stage');
-    assert.ok(railEl && stageEl);
-    assert.equal(railEl.parentElement, stageEl, '#msg-rail 必须挂载在 .messages-stage 内部');
+    assert.ok(navEl && stageEl);
+    assert.equal(navEl.parentElement, stageEl, '#chat-nav-float 必须挂载在 .messages-stage 内部');
+    assert.equal(env.doc.getElementById('msg-rail'), null, '旧点阵导览条 #msg-rail 应已移除');
+    assert.equal(env.doc.getElementById('btn-jump-last-user'), null, '旧回到上次提问圆钮应已移除');
+    assert.ok(env.doc.getElementById('btn-jump-prompt'), '应保留底部待选问题提示胶囊');
+    assert.equal(navEl.querySelectorAll('.chat-nav-btn').length, 5, '应渲染 5 枚统一导航按钮');
+    assert.equal(navEl.hidden, false);
+    assert.equal(env.doc.body.classList.contains('has-chat-nav'), true);
+    assert.equal(navEl.classList.contains('is-compact'), false);
 
-    // 模拟键盘弹出短视口：.messages-stage 高度仅 140px
+    // 1. 短视口（140px）：切为紧凑态并保持可见
     stageEl.clientHeight = 140;
     app.physics.msgEl.clientHeight = 140;
-    env.vv.height = 480;
-    env.vv._emit('resize');
     app.hooks().renderSnapshot(app.hooks().getLatestSnap());
+    assert.equal(navEl.hidden, false);
+    assert.equal(navEl.classList.contains('is-compact'), true, '短视口下应切为紧凑态避免裁切');
 
-    const dotCount = railEl.querySelectorAll('.msg-rail-item').length;
-    assert.equal(railEl.hidden, false);
-    assert.ok(dotCount <= Math.floor((140 - 12) / 10), `短视口轨道点数 (${dotCount}) 必须按舞台高度收敛`);
-    assert.ok(dotCount >= 3, '收敛后仍应保留至少 3 个导览节点');
+    // 2. 软键盘弹出（kb-open）：自动隐藏并清除 has-chat-nav
+    app.physics.appEl.classList.add('kb-open');
+    app.hooks().renderSnapshot(app.hooks().getLatestSnap());
+    assert.equal(navEl.hidden, true, '软键盘弹出时应自动隐藏悬浮导航栏');
+    assert.equal(env.doc.body.classList.contains('has-chat-nav'), false);
+    app.physics.appEl.classList.remove('kb-open');
+
+    // 3. 恢复正常高度并在设置中关闭开关
+    stageEl.clientHeight = 620;
+    app.physics.msgEl.clientHeight = 620;
+    app.hooks().renderSnapshot(app.hooks().getLatestSnap());
+    assert.equal(navEl.hidden, false);
+    assert.equal(navEl.classList.contains('is-compact'), false);
+
+    const toggleCb = env.doc.getElementById('rset-show-msg-rail');
+    assert.ok(toggleCb);
+    toggleCb.checked = false;
+    toggleCb.dispatchEvent({ type: 'change', target: toggleCb });
+    assert.equal(navEl.hidden, true, '关闭设置开关后应立即隐藏悬浮导航栏');
+    assert.equal(env.doc.body.classList.contains('has-chat-nav'), false);
+
+    toggleCb.checked = true;
+    toggleCb.dispatchEvent({ type: 'change', target: toggleCb });
+    assert.equal(navEl.hidden, false, '重新开启设置开关后应恢复显示悬浮导航栏');
+  } finally {
+    app.cleanup();
+  }
+});
+
+test('远程端 UI: 5 键悬浮导航支持顶部、逐轮上下跳转（含连点）、底部及展开/收起思考同步', async () => {
+  const msgs = [
+    { id: 'u-0', role: 'user', text: 'sample prompt 1', stepIndex: 0, msgIndex: 0 },
+    { id: 'a-1', role: 'assistant', text: 'sample reply 1', html: '<p>sample reply 1</p>', thoughtText: 'sample thought 1', msgIndex: 1 },
+    { id: 'u-2', role: 'user', text: 'sample prompt 2', stepIndex: 2, msgIndex: 2 },
+    { id: 'a-3', role: 'assistant', text: 'sample reply 2', html: '<p>sample reply 2</p>', thoughtText: 'sample thought 2', msgIndex: 3 },
+    { id: 'u-4', role: 'user', text: 'sample prompt 3', stepIndex: 4, msgIndex: 4 },
+    { id: 'a-5', role: 'assistant', text: 'sample reply 3', html: '<p>sample reply 3</p>', msgIndex: 5 }
+  ];
+  const env = createScrollJumpDomEnv();
+  const app = bootMobileAppInEnv(env, { mockMessages: msgs });
+  try {
+    await new Promise((r) => setTimeout(r, 60));
+    const { msgEl } = app.physics;
+    msgEl.scrollHeight = 1800;
+    msgEl.clientHeight = 500;
+    const maxScroll = msgEl.scrollHeight - msgEl.clientHeight;
+
+    const userEls = Array.from(msgEl.children).filter((el) => (
+      el.classList?.contains('msg-user-group') || (el.classList?.contains('msg') && el.classList?.contains('user'))
+    ));
+    assert.equal(userEls.length, 3);
+    userEls[0].offsetTop = 20;
+    userEls[1].offsetTop = 480;
+    userEls[2].offsetTop = 980;
+
+    const btnTop = env.doc.getElementById('chat-nav-top');
+    const btnPrev = env.doc.getElementById('chat-nav-prev');
+    const btnNext = env.doc.getElementById('chat-nav-next');
+    const btnBottom = env.doc.getElementById('chat-nav-bottom');
+    const btnThink = env.doc.getElementById('chat-nav-think');
+
+    // 从底部连续点击「上一轮」：第 3 轮 -> 第 2 轮 -> 第 1 轮 -> 顶部 0
+    msgEl.scrollTop = maxScroll;
+    btnPrev.dispatchEvent({ type: 'click' });
+    assert.equal(msgEl.scrollTop, 970);
+    assert.equal(app.hooks().getStickBottom(), false);
+    assert.equal(userEls[2].classList.contains('msg-rail-flash'), true);
+
+    btnPrev.dispatchEvent({ type: 'click' });
+    assert.equal(msgEl.scrollTop, 470);
+    assert.equal(userEls[1].classList.contains('msg-rail-flash'), true);
+
+    btnPrev.dispatchEvent({ type: 'click' });
+    assert.equal(msgEl.scrollTop, 10);
+    assert.equal(userEls[0].classList.contains('msg-rail-flash'), true);
+
+    btnPrev.dispatchEvent({ type: 'click' });
+    assert.equal(msgEl.scrollTop, 0);
+
+    // 从顶部连续点击「下一轮」：第 2 轮 -> 第 3 轮 -> 底部（恢复 stickBottom）
+    btnNext.dispatchEvent({ type: 'click' });
+    assert.equal(msgEl.scrollTop, 470);
+    btnNext.dispatchEvent({ type: 'click' });
+    assert.equal(msgEl.scrollTop, 970);
+    btnNext.dispatchEvent({ type: 'click' });
+    assert.equal(msgEl.scrollTop, maxScroll);
+    assert.equal(app.hooks().getStickBottom(), true);
+
+    // 「顶部」与「底部」直达
+    btnTop.dispatchEvent({ type: 'click' });
+    assert.equal(msgEl.scrollTop, 0);
+    assert.equal(app.hooks().getStickBottom(), false);
+    btnBottom.dispatchEvent({ type: 'click' });
+    assert.equal(msgEl.scrollTop, maxScroll);
+    assert.equal(app.hooks().getStickBottom(), true);
+
+    // 「展开思考 / 收起思考」联动切换（即使默认 showThinking=false 隐藏思考区也能一键揭示并展开）
+    const thoughtBoxes = Array.from(msgEl.querySelectorAll('.thought-box'));
+    assert.equal(thoughtBoxes.length, 2);
+    assert.equal(env.doc.body.classList.contains('hide-thinking'), true);
+    assert.equal(env.doc.body.classList.contains('chat-nav-reveal-thinking'), false);
+    assert.equal(btnThink.getAttribute('aria-pressed'), 'false');
+    assert.equal(btnThink.classList.contains('is-active'), false);
+    assert.equal(btnThink.querySelector('.chat-nav-label').textContent, '展开思考');
+
+    btnThink.dispatchEvent({ type: 'click' });
+    assert.equal(env.doc.body.classList.contains('chat-nav-reveal-thinking'), true, '默认隐藏思考区时点击灯泡应临时揭示思考块');
+    assert.equal(thoughtBoxes.every((b) => Boolean(b.open)), true);
+    assert.equal(btnThink.getAttribute('aria-pressed'), 'true');
+    assert.equal(btnThink.classList.contains('is-active'), true);
+    assert.equal(btnThink.querySelector('.chat-nav-label').textContent, '收起思考');
+
+    btnThink.dispatchEvent({ type: 'click' });
+    assert.equal(env.doc.body.classList.contains('chat-nav-reveal-thinking'), false, '再次点击收起思考应恢复隐藏态');
+    assert.equal(thoughtBoxes.every((b) => !b.open), true);
+    assert.equal(btnThink.getAttribute('aria-pressed'), 'false');
+    assert.equal(btnThink.classList.contains('is-active'), false);
+    assert.equal(btnThink.querySelector('.chat-nav-label').textContent, '展开思考');
+
+    // 底部快捷栏不再出现重复的「展开/收起思考」按钮
+    const chipsText = Array.from(env.doc.getElementById('chips').children).map((c) => String(c.textContent || ''));
+    assert.equal(chipsText.includes('展开/收起思考'), false, '底部快捷栏不应重复展示「展开/收起思考」');
+    assert.equal(chipsText.includes('/compact'), true, '底部快捷栏应保留 /compact');
   } finally {
     app.cleanup();
   }

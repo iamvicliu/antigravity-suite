@@ -313,6 +313,7 @@
         document.body.classList.toggle('hide-thinking', !cfg.showThinking);
         document.body.classList.toggle('hide-composer-tools', !cfg.showComposerTools);
       }
+      if (typeof syncChatNavThinkState === 'function') syncChatNavThinkState();
       syncChipsBarVisibility(snap, cfg);
       if (dockEl && !cfg.showApprovals) dockEl.hidden = true;
       return cfg;
@@ -1762,13 +1763,19 @@
           if (missingFallbackAttemptedId !== selectedConversationId) {
             const missingId = selectedConversationId;
             missingFallbackAttemptedId = missingId;
+            clientConvSnapCache.delete(missingId);
+            extraConvMap.delete(missingId);
+            if (activeMsgSessionId === missingId) activeMsgSessionId = '';
             const convPool = Array.isArray(snap.conversations) ? snap.conversations : [];
             const fallbackConv = convPool.find((c) => c && isPersistableConversationId(c.id) && c.id !== missingId && !c.archived) || null;
             if (fallbackConv) {
               applySelectedConversation(fallbackConv.id);
-              showToast('原对话已不存在，已切换至最近对话');
+              showToast(snap.staleRemoved ? '该对话本地记录已移出或不存在，已从列表移除并切换至最近对话' : '原对话已不存在，已切换至最近对话');
             } else {
               applySelectedConversation('', { clearPersisted: true });
+              if (snap.staleRemoved) {
+                showToast('该对话本地记录已移出或不存在，已从列表移除');
+              }
               if (typeof apiAction === 'function') {
                 void apiAction({ action: 'switch-conversation', conversationId: '' }, { skipAutoRender: true }).catch(() => {});
               }
@@ -1818,6 +1825,7 @@
         activeMsgHistorySource = hasValidTotalMsgs ? (nextHistSource || 'dom') : 'dom';
         msgCacheEpoch += 1;
         sessionMsgsByIndex.clear();
+        clearThoughtUiState();
         openThoughtIdxSet.clear();
         promptDraftState.clear();
         if (typeof promptDockExpandState !== 'undefined' && promptDockExpandState && typeof promptDockExpandState.clear === 'function') promptDockExpandState.clear();
@@ -1833,7 +1841,7 @@
         // 也一律视为降级回退快照，在写入前先清空旧索引缓存，防止旧轨迹键与回退键混排重复
         msgCacheEpoch += 1;
         sessionMsgsByIndex.clear();
-        openThoughtIdxSet.clear();
+        clearThoughtUiState();
         foldStateMap.clear();
         loadingEarlierMsgs = false;
         backfillingMsgGaps = false;
@@ -1842,7 +1850,7 @@
         // RPC 偶发降级 domTail（写入 0..59 临时键）后恢复全量轨迹时，清空旧临时键防止前 60 条重复错序
         msgCacheEpoch += 1;
         sessionMsgsByIndex.clear();
-        openThoughtIdxSet.clear();
+        clearThoughtUiState();
         foldStateMap.clear();
         loadingEarlierMsgs = false;
         backfillingMsgGaps = false;
@@ -1850,7 +1858,7 @@
       } else if (activeMsgHistorySource === 'isolated_error' && nextHistSource === 'trajectory') {
         msgCacheEpoch += 1;
         sessionMsgsByIndex.clear();
-        openThoughtIdxSet.clear();
+        clearThoughtUiState();
         foldStateMap.clear();
         loadingEarlierMsgs = false;
         backfillingMsgGaps = false;
@@ -1859,7 +1867,7 @@
         // 轨迹显式降级至 DOM / isolated_error 或缺失来源时清空旧轨迹索引键，防止双源键混排重复
         msgCacheEpoch += 1;
         sessionMsgsByIndex.clear();
-        openThoughtIdxSet.clear();
+        clearThoughtUiState();
         foldStateMap.clear();
         loadingEarlierMsgs = false;
         backfillingMsgGaps = false;
@@ -3152,24 +3160,6 @@
 
       if (chipsSource !== 'suggestions') {
         items.push({ cls: 'chip', text: '/compact', act: () => apiAction({ action: 'send', text: '/compact', skipStagedUploads: true }) });
-        items.push({
-          cls: 'chip',
-          text: '展开/收起思考',
-          act: () => {
-            const boxes = Array.from(document.querySelectorAll('#messages .thought-box'));
-            if (!boxes.length) { showToast('当前消息暂无思考过程'); return { ok: true }; }
-            const anyClosed = boxes.some((b) => !(b.open || (typeof b.hasAttribute === 'function' && b.hasAttribute('open'))));
-            boxes.forEach((b) => {
-              b.open = anyClosed;
-              if (typeof b.setAttribute === 'function' && typeof b.removeAttribute === 'function') {
-                if (anyClosed) b.setAttribute('open', '');
-                else b.removeAttribute('open');
-              }
-              hydrateThoughtDetails(b);
-            });
-            return { ok: true };
-          }
-        });
       }
 
       const hasActionableChip = items.some((it) => !it.isModeToggle);

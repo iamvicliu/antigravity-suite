@@ -9653,6 +9653,18 @@
       }
     }
     const clickTargetEl = (e.target && e.target.nodeType === 1) ? e.target : e.target?.parentElement;
+    const btwPillEl = clickTargetEl?.closest?.('.ag-btw-pill[data-ag-btw-cid]');
+    if (btwPillEl) {
+      const btwCid = btwPillEl.getAttribute('data-ag-btw-cid') || '';
+      const btwSqId = btwPillEl.getAttribute('data-ag-btw-sqid') || '';
+      if (btwCid) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        void openDesktopSideQuestion(btwCid, btwSqId);
+        return;
+      }
+    }
     if (clickTargetEl?.closest?.('[data-testid="model-selector-trigger"]') && !(typeof getSessionIdFromLocation === 'function' ? getSessionIdFromLocation() : '')) {
       newChatAutoApplyState.userManualPick = true;
       newChatAutoApplyState.settled = true;
@@ -9735,6 +9747,21 @@
 
   function onDocKeydown(e) {
     syncCmdModifierState(Boolean(e.metaKey || e.ctrlKey));
+    if ((e.key === 'Enter' || e.key === ' ') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const targetEl = (e.target && e.target.nodeType === 1) ? e.target : document.activeElement;
+      const btwPillEl = targetEl?.closest?.('.ag-btw-pill[data-ag-btw-cid]');
+      if (btwPillEl) {
+        const btwCid = btwPillEl.getAttribute('data-ag-btw-cid') || '';
+        const btwSqId = btwPillEl.getAttribute('data-ag-btw-sqid') || '';
+        if (btwCid) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+          void openDesktopSideQuestion(btwCid, btwSqId);
+          return;
+        }
+      }
+    }
     if (typeof handleSidebarFoldersKeydown === 'function' && handleSidebarFoldersKeydown(e)) {
       return;
     }
@@ -11937,6 +11964,20 @@
         }
       }
     }
+    const hasBtwActiveNow = Array.from(cascadeSideQuestionAttentionMap.values()).some((b) => b && (b.state === 'running' || b.state === 'waiting'));
+    if (
+      !(typeof document !== 'undefined' && document.hidden) &&
+      resolveLanguageServerCsrfToken() &&
+      Boolean(document.querySelector?.('[data-testid="conversation-row-sidebar"]'))
+    ) {
+      const btwInterval = hasBtwActiveNow ? 3500 : 8000;
+      if (Date.now() - lastCascadeSummaryFetchAt >= btwInterval) {
+        lastCascadeSummaryFetchAt = Date.now();
+        void refreshCascadeTrajectorySummaries();
+      }
+    }
+    markVisibleNativeBtwReadNow(resolveEffectiveSidebarActiveCid());
+    syncNativeRowBtwBadges();
     if (
       autoPersistZhTitleEnabled &&
       uiLang === 'zh' &&
@@ -12060,6 +12101,16 @@
     document.querySelectorAll('.ag-risk-banner').forEach(safeRemove);
     document.querySelectorAll('[data-ag-risk-card]').forEach((el) => el.removeAttribute('data-ag-risk-card'));
     document.querySelectorAll('[data-ag-shortcut]').forEach((el) => el.removeAttribute('data-ag-shortcut'));
+    document.querySelectorAll('[data-ag-btw-badge]').forEach(safeRemove);
+    safeRemove(document.getElementById(SIDEBAR_BTW_STYLE_ID));
+    if (desktopSideQuestionPollTimer) {
+      clearTimeout(desktopSideQuestionPollTimer);
+      desktopSideQuestionPollTimer = null;
+    }
+    desktopSideQuestionOpenSeq += 1;
+    cascadeSideQuestionsByParent.clear();
+    cascadeSideQuestionAttentionMap.clear();
+    cascadeSideQuestionViewedAtMap.clear();
     safeRemove(document.getElementById(DOC_STYLE_ID));
     autoCompactState.inFlightMap.clear();
     autoCompactState.lastFiredMap.clear();
@@ -13512,12 +13563,494 @@
   }
 
   const cascadeSummaryMap = new Map();
+  const cascadeSideQuestionsByParent = new Map();
+  const cascadeSideQuestionAttentionMap = new Map();
+  const cascadeSideQuestionViewedAtMap = new Map();
+  const SIDEBAR_BTW_STYLE_ID = 'ag-enh-btw-sidebar-style';
+  let desktopSideQuestionPollTimer = null;
+  let desktopSideQuestionOpenSeq = 0;
   const sidebarArchivedConvIds = new Set();
   const sidebarHiddenSubagentIds = new Set();
   const sidebarFolderViewedAtMap = new Map();
   const sidebarFolderBgUnreadSet = new Set();
   let lastCascadeSummaryFetchAt = 0;
   let cascadeSummaryInflightPromise = null;
+
+  function isSideQuestionSummaryMeta(meta) {
+    return Boolean(meta && (meta.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION' || meta.trajectoryType === 22));
+  }
+
+  function ensureSidebarBtwBadgeStyles() {
+    if (typeof document === 'undefined' || !document.head) return;
+    if (document.getElementById(SIDEBAR_BTW_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = SIDEBAR_BTW_STYLE_ID;
+    style.textContent = `
+      @keyframes ag-btw-dot-pulse{0%,100%{opacity:.35;transform:scale(.84)}50%{opacity:1;transform:scale(1.08)}}
+      .ag-btw-pill{
+        position:relative;z-index:5;display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:999px;
+        font-size:10px;font-weight:700;line-height:14px;letter-spacing:.02em;white-space:nowrap;flex-shrink:0;
+        border:1px solid var(--ag-accent-border,rgba(167,139,250,.34));
+        background:var(--ag-accent-bg,rgba(167,139,250,.14));
+        color:var(--ag-effective-accent,#a78bfa);
+        pointer-events:auto;cursor:pointer;transition:filter .12s ease,transform .12s ease;
+      }
+      .ag-btw-pill:hover{filter:brightness(1.1)}
+      .ag-btw-pill:active{transform:scale(.96)}
+      .ag-btw-pill-dot{width:5px;height:5px;border-radius:999px;background:var(--ag-effective-accent,#a78bfa);flex-shrink:0}
+      .ag-btw-pill[data-btw-state="waiting"]{border-color:rgba(245,158,11,.46);background:rgba(245,158,11,.15);color:#f59e0b}
+      .ag-btw-pill[data-btw-state="waiting"] .ag-btw-pill-dot{background:#f59e0b;animation:ag-btw-dot-pulse 1.1s ease-in-out infinite}
+      .ag-btw-pill[data-btw-state="running"] .ag-btw-pill-dot{animation:ag-btw-dot-pulse 1.2s ease-in-out infinite}
+      .ag-btw-pill[data-btw-state="error"]{border-color:rgba(248,113,113,.46);background:rgba(248,113,113,.15);color:#f87171}
+      .ag-btw-pill[data-btw-state="error"] .ag-btw-pill-dot{background:#f87171}
+      .ag-btw-pill[data-btw-state="unread"] .ag-btw-pill-dot{box-shadow:0 0 0 2.5px var(--ag-accent-bg,rgba(167,139,250,.22))}
+      html.light .ag-btw-pill[data-btw-state="running"],
+      html.light .ag-btw-pill[data-btw-state="unread"],
+      html[data-theme="light"] .ag-btw-pill[data-btw-state="running"],
+      html[data-theme="light"] .ag-btw-pill[data-btw-state="unread"],
+      body[data-agy-theme]:not(.dark) .ag-btw-pill[data-btw-state="running"],
+      body[data-agy-theme]:not(.dark) .ag-btw-pill[data-btw-state="unread"],
+      #ag-sidebar-folders-section[data-ag-theme="light"] .ag-btw-pill[data-btw-state="running"],
+      #ag-sidebar-folders-section[data-ag-theme="light"] .ag-btw-pill[data-btw-state="unread"],
+      #ag-sidebar-project-groups-section[data-ag-theme="light"] .ag-btw-pill[data-btw-state="running"],
+      #ag-sidebar-project-groups-section[data-ag-theme="light"] .ag-btw-pill[data-btw-state="unread"]{
+        color:var(--ag-effective-accent,#7c3aed);
+      }
+      html.light .ag-btw-pill[data-btw-state="waiting"],
+      html[data-theme="light"] .ag-btw-pill[data-btw-state="waiting"],
+      body[data-agy-theme]:not(.dark) .ag-btw-pill[data-btw-state="waiting"]{color:#b45309}
+      html.light .ag-btw-pill[data-btw-state="error"],
+      html[data-theme="light"] .ag-btw-pill[data-btw-state="error"],
+      body[data-agy-theme]:not(.dark) .ag-btw-pill[data-btw-state="error"]{color:#b91c1c}
+      [data-testid="conversation-row-sidebar"] .ag-btw-pill[data-ag-btw-badge]{margin-left:4px;flex-shrink:0}
+      html[data-ag-cmd-down="1"] [data-testid="conversation-row-sidebar"][data-ag-shortcut] .ag-btw-pill[data-ag-btw-badge]{display:none!important}
+    `;
+    document.head.appendChild(style);
+  }
+
+  function recomputeSideQuestionAttentionForParent(parentId) {
+    const pid = String(parentId || '').trim();
+    if (!pid) return null;
+    const list = cascadeSideQuestionsByParent.get(pid) || [];
+    if (!list.length) {
+      cascadeSideQuestionAttentionMap.delete(pid);
+      return null;
+    }
+    let waitingSq = null;
+    let runningSq = null;
+    let errorSq = null;
+    let unreadSq = null;
+    let unreadCount = 0;
+    const pickNewer = (cur, cand) => (!cur || (Number(cand.mtime) || 0) >= (Number(cur.mtime) || 0)) ? cand : cur;
+    for (const sq of list) {
+      if (!sq) continue;
+      if (sq.runState === 'waiting') waitingSq = pickNewer(waitingSq, sq);
+      else if (sq.runState === 'running') runningSq = pickNewer(runningSq, sq);
+      else if (sq.runState === 'error' && sq.unread !== false) errorSq = pickNewer(errorSq, sq);
+      else if (sq.runState === 'idle' && sq.unread === true) {
+        unreadCount += 1;
+        unreadSq = pickNewer(unreadSq, sq);
+      }
+    }
+    let state = '';
+    let chosen = null;
+    if (waitingSq) { state = 'waiting'; chosen = waitingSq; }
+    else if (runningSq) { state = 'running'; chosen = runningSq; }
+    else if (errorSq) { state = 'error'; chosen = errorSq; }
+    else if (unreadSq) { state = 'unread'; chosen = unreadSq; }
+    if (!state) {
+      cascadeSideQuestionAttentionMap.delete(pid);
+      return null;
+    }
+    const label = state === 'waiting'
+      ? tr('BTW 待确认', 'BTW waiting')
+      : (state === 'running' ? tr('BTW 运行中', 'BTW running') : (state === 'error' ? tr('BTW 异常', 'BTW error') : tr('BTW 新进展', 'BTW update')));
+    const sqTitle = String(chosen?.title || '').trim().slice(0, 48);
+    const tip = sqTitle ? `${label} · ${sqTitle}` : label;
+    const summary = {
+      state,
+      label,
+      tip,
+      title: sqTitle,
+      attentionId: String(chosen?.id || ''),
+      count: list.length,
+      unreadCount
+    };
+    cascadeSideQuestionAttentionMap.set(pid, summary);
+    return summary;
+  }
+
+  function isElementBoxVisible(el) {
+    if (!el || el.closest?.('[hidden]')) return false;
+    if (el.closest?.('[data-side-panel-open="false"], [data-aux-pane-open="false"]')) return false;
+    const rect = el.getBoundingClientRect?.();
+    return Boolean(rect && (rect.width > 0 || rect.height > 0));
+  }
+
+  function extractSideQuestionIdFromTabEl(el) {
+    if (!el) return '';
+    const tabId = String(el.getAttribute?.('data-tab-id') || '').trim();
+    if (tabId && tabId !== 'side_question__draft' && tabId.startsWith('side_question__')) {
+      return tabId.slice('side_question__'.length).trim();
+    }
+    const explicitSqId = String(el.getAttribute?.('data-side-question-id') || '').trim();
+    if (explicitSqId) return explicitSqId;
+    const panelCascadeId = String(el.getAttribute?.('data-cascade-id') || '').trim();
+    if (panelCascadeId) return panelCascadeId;
+    return '';
+  }
+
+  function isTabOrPanelElementActive(el) {
+    if (!el) return false;
+    if (el.getAttribute?.('aria-selected') === 'true') return true;
+    if (el.getAttribute?.('data-active') === 'true') return true;
+    if (el.getAttribute?.('data-state') === 'active') return true;
+    if (el.classList?.contains?.('active')) return true;
+    const tabId = String(el.getAttribute?.('data-tab-id') || '').trim();
+    const strip = el.closest?.('[data-side-panel-strip]');
+    const activeTabId = String(strip?.getAttribute?.('data-active-tab-id') || '').trim();
+    if (tabId && activeTabId) {
+      return tabId === activeTabId;
+    }
+    const auxTabWrap = el.closest?.('.agy-aux-tab');
+    if (auxTabWrap?.classList?.contains?.('bg-secondary')) return true;
+    return false;
+  }
+
+  function detectVisibleNativeBtwContext(activeCid) {
+    if (typeof document === 'undefined' || !activeCid) {
+      return { visible: false, activeSqIds: new Set(), activeTitle: '' };
+    }
+    const activeSqIds = new Set();
+    let visible = false;
+
+    const sqTabs = Array.from(document.querySelectorAll?.('[data-tab-id^="side_question__"], [data-side-question-id]') || []);
+    for (const tabEl of sqTabs) {
+      if (!isElementBoxVisible(tabEl)) continue;
+      visible = true;
+      if (!isTabOrPanelElementActive(tabEl)) continue;
+      const sqId = extractSideQuestionIdFromTabEl(tabEl);
+      if (sqId) activeSqIds.add(sqId);
+    }
+
+    const sqPanels = Array.from(document.querySelectorAll?.('[data-testid="side-question-panel"], [data-testid="side-question-container"]') || []);
+    for (const pEl of sqPanels) {
+      if (!isElementBoxVisible(pEl)) continue;
+      visible = true;
+      const sqId = extractSideQuestionIdFromTabEl(pEl);
+      if (sqId) activeSqIds.add(sqId);
+    }
+
+    let activeTitle = '';
+    if (activeSqIds.size === 0) {
+      const titleEls = Array.from(document.querySelectorAll?.('[data-testid="side-question-tab-header-title"]') || []);
+      const visibleTitles = [];
+      for (const el of titleEls) {
+        if (!isElementBoxVisible(el)) continue;
+        visible = true;
+        const txt = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt === 'New Side Question' || txt === '新建旁路提问') continue;
+        const hostTab = el.closest?.('[role="tab"], [data-tab-id], [data-active], [data-state]');
+        if (hostTab && !isTabOrPanelElementActive(hostTab)) continue;
+        visibleTitles.push(txt);
+      }
+      if (visibleTitles.length === 1) {
+        activeTitle = visibleTitles[0];
+      }
+    }
+
+    return { visible, activeSqIds, activeTitle };
+  }
+
+  function markVisibleNativeBtwReadNow(activeCid = '') {
+    const curActive = String(activeCid || resolveEffectiveSidebarActiveCid() || '').trim();
+    if (!curActive || !isWindowActiveFocused()) return false;
+    const list = cascadeSideQuestionsByParent.get(curActive);
+    if (!Array.isArray(list) || !list.length) return false;
+    const ctx = detectVisibleNativeBtwContext(curActive);
+    if (!ctx.visible) return false;
+    if (ctx.activeSqIds.size === 0 && !ctx.activeTitle) return false;
+
+    const candidates = list.filter((sq) => sq && (sq.runState === 'idle' || sq.runState === 'error') && sq.unread);
+    if (!candidates.length) return false;
+
+    let matched = [];
+    if (ctx.activeSqIds.size > 0) {
+      matched = candidates.filter((sq) => ctx.activeSqIds.has(sq.id));
+    } else if (ctx.activeTitle) {
+      // 必须在父会话全部 BTW 中确认标题唯一，避免同名 BTW“一已读一未读”时查看已读项误清未读项
+      const allTitleMatches = list.filter((sq) => sq && sq.title && sq.title === ctx.activeTitle);
+      if (allTitleMatches.length === 1) {
+        const onlyMatch = allTitleMatches[0];
+        if ((onlyMatch.runState === 'idle' || onlyMatch.runState === 'error') && onlyMatch.unread) {
+          matched = [onlyMatch];
+        }
+      }
+    }
+    if (!matched.length) return false;
+
+    const now = Date.now();
+    let changed = false;
+    for (const sq of matched) {
+      sq.unread = false;
+      sq.lastViewedAt = Math.max(Number(sq.lastViewedAt) || 0, Number(sq.mtime) || 0, now);
+      cascadeSideQuestionViewedAtMap.set(sq.id, sq.lastViewedAt);
+      changed = true;
+    }
+    if (changed) {
+      recomputeSideQuestionAttentionForParent(curActive);
+      syncNativeRowBtwBadges();
+      if (featureFlags.showSidebarFolders !== false && typeof syncSidebarFoldersUi === 'function') syncSidebarFoldersUi();
+      if (featureFlags.showProjectGroups === true && typeof syncSidebarProjectGroupsUi === 'function') syncSidebarProjectGroupsUi();
+    }
+    return changed;
+  }
+
+  function ensureAuxSidePanelExpandedForTarget(targetEl = null) {
+    if (typeof document === 'undefined') return false;
+    const closedScope = targetEl?.closest?.('[data-side-panel-open="false"], [data-aux-pane-open="false"]')
+      || document.querySelector?.('[data-side-panel-open="false"], [data-aux-pane-open="false"]');
+    if (!closedScope) return false;
+    const auxToggleBtn = document.querySelector?.('button[data-testid="toggle-aux-sidebar"]');
+    if (auxToggleBtn && typeof auxToggleBtn.click === 'function') {
+      auxToggleBtn.click();
+      return true;
+    }
+    return false;
+  }
+
+  function findAndActivateNativeBtwInDom(sqId = '', sqTitle = '', opts = {}) {
+    if (typeof document === 'undefined') return { opened: false, byId: false };
+    const cleanSqId = String(sqId || '').trim();
+    const cleanTitle = String(sqTitle || '').trim();
+    const allowTrigger = opts.allowTrigger !== false;
+    const allowTitleMatch = opts.allowTitleMatch !== false;
+    const dangerActionRe = /delete|remove|stop|cancel|close|minimize|删除|移除|停止|取消|关闭|最小化/i;
+    const isDangerBtn = (el) => {
+      if (!el) return true;
+      const metaStr = [
+        el.getAttribute?.('data-testid'),
+        el.getAttribute?.('aria-label'),
+        el.getAttribute?.('title')
+      ].filter(Boolean).join(' ');
+      return dangerActionRe.test(metaStr);
+    };
+
+    const tryClickTarget = (targetEl, byId) => {
+      if (!targetEl || isDangerBtn(targetEl)) return null;
+      if (allowTrigger) {
+        ensureAuxSidePanelExpandedForTarget(targetEl);
+      }
+      if (typeof targetEl.click === 'function') targetEl.click();
+      return { opened: true, byId };
+    };
+
+    const findExactIdEl = () => {
+      if (!cleanSqId) return null;
+      const escapedSqId = escapeCssIdent(cleanSqId);
+      const idSelectors = [
+        `button[data-tab-id="side_question__${escapedSqId}"]`,
+        `[data-tab-id="side_question__${escapedSqId}"]`,
+        `[data-tab-id="${escapedSqId}"]`,
+        `[data-side-question-id="${escapedSqId}"]`,
+        `[data-testid="side-question-row"][data-cascade-id="${escapedSqId}"]`
+      ];
+      for (const sel of idSelectors) {
+        const hit = document.querySelector?.(sel);
+        if (hit && !isDangerBtn(hit)) return hit;
+      }
+      return null;
+    };
+
+    const exactHit = findExactIdEl();
+    if (exactHit) {
+      const res = tryClickTarget(exactHit, true);
+      if (res) return res;
+    }
+
+    if (allowTitleMatch && cleanTitle) {
+      const tabEls = Array.from(document.querySelectorAll?.('button[data-tab-id^="side_question__"], [role="tab"][data-tab-id*="side_question"], [data-testid="side-question-row"]') || []);
+      const titleHits = [];
+      for (const tabEl of tabEls) {
+        const tabId = String(tabEl.getAttribute?.('data-tab-id') || '').trim();
+        if (tabId === 'side_question__draft' || isDangerBtn(tabEl)) continue;
+        const txt = String(tabEl.querySelector?.('[data-testid="side-question-tab-header-title"]')?.textContent || tabEl.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt === cleanTitle) titleHits.push(tabEl);
+      }
+      if (titleHits.length === 1) {
+        const res = tryClickTarget(titleHits[0], false);
+        if (res) return res;
+      }
+    }
+
+    if (!allowTrigger) {
+      return { opened: false, byId: false };
+    }
+
+    const triggerCandidates = [];
+    if (document.querySelector?.('[data-side-panel-open="false"], [data-aux-pane-open="false"]')) {
+      const auxBtn = document.querySelector?.('button[data-testid="toggle-aux-sidebar"]');
+      if (auxBtn) triggerCandidates.push(auxBtn);
+    }
+    const rawSideQBtns = Array.from(document.querySelectorAll?.(
+      'button[data-testid*="side-question"], button[aria-label*="Side Question"], button[aria-label*="旁路"], button[aria-label*="副问题"], button[title*="Side Question"], button[title*="旁路"]'
+    ) || []);
+    for (const btn of rawSideQBtns) {
+      const tid = String(btn.getAttribute?.('data-testid') || '');
+      if (tid === 'new-tab-card-side-question' || tid === 'side-question-row-delete') continue;
+      triggerCandidates.push(btn);
+    }
+    if (!document.querySelector?.('[data-testid="side-panel-new-tab-view"]')) {
+      const newTabBtn = document.querySelector?.('button[data-testid="side-panel-new-tab-button"]');
+      if (newTabBtn) triggerCandidates.push(newTabBtn);
+    }
+    for (const btn of triggerCandidates) {
+      if (isDangerBtn(btn)) continue;
+      if (typeof btn.click === 'function') {
+        btn.click();
+        const hitAfterOpen = findExactIdEl();
+        if (hitAfterOpen && typeof hitAfterOpen.click === 'function') {
+          hitAfterOpen.click();
+          return { opened: true, byId: true };
+        }
+        return { opened: true, byId: false };
+      }
+    }
+    return { opened: false, byId: false };
+  }
+
+  async function openDesktopSideQuestion(rawCid, rawSqId = '') {
+    const cid = String(rawCid || '').trim();
+    if (!cid || disposed) return { ok: false, opened: false };
+    const list = cascadeSideQuestionsByParent.get(cid) || [];
+    const attn = cascadeSideQuestionAttentionMap.get(cid) || null;
+    const sqId = String(rawSqId || attn?.attentionId || '').trim();
+    const targetSq = sqId ? list.find((x) => x && x.id === sqId) : null;
+    const sqTitle = String(targetSq?.title || attn?.title || '').trim();
+    const mySeq = ++desktopSideQuestionOpenSeq;
+    if (desktopSideQuestionPollTimer) {
+      clearTimeout(desktopSideQuestionPollTimer);
+      desktopSideQuestionPollTimer = null;
+    }
+
+    const activeCid = resolveEffectiveSidebarActiveCid();
+    if (activeCid !== cid) {
+      applySidebarFolderActiveImmediate(cid);
+      await switchToConversationInternal(cid, { fastSwitch: true, avoidExpandNative: true }).catch(() => null);
+    }
+    if (disposed || mySeq !== desktopSideQuestionOpenSeq) return { ok: false, opened: false };
+
+    const markTargetedReadIfDone = () => {
+      if (!targetSq || (targetSq.runState !== 'idle' && targetSq.runState !== 'error') || !targetSq.unread) return;
+      targetSq.unread = false;
+      targetSq.lastViewedAt = Math.max(Number(targetSq.lastViewedAt) || 0, Number(targetSq.mtime) || 0, Date.now());
+      cascadeSideQuestionViewedAtMap.set(targetSq.id, targetSq.lastViewedAt);
+      recomputeSideQuestionAttentionForParent(cid);
+      syncNativeRowBtwBadges();
+      if (featureFlags.showSidebarFolders !== false && typeof syncSidebarFoldersUi === 'function') syncSidebarFoldersUi();
+      if (featureFlags.showProjectGroups === true && typeof syncSidebarProjectGroupsUi === 'function') syncSidebarProjectGroupsUi();
+    };
+
+    const firstTry = findAndActivateNativeBtwInDom(sqId, sqTitle, {
+      allowTrigger: true,
+      allowTitleMatch: !sqId
+    });
+    if (firstTry.byId || (!sqId && firstTry.opened)) {
+      if (firstTry.byId) markTargetedReadIfDone();
+      return { ok: true, opened: true, byId: Boolean(firstTry.byId) };
+    }
+
+    let openedViaTrigger = Boolean(firstTry.opened);
+    let attempts = 0;
+    return await new Promise((resolve) => {
+      const stepPoll = () => {
+        if (disposed || mySeq !== desktopSideQuestionOpenSeq) {
+          resolve({ ok: false, opened: false });
+          return;
+        }
+        attempts += 1;
+        const hit = findAndActivateNativeBtwInDom(sqId, sqTitle, {
+          allowTrigger: !openedViaTrigger,
+          allowTitleMatch: !sqId
+        });
+        if (hit.opened) openedViaTrigger = true;
+        if (hit.byId || (!sqId && hit.opened)) {
+          if (hit.byId) markTargetedReadIfDone();
+          resolve({ ok: true, opened: true, byId: Boolean(hit.byId) });
+          return;
+        }
+        if (attempts >= 10) {
+          const titleFallback = (!sqId || !openedViaTrigger)
+            ? { opened: false, byId: false }
+            : findAndActivateNativeBtwInDom('', sqTitle, { allowTrigger: false, allowTitleMatch: true });
+          const finalOpened = Boolean(openedViaTrigger || titleFallback.opened);
+          resolve({ ok: true, opened: finalOpened, byId: false });
+          return;
+        }
+        desktopSideQuestionPollTimer = setTimeout(stepPoll, 120);
+      };
+      desktopSideQuestionPollTimer = setTimeout(stepPoll, 120);
+    });
+  }
+
+  function renderBtwPillHtml(btwState, btwTip, btwUnreadCount = 0, cid = '', sqId = '') {
+    if (!btwState) return '';
+    const txt = (btwState === 'unread' && Number(btwUnreadCount) > 1) ? `BTW ${Number(btwUnreadCount)}` : 'BTW';
+    const tip = escapeHtml(btwTip || '');
+    const cidAttr = cid ? ` data-ag-btw-cid="${escapeHtml(cid)}"` : '';
+    const sqAttr = sqId ? ` data-ag-btw-sqid="${escapeHtml(sqId)}"` : '';
+    const interactiveAttrs = cid ? ` role="button" tabindex="0"${cidAttr}${sqAttr}` : '';
+    return `<span class="ag-btw-pill" data-btw-state="${escapeHtml(btwState)}"${interactiveAttrs} title="${tip}" aria-label="${tip}"><span class="ag-btw-pill-dot" aria-hidden="true"></span><span>${escapeHtml(txt)}</span></span>`;
+  }
+
+  function syncNativeRowBtwBadges() {
+    if (disposed || typeof document === 'undefined') return;
+    const rows = document.querySelectorAll?.('[data-testid="conversation-row-sidebar"]') || [];
+    if (!rows.length) return;
+    if (cascadeSideQuestionAttentionMap.size > 0) {
+      ensureSidebarBtwBadgeStyles();
+    }
+    for (const row of rows) {
+      const cid = extractSidebarRowId(row);
+      const attn = cid ? cascadeSideQuestionAttentionMap.get(cid) : null;
+      const existing = row.querySelector?.('[data-ag-btw-badge]') || null;
+      if (!attn || !attn.state) {
+        if (existing) safeRemove(existing);
+        continue;
+      }
+      const txt = (attn.state === 'unread' && attn.unreadCount > 1) ? `BTW ${attn.unreadCount}` : 'BTW';
+      const sqId = String(attn.attentionId || '');
+      const sig = `${attn.state}|${txt}|${attn.tip}|${cid}|${sqId}`;
+      let badge = existing;
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'ag-btw-pill';
+        badge.setAttribute('data-ag-btw-badge', '1');
+        badge.setAttribute('role', 'button');
+        badge.setAttribute('tabindex', '0');
+        const statusHost = row.querySelector?.('.agy-row-status');
+        const actionsHost = row.querySelector?.('.agy-row-actions')
+          || row.querySelector?.('[data-testid="conversation-kebab"]')?.parentElement
+          || row.querySelector?.('[data-testid="conversation-row-actions"]');
+        if (statusHost?.parentElement && typeof statusHost.parentElement.insertBefore === 'function') {
+          statusHost.parentElement.insertBefore(badge, statusHost);
+        } else if (actionsHost?.parentElement && typeof actionsHost.parentElement.insertBefore === 'function') {
+          actionsHost.parentElement.insertBefore(badge, actionsHost);
+        } else {
+          row.appendChild(badge);
+        }
+      }
+      if (badge.getAttribute('data-btw-sig') !== sig) {
+        badge.setAttribute('data-btw-sig', sig);
+        badge.setAttribute('data-btw-state', attn.state);
+        badge.setAttribute('data-ag-btw-cid', cid);
+        badge.setAttribute('data-ag-btw-sqid', sqId);
+        badge.title = attn.tip || '';
+        badge.setAttribute('aria-label', attn.tip || '');
+        badge.innerHTML = `<span class="ag-btw-pill-dot" aria-hidden="true"></span><span>${escapeHtml(txt)}</span>`;
+      }
+    }
+  }
 
   function normalizeSidebarRunState(rawStatus, terminationReason = '') {
     const s = String(rawStatus || '').trim().toUpperCase();
@@ -13562,9 +14095,90 @@
           const summaries = data?.trajectorySummaries;
           if (!summaries || typeof summaries !== 'object') return;
           const activeCid = resolveEffectiveSidebarActiveCid();
+          const sqParentById = new Map();
+          const sqTitleById = new Map();
+          for (const [pCid, pMeta] of Object.entries(summaries)) {
+            if (!pCid || !pMeta || typeof pMeta !== 'object') continue;
+            if (isSideQuestionSummaryMeta(pMeta) || pMeta.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_COMMIT_MESSAGE_GENERATION' || pMeta.trajectoryType === 23) continue;
+            const ann = pMeta.annotations && typeof pMeta.annotations === 'object' ? pMeta.annotations : null;
+            if (!ann) continue;
+            const sqIds = Array.isArray(ann.sideQuestionCascadeIds)
+              ? ann.sideQuestionCascadeIds.map((x) => String(x || '').trim()).filter(Boolean)
+              : [];
+            for (const sqId of sqIds) sqParentById.set(sqId, pCid);
+            if (ann.sideQuestionTitles && typeof ann.sideQuestionTitles === 'object' && !Array.isArray(ann.sideQuestionTitles)) {
+              for (const [sqIdRaw, rawT] of Object.entries(ann.sideQuestionTitles)) {
+                const sqId = String(sqIdRaw || '').trim();
+                const tStr = String(rawT || '').replace(/[\r\n\0]+/g, ' ').trim();
+                if (!sqId) continue;
+                if (!sqParentById.has(sqId)) sqParentById.set(sqId, pCid);
+                if (tStr) sqTitleById.set(sqId, tStr);
+              }
+            }
+          }
+          const freshSqByParent = new Map();
           for (const [cid, meta] of Object.entries(summaries)) {
             if (!cid || !meta || typeof meta !== 'object') continue;
-            if (meta.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION' || meta.trajectoryType === 22 || meta.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_COMMIT_MESSAGE_GENERATION' || meta.trajectoryType === 23) continue;
+            if (meta.trajectoryType === 'CORTEX_TRAJECTORY_TYPE_COMMIT_MESSAGE_GENERATION' || meta.trajectoryType === 23) continue;
+            if (isSideQuestionSummaryMeta(meta)) {
+              const sqArchived = Boolean(meta.annotations?.archived === true || meta.trajectoryMetadata?.archived === true);
+              const parentId = sqParentById.get(cid)
+                || String(meta.trajectoryMetadata?.parentConversationId || meta.parentConversationId || '').trim();
+              if (!sqArchived && parentId) {
+                const prevSq = (cascadeSideQuestionsByParent.get(parentId) || []).find((x) => x && x.id === cid) || null;
+                const sqTitle = String(sqTitleById.get(cid) || meta.annotations?.title || meta.summary || prevSq?.title || '').trim().slice(0, 100);
+                const sqMtime = Math.max(meta.lastModifiedTime ? (Date.parse(meta.lastModifiedTime) || 0) : 0, Number(prevSq?.mtime) || 0);
+                const sqStepCount = Math.max(0, Number(meta.stepCount ?? prevSq?.stepCount ?? 0) || 0);
+                const sqRunState = normalizeSidebarRunState(meta.status, meta.latestExecutorTerminationReason);
+                const rawViewMs = Math.max(
+                  meta.annotations?.lastUserViewTime ? (Date.parse(meta.annotations.lastUserViewTime) || 0) : 0,
+                  meta.lastUserViewTime ? (Date.parse(meta.lastUserViewTime) || 0) : 0
+                );
+                const memViewMs = Number(cascadeSideQuestionViewedAtMap.get(cid)) || 0;
+                const transitionedFromActive = Boolean(
+                  prevSq &&
+                  (prevSq.runState === 'running' || prevSq.runState === 'waiting') &&
+                  (sqRunState === 'idle' || sqRunState === 'error')
+                );
+                const advancedWhileSeen = Boolean(
+                  prevSq &&
+                  ((sqStepCount > (Number(prevSq.stepCount) || 0)) || (sqMtime > (Number(prevSq.mtime) || 0)))
+                );
+                let sqLastViewedAt = 0;
+                if (prevSq) {
+                  sqLastViewedAt = Math.max(Number(prevSq.lastViewedAt) || 0, rawViewMs, memViewMs);
+                } else if (sqRunState === 'idle' && rawViewMs === 0 && memViewMs === 0) {
+                  sqLastViewedAt = sqMtime;
+                } else {
+                  sqLastViewedAt = Math.max(rawViewMs, memViewMs);
+                }
+                const effectiveMtime = (transitionedFromActive && sqMtime <= sqLastViewedAt)
+                  ? Math.max(sqMtime, sqLastViewedAt + 1)
+                  : sqMtime;
+                const sqUnread = (sqRunState === 'idle' || sqRunState === 'error')
+                  ? Boolean(
+                      transitionedFromActive ||
+                      (prevSq?.unread && !(sqLastViewedAt >= effectiveMtime)) ||
+                      (effectiveMtime > 0 && effectiveMtime > sqLastViewedAt) ||
+                      (advancedWhileSeen && sqLastViewedAt < effectiveMtime)
+                    )
+                  : false;
+                cascadeSideQuestionViewedAtMap.set(cid, sqLastViewedAt);
+                if (!freshSqByParent.has(parentId)) freshSqByParent.set(parentId, []);
+                freshSqByParent.get(parentId).push({
+                  id: cid,
+                  parentId,
+                  title: sqTitle,
+                  runState: sqRunState,
+                  mtime: effectiveMtime,
+                  stepCount: sqStepCount,
+                  lastViewedAt: sqLastViewedAt,
+                  unread: sqUnread
+                });
+              }
+              cascadeSummaryMap.delete(cid);
+              continue;
+            }
             const isArchived = Boolean(meta.annotations?.archived === true || meta.trajectoryMetadata?.archived === true);
             const tMeta = meta.trajectoryMetadata || {};
             const rawRoot = String(tMeta.rootConversationId || tMeta.parentConversationId || meta.parentConversationId || '').trim();
@@ -13617,6 +14231,14 @@
               unread
             });
           }
+          cascadeSideQuestionsByParent.clear();
+          cascadeSideQuestionAttentionMap.clear();
+          for (const [pid, sqArr] of freshSqByParent.entries()) {
+            cascadeSideQuestionsByParent.set(pid, sqArr);
+            recomputeSideQuestionAttentionForParent(pid);
+          }
+          markVisibleNativeBtwReadNow(activeCid);
+          syncNativeRowBtwBadges();
           lastCascadeSummaryFetchAt = Date.now();
           if (featureFlags.showSidebarFolders !== false && sidebarFoldersState.folders.length > 0 && typeof syncSidebarFoldersUi === 'function') {
             syncSidebarFoldersUi();
@@ -15457,7 +16079,14 @@
         body: JSON.stringify(body || {}),
         signal: controller ? controller.signal : undefined
       });
-      if (!resp.ok) throw new Error(`RPC ${method} HTTP ${resp.status}`);
+      if (!resp.ok) {
+        let detail = '';
+        try { detail = String(await resp.text() || '').trim().slice(0, 320); } catch {}
+        const rpcErr = new Error(detail ? `RPC ${method} HTTP ${resp.status}: ${detail}` : `RPC ${method} HTTP ${resp.status}`);
+        rpcErr.status = resp.status;
+        if (detail) rpcErr.responseText = detail;
+        throw rpcErr;
+      }
       return await resp.json();
     } finally {
       if (timer) clearTimeout(timer);
@@ -16226,6 +16855,29 @@
     };
   }
 
+  function isIsolatedRpcNotFoundError(err) {
+    const msg = String(err?.message || err || '').trim();
+    if (!msg) return false;
+    const low = msg.toLowerCase();
+    if (
+      low.includes('unimplemented') ||
+      low.includes('unknown service') ||
+      low.includes('unknown method') ||
+      low.includes('method not found') ||
+      low.includes('404 page not found') ||
+      /\b(?:timeout|timed?\s*out|econnrefused|econnreset|etimedout|unavailable|unauthenticated|permission[_ -]?denied)\b/i.test(msg) ||
+      /\bHTTP\s+(?:401|403|408|429|500|501|502|503|504)\b/i.test(msg)
+    ) {
+      return false;
+    }
+    return (
+      /"code"\s*:\s*"not_found"/i.test(msg) ||
+      /\bnot[_\s-]?found\s*:\s*(?:trajectory|conversation|cascade|session)\b/i.test(msg) ||
+      /(?:conversation|cascade|trajectory|session)\b[^.\n]{0,80}(?:not[_\s-]?found|does\s+not\s+exist|deleted)/i.test(msg) ||
+      (/\bHTTP\s+404\b/i.test(msg) && /(?:not[_\s-]?found|file\s+does\s+not\s+exist|does\s+not\s+exist)/i.test(msg))
+    );
+  }
+
   async function fetchIsolatedConversationSnapshot(baseSnap, reqConvId, opts = {}) {
     const effSig = resolveIsolatedCacheSig(reqConvId, opts);
     if (!opts?.bypassCache && effSig) {
@@ -16253,6 +16905,7 @@
         let stepBaseOffset = 0;
         let expected = 0;
         let genList = [];
+        let sawExplicitNotFound = false;
 
         if (knownStepCount >= 120) {
           const isVeryLong = knownStepCount >= 600;
@@ -16264,11 +16917,19 @@
             const collected = [];
             let off = tailStart;
             for (let n = 0; n < maxTailPages && off < knownStepCount + 120; n++) {
+              let pageNotFound = false;
               const pRes = await callLanguageServerRpc('GetCascadeTrajectorySteps', {
                 cascadeId: reqConvId,
                 stepOffset: off,
                 trajectoryVerbosity: 3
-              }, 3000).catch(() => null);
+              }, 3000).catch((e) => {
+                if (isIsolatedRpcNotFoundError(e)) {
+                  sawExplicitNotFound = true;
+                  pageNotFound = true;
+                }
+                return null;
+              });
+              if (pageNotFound) break;
               const chunk = Array.isArray(pRes?.steps) ? pRes.steps : [];
               if (!chunk.length) break;
               collected.push(...chunk);
@@ -16313,27 +16974,48 @@
 
         if (!steps.length) {
           stepBaseOffset = 0;
-          const full = await callLanguageServerRpc('GetCascadeTrajectory', {
-            cascadeId: reqConvId,
-            trajectoryVerbosity: 3
-          }, 4500).catch(() => null);
+          const full = sawExplicitNotFound
+            ? null
+            : await callLanguageServerRpc('GetCascadeTrajectory', {
+                cascadeId: reqConvId,
+                trajectoryVerbosity: 3
+              }, 4500).catch((e) => {
+                if (isIsolatedRpcNotFoundError(e)) sawExplicitNotFound = true;
+                return null;
+              });
           trajectory = full?.trajectory;
           if (!trajectory || typeof trajectory !== 'object' || !Array.isArray(trajectory.steps)) {
             // Antigravity 2.39+ cloudproxy 云端会话 GetCascadeTrajectory 返回 501，回退分页 GetCascadeTrajectorySteps + GeneratorMetadata
             const fbSteps = [];
             let fbOff = 0;
-            for (let n = 0; n < 40; n++) {
-              const page = await callLanguageServerRpc('GetCascadeTrajectorySteps', {
-                cascadeId: reqConvId,
-                stepOffset: fbOff,
-                trajectoryVerbosity: 3
-              }, 3500).catch(() => null);
-              const chunk = Array.isArray(page?.steps) ? page.steps : [];
-              if (!chunk.length) break;
-              fbSteps.push(...chunk);
-              fbOff += chunk.length;
+            if (!sawExplicitNotFound) {
+              for (let n = 0; n < 40; n++) {
+                let fbNotFound = false;
+                const page = await callLanguageServerRpc('GetCascadeTrajectorySteps', {
+                  cascadeId: reqConvId,
+                  stepOffset: fbOff,
+                  trajectoryVerbosity: 3
+                }, 3500).catch((e) => {
+                  if (isIsolatedRpcNotFoundError(e)) {
+                    sawExplicitNotFound = true;
+                    fbNotFound = true;
+                  }
+                  return null;
+                });
+                if (fbNotFound) break;
+                const chunk = Array.isArray(page?.steps) ? page.steps : [];
+                if (!chunk.length) break;
+                fbSteps.push(...chunk);
+                fbOff += chunk.length;
+              }
             }
             if (!fbSteps.length) {
+              if (sawExplicitNotFound) {
+                throw Object.assign(new Error('该对话的本地记录已移出或不存在'), {
+                  cascadeNotFound: true,
+                  conversationNotFound: true
+                });
+              }
               throw new Error('未取得目标会话历史');
             }
             steps = fbSteps;
@@ -16847,6 +17529,15 @@
             || ''
           ).trim();
       const title = matchedConv?.title || cascadeSummaryMap.get(reqConvId)?.title || `会话 ${reqConvId.slice(0, 8)}`;
+      const isNotFoundErr = Boolean(
+        err?.cascadeNotFound ||
+        err?.conversationNotFound ||
+        isIsolatedRpcNotFoundError(err)
+      );
+      if (isNotFoundErr) {
+        isolatedSnapCache.delete(reqConvId);
+        isolatedGenCountCache.delete(reqConvId);
+      }
       const errSameAsDesktop = Boolean(reqConvId && reqConvId === (baseSnap.sessionId || ''));
       const errConvModelSnap = errSameAsDesktop
         ? null
@@ -16863,6 +17554,7 @@
         desktopSessionId: baseSnap.sessionId || '',
         isolated: true,
         isolatedError: true,
+        ...(isNotFoundErr ? { cascadeNotFound: true, conversationNotFound: true } : {}),
         historySource: 'isolated_error',
         isNewConversation: false,
         currentProjectId: targetProjectId,
@@ -16878,12 +17570,14 @@
         queuedMessages: (reqConvId && reqConvId === (baseSnap.sessionId || '')) ? (baseSnap.queuedMessages || []) : [],
         suggestions: [],
         messages: [],
-        contextBadge: '读取失败',
+        contextBadge: isNotFoundErr ? '已移出' : '读取失败',
         pulseText: '',
         contextPanel: null,
         conversations: cloned.conversations,
         projectGroups: cloned.projectGroups,
-        isolationWarning: err?.message || '无法独立读取该会话'
+        isolationWarning: isNotFoundErr
+          ? '该对话的本地记录已移出或不存在'
+          : (err?.message || '无法独立读取该会话')
       };
     }
     })();
@@ -19244,6 +19938,7 @@
     const host = findSidebarFoldersHost();
     if (!host) return false;
     ensureSidebarProjectGroupsStyles();
+    ensureSidebarBtwBadgeStyles();
     if (typeof ensureSidebarFoldersStyles === 'function') ensureSidebarFoldersStyles();
 
     const nativeBox = findNativeProjectsContainer(host);
@@ -19267,6 +19962,17 @@
         host.appendChild(sec);
       }
       sec.addEventListener('click', (ev) => {
+        const btwPill = ev.target?.closest?.('.ag-btw-pill[data-ag-btw-cid]');
+        if (btwPill) {
+          const btwCid = btwPill.getAttribute('data-ag-btw-cid') || '';
+          const btwSqId = btwPill.getAttribute('data-ag-btw-sqid') || '';
+          if (btwCid) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            void openDesktopSideQuestion(btwCid, btwSqId);
+            return;
+          }
+        }
         const actEl = ev.target?.closest?.('[data-pg-act]');
         if (!actEl) return;
         const act = actEl.getAttribute('data-pg-act');
@@ -19342,7 +20048,7 @@
       const pConvs = merged.convsByProj.get(pid) || [];
       const convSig = pConvs.map((c) => {
         const st = resolveConversationStatusMeta(c.id, activeCid, domStatusMap);
-        return `${c.id}=${resolveGroupConvTitle(c)}=${st.state}=${st.timeText}`;
+        return `${c.id}=${resolveGroupConvTitle(c)}=${st.state}=${st.timeText}=${st.btwState || ''}=${st.btwUnreadCount || 0}`;
       }).join(',');
       return `${pid}@${pName}#${visibleLimitForProj(pid)}[${convSig}]`;
     }).join('|');
@@ -19393,6 +20099,7 @@
       for (const c of pConvs) {
         const st = resolveConversationStatusMeta(c.id, activeCid, domStatusMap);
         if ((rank[st.state] || 0) > (rank[pBest] || 0)) pBest = st.state;
+        if (st.btwState && (rank[st.btwState] || 0) > (rank[pBest] || 0)) pBest = st.btwState;
       }
       const limit = visibleLimitForProj(pid);
       const sliceConvs = pConvs.slice(0, limit);
@@ -19418,7 +20125,7 @@
                 + `<div class="ag-pg-crow-main">`
                 + `<span class="ag-sf-ctitle">${escapeHtml(title)}</span>`
                 + folderTagsHtml
-                + renderConvStatusHtml(st)
+                + renderConvStatusHtml(st, c.id)
                 + `</div>`
                 + `</div>`;
             }).join('') + moreBtnHtml)
@@ -19449,6 +20156,7 @@
         for (const c of (merged.convsByProj.get(pid) || [])) {
           const st = resolveConversationStatusMeta(c.id, activeCid, domStatusMap);
           if ((rank[st.state] || 0) > (rank[best] || 0)) best = st.state;
+          if (st.btwState && (rank[st.btwState] || 0) > (rank[best] || 0)) best = st.btwState;
         }
       }
       const projRowsHtml = g.collapsed ? '' : `<div class="ag-pg-projs">${
@@ -20224,8 +20932,8 @@
       .ag-sf-conv-row[data-active="true"]::before{content:"";position:absolute;left:2px;top:6px;bottom:6px;width:2.5px;border-radius:2px;background:var(--ag-effective-accent,#a78bfa)}
       .ag-sf-conv-row[data-unread="true"] .ag-sf-ctitle{font-weight:500}
       .ag-sf-ctitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .ag-sf-cstatus{display:inline-flex;align-items:center;justify-content:flex-end;flex-shrink:0;transition:opacity .12s ease}
-      .ag-sf-conv-row:hover .ag-sf-cstatus{display:none!important}
+      .ag-sf-cstatus{display:inline-flex;align-items:center;justify-content:flex-end;gap:5px;flex-shrink:0;transition:opacity .12s ease}
+      .ag-sf-conv-row:hover .ag-sf-cstatus > :not(.ag-btw-pill){display:none!important}
       html[data-ag-cmd-down="1"] #${SIDEBAR_FOLDERS_SECTION_ID} .ag-sf-conv-row[data-ag-shortcut] .ag-sf-cstatus,
       html[data-ag-cmd-down="1"] #${SIDEBAR_FOLDERS_SECTION_ID} .ag-sf-conv-row[data-ag-shortcut] .ag-sf-cremove{display:none!important}
       .ag-sf-folder-row.ag-sf-dragging,.ag-sf-conv-row.ag-sf-dragging{opacity:.42;cursor:grabbing}
@@ -20596,10 +21304,18 @@
 
   function resolveConversationStatusMeta(cid, activeCid = '', domStatusMap = null) {
     const id = String(cid || '').trim();
-    if (!id) return { state: 'idle', label: '', timeText: '' };
+    if (!id) return { state: 'idle', label: '', timeText: '', btwState: '', btwLabel: '', btwTip: '', btwUnreadCount: 0, btwId: '' };
     const isActive = Boolean(activeCid && activeCid === id);
     const domSt = domStatusMap ? domStatusMap.get(id) : null;
     const sum = cascadeSummaryMap.get(id);
+    const btw = cascadeSideQuestionAttentionMap.get(id) || null;
+    const btwFields = {
+      btwState: btw?.state || '',
+      btwLabel: btw?.label || '',
+      btwTip: btw?.tip || '',
+      btwUnreadCount: Number(btw?.unreadCount || 0),
+      btwId: String(btw?.attentionId || '')
+    };
 
     if (isActive && !sum?.markedAsUnread) {
       sidebarFolderBgUnreadSet.delete(id);
@@ -20607,17 +21323,17 @@
     }
 
     if (sum?.runState === 'waiting' || isCurrentActiveConversationWaiting(id, activeCid)) {
-      return { state: 'waiting', label: tr('等待确认', 'Waiting for input'), timeText: '' };
+      return { state: 'waiting', label: tr('等待确认', 'Waiting for input'), timeText: '', ...btwFields };
     }
     if (domSt?.running || sum?.runState === 'running' || (!isActive && dockStateTracker.bgBusyIds?.has?.(id)) || isCurrentActiveConversationBusy(id, activeCid)) {
-      return { state: 'running', label: tr('运行中', 'Running'), timeText: '' };
+      return { state: 'running', label: tr('运行中', 'Running'), timeText: '', ...btwFields };
     }
     if (sum?.runState === 'error') {
-      return { state: 'error', label: tr('执行异常', 'Error'), timeText: '' };
+      return { state: 'error', label: tr('执行异常', 'Error'), timeText: '', ...btwFields };
     }
 
     if (sum?.markedAsUnread) {
-      return { state: 'unread', label: tr('未读', 'Unread'), timeText: '' };
+      return { state: 'unread', label: tr('未读', 'Unread'), timeText: '', ...btwFields };
     }
 
     if (!isActive) {
@@ -20633,22 +21349,26 @@
         summaryUnread
       );
       if (hasUnread) {
-        return { state: 'unread', label: tr('未读完成', 'Unread'), timeText: '' };
+        return { state: 'unread', label: tr('未读完成', 'Unread'), timeText: '', ...btwFields };
       }
     }
 
     const timeText = domSt?.timeText || (sum?.mtime ? formatCompactRelativeTime(sum.mtime) : '');
-    return { state: 'idle', label: timeText, timeText };
+    return { state: 'idle', label: timeText, timeText, ...btwFields };
   }
 
-  function renderConvStatusHtml(statusMeta) {
+  function renderConvStatusHtml(statusMeta, cid = '') {
+    const btwHtml = renderBtwPillHtml(statusMeta?.btwState, statusMeta?.btwTip || statusMeta?.btwLabel, statusMeta?.btwUnreadCount, cid, statusMeta?.btwId);
     if (!statusMeta || statusMeta.state === 'idle') {
+      if (btwHtml) {
+        return `<span class="ag-sf-cstatus">${btwHtml}</span>`;
+      }
       if (!statusMeta?.timeText) return '';
       return `<span class="ag-sf-cstatus"><span class="ag-sf-st-time">${escapeHtml(statusMeta.timeText)}</span></span>`;
     }
     const label = escapeHtml(statusMeta.label || '');
     if (statusMeta.state === 'running') {
-      return `<span class="ag-sf-cstatus" title="${label}"><span class="ag-sf-st-running" aria-label="${label}"><span></span><span></span><span></span><span></span></span></span>`;
+      return `<span class="ag-sf-cstatus" title="${label}">${btwHtml}<span class="ag-sf-st-running" aria-label="${label}"><span></span><span></span><span></span><span></span></span></span>`;
     }
     const clsMap = {
       waiting: 'ag-sf-st-waiting',
@@ -20656,7 +21376,7 @@
       unread: 'ag-sf-st-unread'
     };
     const cls = clsMap[statusMeta.state] || 'ag-sf-st-unread';
-    return `<span class="ag-sf-cstatus" title="${label}"><span class="ag-sf-st-dot ${cls}" aria-label="${label}"></span></span>`;
+    return `<span class="ag-sf-cstatus" title="${label}">${btwHtml}<span class="ag-sf-st-dot ${cls}" aria-label="${label}"></span></span>`;
   }
 
   function detectSidebarFolderHeightMode(sec) {
@@ -20851,6 +21571,9 @@
           if ((rankState[st.state] || 0) > (rankState[sectionBestState] || 0)) {
             sectionBestState = st.state;
           }
+          if (st.btwState && (rankState[st.btwState] || 0) > (rankState[sectionBestState] || 0)) {
+            sectionBestState = st.btwState;
+          }
         }
       }
     } else if (!folders.length) {
@@ -20865,8 +21588,14 @@
           if ((rankState[st.state] || 0) > (rankState[bestState] || 0)) {
             bestState = st.state;
           }
+          if (st.btwState && (rankState[st.btwState] || 0) > (rankState[bestState] || 0)) {
+            bestState = st.btwState;
+          }
           if ((rankState[st.state] || 0) > (rankState[sectionBestState] || 0)) {
             sectionBestState = st.state;
+          }
+          if (st.btwState && (rankState[st.btwState] || 0) > (rankState[sectionBestState] || 0)) {
+            sectionBestState = st.btwState;
           }
           if (!f.collapsed) {
             const titleText = resolveConversationDisplayTitle(cid, liveTitleMap);
@@ -20875,7 +21604,7 @@
             rowHtmlList.push(
               `<div class="ag-sf-conv-row" draggable="true" data-sf-act="switch-conv" data-cid="${escapeHtml(cid)}" data-fid="${escapeHtml(f.id)}" data-active="${isActive ? 'true' : 'false'}" data-status="${escapeHtml(st.state)}" data-unread="${isUnread ? 'true' : 'false'}" title="${escapeHtml(titleText)}">`
               + `<span class="ag-sf-ctitle">${escapeHtml(titleText)}</span>`
-              + renderConvStatusHtml(st)
+              + renderConvStatusHtml(st, cid)
               + `<button class="ag-sf-cremove" type="button" data-sf-act="remove-conv" data-cid="${escapeHtml(cid)}" data-fid="${escapeHtml(f.id)}" title="${escapeHtml(tr('从文件夹移出', 'Remove from folder'))}" aria-label="${escapeHtml(tr('从文件夹移出', 'Remove from folder'))}">×</button>`
               + `</div>`
             );
@@ -21018,6 +21747,17 @@
     if (sec.__agFoldersBound) return;
     sec.__agFoldersBound = true;
     sec.addEventListener('click', (ev) => {
+      const btwPill = ev.target?.closest?.('.ag-btw-pill[data-ag-btw-cid]');
+      if (btwPill) {
+        const btwCid = btwPill.getAttribute('data-ag-btw-cid') || '';
+        const btwSqId = btwPill.getAttribute('data-ag-btw-sqid') || '';
+        if (btwCid) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void openDesktopSideQuestion(btwCid, btwSqId);
+          return;
+        }
+      }
       const actEl = ev.target?.closest?.('[data-sf-act]');
       if (!actEl) return;
       const act = actEl.getAttribute('data-sf-act');
@@ -21195,6 +21935,7 @@
     const host = findSidebarFoldersHost();
     if (!host) return false;
     ensureSidebarFoldersStyles();
+    ensureSidebarBtwBadgeStyles();
     const theme = resolveSidebarFolderTheme();
     let sec = document.getElementById(SIDEBAR_FOLDERS_SECTION_ID);
     if (!sec || sec.parentElement !== host) {
@@ -21226,7 +21967,7 @@
       const displayCids = getDisplayedFolderConversationIds(f, activeCid, domStatusMap, nativeOrderMap);
       return `${f.id}:${f.collapsed ? 1 : 0}:${f.name}:${displayCids.map((c) => {
         const st = resolveConversationStatusMeta(c, activeCid, domStatusMap);
-        return `${c}=${resolveConversationDisplayTitle(c)}=${st.state}=${st.timeText}`;
+        return `${c}=${resolveConversationDisplayTitle(c)}=${st.state}=${st.timeText}=${st.btwState || ''}=${st.btwUnreadCount || 0}`;
       }).join(',')}`;
     }).join('|');
     const sig = `${theme}::${uiLang}::${sidebarFoldersState.sectionCollapsed ? '1' : '0'}::${sortMode}::${heightMode}::${activeCid}::${sidebarFoldersState.rev}::${titleSig}`;
@@ -21451,8 +22192,22 @@
         prevSum.unread = false;
         prevSum.lastUserViewMs = now;
       }
+      const sqList = cascadeSideQuestionsByParent.get(cleanCid);
+      if (Array.isArray(sqList) && sqList.length > 0) {
+        for (const sq of sqList) {
+          if (!sq || sq.runState === 'running' || sq.runState === 'waiting') continue;
+          sq.unread = false;
+          sq.lastViewedAt = Math.max(Number(sq.lastViewedAt) || 0, Number(sq.mtime) || 0, now);
+          cascadeSideQuestionViewedAtMap.set(sq.id, sq.lastViewedAt);
+        }
+        recomputeSideQuestionAttentionForParent(cleanCid);
+      }
     }
+    syncNativeRowBtwBadges();
     syncSidebarFoldersUi({ force: true });
+    if (featureFlags.showProjectGroups === true && typeof syncSidebarProjectGroupsUi === 'function') {
+      syncSidebarProjectGroupsUi({ force: true });
+    }
     showQuickToast(nextUnread ? tr('已标为未读', 'Marked as unread') : tr('已标为已读', 'Marked as read'));
     return { ok: true, unread: nextUnread };
   }
@@ -22171,6 +22926,10 @@
     syncSidebarProjectGroupsUi,
     hydrateSidebarProjectGroupsFromHost,
     refreshCascadeTrajectorySummaries,
+    syncNativeRowBtwBadges,
+    openDesktopSideQuestion,
+    markVisibleNativeBtwReadNow,
+    getSideQuestionAttentionMapForTest: () => new Map(cascadeSideQuestionAttentionMap),
     clearSidebarProjectGroupsUi,
     closeSidebarProjectGroupPopovers,
     getSidebarFoldersState: () => buildSidebarFoldersPayload(),

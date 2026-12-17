@@ -781,12 +781,40 @@
       return '<span class="c-folder-tags" aria-label="所属文件夹：' + esc(matched.map((f) => f.name).join('、')) + '">' + tagsHtml + '</span>';
     }
 
+    function resolveConvBtwAttentionState(c) {
+      if (!c) return '';
+      const explicit = String(c.sideQuestionAttentionState || '').trim();
+      if (explicit === 'waiting' || explicit === 'running' || explicit === 'error' || explicit === 'unread') {
+        return explicit;
+      }
+      if (c.hasWaitingSideQuestion) return 'waiting';
+      if (c.hasRunningSideQuestion) return 'running';
+      if (c.hasErrorSideQuestion) return 'error';
+      if (c.hasUnreadSideQuestion) return 'unread';
+      return '';
+    }
+
+    function renderConvBtwBadgeHtml(c, opts) {
+      const state = resolveConvBtwAttentionState(c);
+      if (!state) return '';
+      const sqTitle = String(c.sideQuestionAttentionTitle || '').trim();
+      const unreadCnt = Math.max(0, Number(c.sideQuestionUnreadCount) || 0);
+      const baseLbl = state === 'waiting'
+        ? 'BTW 待确认'
+        : (state === 'running' ? 'BTW 运行中' : (state === 'error' ? 'BTW 异常' : 'BTW 新进展'));
+      const tip = sqTitle ? (baseLbl + ' · ' + sqTitle) : baseLbl;
+      const text = (state === 'unread' && unreadCnt > 1 && !opts?.compact) ? ('BTW ' + unreadCnt) : 'BTW';
+      const sqIdAttr = c.sideQuestionAttentionId ? (' data-open-btw-sqid="' + esc(c.sideQuestionAttentionId) + '"') : '';
+      return '<span class="c-btw-pill is-' + esc(state) + (opts?.compact ? ' is-compact' : '') + '" role="button" tabindex="0" data-open-btw-cid="' + esc(c.id) + '"' + sqIdAttr + ' title="' + esc(tip) + '" aria-label="' + esc(tip) + '"><i class="c-btw-dot" aria-hidden="true"></i><span>' + esc(text) + '</span></span>';
+    }
+
     function renderConvItemHtml(c, showProjectName, opts) {
       const isArchivedView = Boolean(opts?.archivedView || c.archived);
       const isUnreadCompleted = Boolean(!isArchivedView && (c.completedUnread ?? c.unread) && c.status !== 'running' && c.status !== 'waiting' && c.status !== 'error' && c.status !== 'unknown');
+      const btwBadgeHtml = !isArchivedView ? renderConvBtwBadgeHtml(c) : '';
       const isMenuOpen = typeof openMenuConvId !== 'undefined' && Boolean(openMenuConvId && openMenuConvId === c.id);
       const rowCls = 'conv-row-wrap' + (c.active ? ' active' : '') + (isMenuOpen ? ' menu-open' : '');
-      const cls = 'conv-item in-row-wrap' + (c.active ? ' active' : '') + (c.unread ? ' is-unread' : '');
+      const cls = 'conv-item in-row-wrap' + (c.active ? ' active' : '') + (c.unread ? ' is-unread' : '') + (btwBadgeHtml ? ' has-btw-progress' : '');
       const rawTitle = String(c.title || c.id || '');
       const rel = formatRelTime(c.updatedAt);
       const pinHtml = (!isArchivedView && c.pinned)
@@ -812,10 +840,11 @@
           stateHtml = '<span class="c-badge unknown">' + esc(c.statusLabel || '未知') + '</span>';
         } else if (isUnreadCompleted) {
           stateHtml = '<span class="conv-unread-dot" title="已完成 · 有新产出" aria-label="未读新产出"></span>';
-        } else if (rel) {
+        } else if (rel && !btwBadgeHtml) {
           stateHtml = '<span class="c-time">' + esc(rel) + '</span>';
         }
       }
+      const combinedStateHtml = btwBadgeHtml + stateHtml;
       const folderTagsHtml = (!opts?.hideFolderTags) ? renderConvFolderTagsHtml(c.id) : '';
       const archMetaHtml = isArchivedView
         ? '<div class="c-arch-meta"><span class="c-proj-pill">' + esc(c.projectName || '未归属项目') + '</span>' + (rel ? '<span>' + esc(rel) + '</span>' : '') + '</div>'
@@ -826,7 +855,7 @@
       const cidAttr = esc(c.id);
       return '<div class="' + rowCls + '" data-row-cid="' + cidAttr + '">' +
         '<button class="' + cls + '" data-cid="' + cidAttr + '" title="' + esc(btnTitle) + '" type="button">' +
-          '<div class="c-row">' + pinHtml + '<span class="c-title">' + esc(rawTitle) + '</span>' + folderTagsHtml + (stateHtml ? ('<span class="c-state-slot">' + stateHtml + '</span>') : '') + '</div>' +
+          '<div class="c-row">' + pinHtml + '<span class="c-title">' + esc(rawTitle) + '</span>' + folderTagsHtml + (combinedStateHtml ? ('<span class="c-state-slot">' + combinedStateHtml + '</span>') : '') + '</div>' +
           archMetaHtml +
         '</button>' +
         '<button class="conv-more-trigger" data-conv-more-menu="' + cidAttr + '" type="button" title="对话操作" aria-label="对话操作 · ' + esc(rawTitle) + '">' + CONV_DOTS_SVG + '</button>' +
@@ -965,10 +994,18 @@
       const totalAllCount = Math.max(convs.length, Number(snap.totalConversations) || 0);
       const { projMap, grouped, orderedReal, orderedProjects } = computeOrderedProjectsForView(snap.projects, convs);
 
+      let nonEmptyProjCount = 0;
+      for (const p of orderedProjects) {
+        if (!p || !p.id) continue;
+        const pList = grouped.get(p.id) || [];
+        const pTotal = Math.max(pList.length, Number(p.conversationCount) || 0);
+        if (pTotal > 0) nonEmptyProjCount += 1;
+      }
+
       const projCountEl = $('tab-proj-count');
       const convCountEl = $('tab-conv-count');
       const folderCountEl = $('tab-folder-count');
-      if (projCountEl) projCountEl.textContent = projMap.size ? ('(' + projMap.size + ')') : '';
+      if (projCountEl) projCountEl.textContent = nonEmptyProjCount ? ('(' + nonEmptyProjCount + ')') : '';
       if (convCountEl) convCountEl.textContent = totalAllCount ? ('(' + totalAllCount + ')') : '';
       if (folderCountEl) {
         const fCnt = remoteConvFoldersData.folders.length;
@@ -1075,9 +1112,10 @@
             for (const cid of cids) {
               const c = convById.get(cid);
               if (!c) continue;
-              if (c.status === 'waiting') hasWaiting = true;
-              else if (c.status === 'running') hasRunning = true;
-              else if (c.unread) hasUnread = true;
+              const btwSt = resolveConvBtwAttentionState(c);
+              if (c.status === 'waiting' || btwSt === 'waiting') hasWaiting = true;
+              else if (c.status === 'running' || btwSt === 'running') hasRunning = true;
+              else if (c.unread || btwSt === 'unread' || btwSt === 'error') hasUnread = true;
             }
             const aggDot = f.collapsed
               ? (hasWaiting ? '<span class="proj-stat-dot waiting" title="有待确认操作"></span>' : (hasRunning ? '<span class="proj-stat-dot running" title="有运行中对话"></span>' : (hasUnread ? '<span class="proj-stat-dot unread" title="有未读对话"></span>' : '')))
@@ -1091,6 +1129,7 @@
                       const title = String(c?.title || remoteConvFoldersData.titleCache?.[cid] || ('对话 ' + cid.slice(0, 8)));
                       const projSub = String(c?.projectName || '');
                       const isActive = Boolean(curSid && curSid === cid);
+                      const btwBadgeHtml = c ? renderConvBtwBadgeHtml(c, { compact: true }) : '';
                       const stDot = c?.status === 'waiting'
                         ? '<span class="proj-stat-dot waiting" title="等待确认"></span>'
                         : (c?.status === 'running' ? '<span class="proj-stat-dot running" title="运行中"></span>' : (c?.unread ? '<span class="proj-stat-dot unread" title="未读"></span>' : ''));
@@ -1099,6 +1138,7 @@
                           '<span class="rfld-conv-title">' + esc(title) + '</span>' +
                           (projSub ? ('<span class="rfld-conv-sub">' + esc(projSub) + '</span>') : '') +
                         '</div>' +
+                        btwBadgeHtml +
                         stDot +
                         '<button type="button" class="rfld-conv-remove" data-rfld-remove="' + esc(cid) + '" data-rfld-id="' + esc(f.id) + '" title="从文件夹移出" aria-label="从文件夹移出">×</button>' +
                       '</div>';
@@ -1166,9 +1206,18 @@
             const list = grouped.get(p.id) || [];
             const projTotal = Math.max(list.length, Number(p.conversationCount) || 0);
             const isEmptyProj = projTotal === 0 && list.length === 0;
-            const hasRunning = (p.runningCount > 0) || list.some((x) => x.status === 'running');
-            const hasWaiting = (p.waitingCount > 0) || list.some((x) => x.status === 'waiting');
-            const hasUnread = (p.unreadCount > 0) || list.some((x) => x.unread);
+            const hasMainRunning = (p.runningCount > 0) || list.some((x) => x.status === 'running');
+            const hasBtwRunning = (p.btwRunningCount > 0) || list.some((x) => resolveConvBtwAttentionState(x) === 'running');
+            const hasRunning = hasMainRunning || hasBtwRunning;
+            const hasMainWaiting = (p.waitingCount > 0) || list.some((x) => x.status === 'waiting');
+            const hasBtwWaiting = (p.btwWaitingCount > 0) || list.some((x) => resolveConvBtwAttentionState(x) === 'waiting');
+            const hasWaiting = hasMainWaiting || hasBtwWaiting;
+            const hasMainUnread = (p.unreadCount > 0) || list.some((x) => x.unread);
+            const hasBtwUnread = (p.btwUnreadCount > 0) || list.some((x) => {
+              const st = resolveConvBtwAttentionState(x);
+              return st === 'unread' || st === 'error';
+            });
+            const hasUnread = hasMainUnread || hasBtwUnread;
             const isCurrentProj = Boolean(effProj.id && p.id === effProj.id);
             const hasActiveConv = Boolean(activeSid && list.some((x) => x && (x.active || x.id === activeSid)));
             const autoCollapsed = !projSortMode && !isEmptyProj && !Boolean(collapsedProjMap[p.id]) && shouldAutoCollapseProject(p, list, {
@@ -1190,9 +1239,12 @@
               ? (' data-proj-group-id="' + esc(p.id) + '" data-orderable-proj="1"' + (autoCollapsed ? ' data-auto-collapsed="1"' : ''))
               : (' data-proj-group-id="' + esc(p.id) + '"' + (autoCollapsed ? ' data-auto-collapsed="1"' : ''));
             const headDragAttr = (!isUngroupedProj && !insideEmptySec && allowDesktopHeadDrag && orderableTotal >= 2) ? ' draggable="true"' : '';
+            const waitTip = hasBtwWaiting && !hasMainWaiting ? '有 BTW 待确认操作' : (hasBtwWaiting ? '有待确认操作（含 BTW）' : '有待确认操作');
+            const runTip = hasBtwRunning && !hasMainRunning ? '有 BTW 运行中' : (hasBtwRunning ? '有运行中对话（含 BTW）' : '有运行中对话');
+            const unreadTip = hasBtwUnread && !hasMainUnread ? '有 BTW 新进展' : (hasBtwUnread ? '有未读对话（含 BTW）' : '有未读对话');
             const statDot = hasWaiting
-              ? '<span class="proj-stat-dot waiting" title="有待确认操作"></span>'
-              : (hasRunning ? '<span class="proj-stat-dot running" title="有运行中对话"></span>' : (hasUnread ? '<span class="proj-stat-dot unread" title="有未读对话"></span>' : ''));
+              ? '<span class="proj-stat-dot waiting" title="' + waitTip + '"></span>'
+              : (hasRunning ? '<span class="proj-stat-dot running" title="' + runTip + '"></span>' : (hasUnread ? '<span class="proj-stat-dot unread" title="' + unreadTip + '"></span>' : ''));
             const dragHandleHtml = (!isUngroupedProj && !insideEmptySec && orderableTotal >= 2)
               ? '<span class="proj-drag-handle" data-proj-drag-handle="' + esc(p.id) + '" title="拖拽调整项目顺序" aria-hidden="true">≡</span>'
               : '';
@@ -1270,9 +1322,13 @@
                   let gUnread = false;
                   for (const mp of members) {
                     const mList = grouped.get(mp.id) || [];
-                    if ((mp.waitingCount > 0) || mList.some((x) => x.status === 'waiting')) gWaiting = true;
-                    else if ((mp.runningCount > 0) || mList.some((x) => x.status === 'running')) gRunning = true;
-                    else if ((mp.unreadCount > 0) || mList.some((x) => x.unread)) gUnread = true;
+                    if ((mp.waitingCount > 0) || (mp.btwWaitingCount > 0) || mList.some((x) => x.status === 'waiting' || resolveConvBtwAttentionState(x) === 'waiting')) gWaiting = true;
+                    else if ((mp.runningCount > 0) || (mp.btwRunningCount > 0) || mList.some((x) => x.status === 'running' || resolveConvBtwAttentionState(x) === 'running')) gRunning = true;
+                    else if ((mp.unreadCount > 0) || (mp.btwUnreadCount > 0) || mList.some((x) => {
+                      if (x.unread) return true;
+                      const bSt = resolveConvBtwAttentionState(x);
+                      return bSt === 'unread' || bSt === 'error';
+                    })) gUnread = true;
                   }
                   const gDot = g.collapsed
                     ? (gWaiting ? '<span class="proj-stat-dot waiting" title="组内有待确认"></span>' : (gRunning ? '<span class="proj-stat-dot running" title="组内有运行中"></span>' : (gUnread ? '<span class="proj-stat-dot unread" title="组内有未读"></span>' : '')))

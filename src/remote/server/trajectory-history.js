@@ -2649,15 +2649,51 @@ function collectExecutionBodyStepIndices(steps) {
   return hidden;
 }
 
+const TERMINAL_EMPTY_REPLY_STATUSES = new Set([
+  'CASCADE_RUN_STATUS_IDLE',
+  'CASCADE_RUN_STATUS_DONE',
+  'CASCADE_RUN_STATUS_COMPLETED',
+  'IDLE',
+  'DONE',
+  'COMPLETED'
+]);
+
+function isTerminalEmptyReplyStatus(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  return Boolean(s && TERMINAL_EMPTY_REPLY_STATUSES.has(s));
+}
+
+function isPlannerEmptyReplyAnomalyStep(step) {
+  if (!step || typeof step !== 'object') return false;
+  if (String(step.type || '').trim() !== 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') return false;
+  const status = String(step.status || '').trim();
+  if (status === 'CORTEX_STEP_STATUS_ERROR' || /RUNNING|GENERATING|PENDING|WAITING/i.test(status)) {
+    return false;
+  }
+  const pr = step.plannerResponse || {};
+  const prCalls = Array.isArray(pr.toolCalls) ? pr.toolCalls : [];
+  const stepCalls = Array.isArray(step.toolCalls) ? step.toolCalls : [];
+  if (prCalls.length > 0 || stepCalls.length > 0) return false;
+  const replyRaw = String(pr.modifiedResponse ?? pr.response ?? '').trim();
+  if (replyRaw) return false;
+  const thinking = String(pr.thinking || pr.thought || '').trim();
+  return Boolean(thinking);
+}
+
 function extractMessagesFromTrajectorySteps(steps, options = {}) {
   if (!Array.isArray(steps) || !steps.length) return [];
   const lazyHtml = Boolean(options?.lazyHtml);
   const bodyStepIndices = collectExecutionBodyStepIndices(steps);
   const baseOffset = Math.max(0, Number(options?.stepOffset) || 0);
   const endFlushTag = options?.endFlushTag !== undefined ? String(options.endFlushTag) : 'end';
+  const sessionTerminal = typeof options?.isTerminal === 'boolean'
+    ? options.isTerminal
+    : isTerminalEmptyReplyStatus(options?.trajectoryStatus || options?.status);
   const messages = [];
   let turnThoughts = [];
   let turnAssistantIndices = [];
+  let lastTurnPlannerStep = null;
+  let lastTurnPlannerStepIdx = -1;
 
   const clearEarlierTurnThoughts = () => {
     for (const idx of turnAssistantIndices) {
@@ -2670,9 +2706,33 @@ function extractMessagesFromTrajectorySteps(steps, options = {}) {
     }
   };
 
-  const flushPendingThoughtsOnly = (idxTag) => {
+  const hasTrailingBlockingStepAfter = (afterIdx) => {
+    if (afterIdx < 0 || afterIdx >= steps.length - 1) return false;
+    for (let k = afterIdx + 1; k < steps.length; k++) {
+      const tailStep = steps[k];
+      if (!tailStep || typeof tailStep !== 'object') continue;
+      const tailStatus = String(tailStep.status || '').trim();
+      if (/RUNNING|GENERATING|PENDING|WAITING/i.test(tailStatus)) return true;
+      const tailType = String(tailStep.type || '').trim();
+      const tailPr = tailStep.plannerResponse || {};
+      const tailPrCalls = Array.isArray(tailPr.toolCalls) ? tailPr.toolCalls : [];
+      const tailStepCalls = Array.isArray(tailStep.toolCalls) ? tailStep.toolCalls : [];
+      if (
+        tailPrCalls.length > 0 ||
+        tailStepCalls.length > 0 ||
+        /TOOL|RUN_COMMAND|COMMAND_STATUS|VIEW_FILE|WRITE_TO_FILE|REPLACE_FILE|FIND_BY_NAME|GREP_SEARCH|LIST_DIR|ASK_QUESTION/i.test(tailType)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const flushPendingThoughtsOnly = (idxTag, isEndFlush = false) => {
     if (!turnThoughts.length) {
       turnAssistantIndices = [];
+      lastTurnPlannerStep = null;
+      lastTurnPlannerStepIdx = -1;
       return;
     }
     const thoughts = turnThoughts.slice();
@@ -2684,6 +2744,12 @@ function extractMessagesFromTrajectorySteps(steps, options = {}) {
       messages[lastIdx].thoughts = thoughts;
       messages[lastIdx].thoughtCount = thoughts.length;
     } else {
+      const emptyReplyAnomaly = Boolean(
+        isEndFlush === true &&
+        sessionTerminal &&
+        isPlannerEmptyReplyAnomalyStep(lastTurnPlannerStep) &&
+        !hasTrailingBlockingStepAfter(lastTurnPlannerStepIdx)
+      );
       messages.push({
         id: `t-think-${idxTag}`,
         role: 'assistant',
@@ -2694,11 +2760,14 @@ function extractMessagesFromTrajectorySteps(steps, options = {}) {
         thoughts,
         thoughtCount: thoughts.length,
         highRisk: false,
-        riskText: ''
+        riskText: '',
+        ...(emptyReplyAnomaly ? { emptyReplyAnomaly: true } : {})
       });
     }
     turnThoughts = [];
     turnAssistantIndices = [];
+    lastTurnPlannerStep = null;
+    lastTurnPlannerStepIdx = -1;
   };
 
   for (let i = 0; i < steps.length; i++) {
@@ -2715,7 +2784,7 @@ function extractMessagesFromTrajectorySteps(steps, options = {}) {
       const parsedSrcIdx = parseValidRawStepIndex(srcInfo.stepIndex);
       const parsedStepIdx = parsedSrcIdx >= 0 ? parsedSrcIdx : parseValidRawStepIndex(step.stepIndex);
       const resolvedStepIndex = parsedStepIdx >= 0 ? parsedStepIdx : absIdx;
-      flushPendingThoughtsOnly(absIdx);
+      flushPendingThoughtsOnly(absIdx, false);
       messages.push({
         id: `t-u-${absIdx}`,
         role: 'user',
@@ -2726,7 +2795,7 @@ function extractMessagesFromTrajectorySteps(steps, options = {}) {
       continue;
     }
     if (type === 'CORTEX_STEP_TYPE_CHECKPOINT' || /COMPACT|CONTEXT_SUMMARY/i.test(type) || step.checkpoint) {
-      flushPendingThoughtsOnly(absIdx);
+      flushPendingThoughtsOnly(absIdx, false);
       const lastMsg = messages[messages.length - 1];
       if (!lastMsg || lastMsg.role !== 'system-notice' || lastMsg.noticeKind) {
         messages.push({
@@ -2770,6 +2839,8 @@ function extractMessagesFromTrajectorySteps(steps, options = {}) {
     }
     if (type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') {
       if (String(step.status || '').trim() === 'CORTEX_STEP_STATUS_ERROR') continue;
+      lastTurnPlannerStep = step;
+      lastTurnPlannerStepIdx = i;
       const pr = step.plannerResponse || {};
       const thought = String(pr.thinking || pr.thought || '').trim();
       if (thought) turnThoughts.push(thought);
@@ -2795,7 +2866,7 @@ function extractMessagesFromTrajectorySteps(steps, options = {}) {
       }
     }
   }
-  flushPendingThoughtsOnly(endFlushTag);
+  flushPendingThoughtsOnly(endFlushTag, true);
   return messages;
 }
 
@@ -5275,7 +5346,13 @@ function createConversationHistoryManager(managerOptions = {}) {
                   break;
                 }
               }
-              const tailMsgs = extractMessagesFromTrajectorySteps(tailSteps, { lazyHtml: true, stepOffset: tailMeta.anchorStep });
+              const reqStatus = reqSig ? reqSig.split('|')[0] : '';
+              const tailMsgs = extractMessagesFromTrajectorySteps(tailSteps, {
+                lazyHtml: true,
+                stepOffset: tailMeta.anchorStep,
+                trajectoryStatus: reqStatus,
+                isTerminal: isTerminalEmptyReplyStatus(reqStatus)
+              });
               const queuedMessages = extractQueuedMessagesFromTrajectorySteps(tailSteps, null, { stepOffset: tailMeta.anchorStep });
               const tailInteractions = extractInteractionsFromTrajectorySteps(tailSteps, {
                 cascadeId: sid,
@@ -5311,7 +5388,8 @@ function createConversationHistoryManager(managerOptions = {}) {
                     extractMessagesFromTrajectorySteps(promotedSteps, {
                       lazyHtml: true,
                       stepOffset: tailMeta.anchorStep,
-                      endFlushTag: String(tailMeta.anchorStep + relAnchor)
+                      endFlushTag: String(tailMeta.anchorStep + relAnchor),
+                      isTerminal: false
                     })
                   );
                   const promotedSubTasks = extractSubagentsAndTasksFromSteps(promotedSteps, { nowMs: Date.now() });
@@ -5425,7 +5503,13 @@ function createConversationHistoryManager(managerOptions = {}) {
               stepOffset: windowStartStep
             });
             const winSubTasks = extractSubagentsAndTasksFromSteps(windowSteps, { nowMs: Date.now(), stepOffset: windowStartStep });
-            const winMsgs = extractMessagesFromTrajectorySteps(windowSteps, { lazyHtml: true, stepOffset: windowStartStep });
+            const winStatus = reqSig ? reqSig.split('|')[0] : '';
+            const winMsgs = extractMessagesFromTrajectorySteps(windowSteps, {
+              lazyHtml: true,
+              stepOffset: windowStartStep,
+              trajectoryStatus: winStatus,
+              isTerminal: windowEndLimit === Infinity && isTerminalEmptyReplyStatus(winStatus)
+            });
             const winPrompts = winInteractions.pendingPrompts.length > 0
               ? winInteractions.pendingPrompts
               : extractPendingPromptsFromTrajectorySteps(windowSteps, { stepOffset: windowStartStep });
@@ -5556,7 +5640,12 @@ function createConversationHistoryManager(managerOptions = {}) {
           trajectoryId: trajId
         });
         const subTasksInfo = extractSubagentsAndTasksFromSteps(allSteps, { nowMs: Date.now() });
-        const extractedMsgs = extractMessagesFromTrajectorySteps(allSteps, { lazyHtml: true });
+        const resolvedTrajStatus = String(res?.trajectory?.status || (reqSig ? reqSig.split('|')[0] : '') || '').trim();
+        const extractedMsgs = extractMessagesFromTrajectorySteps(allSteps, {
+          lazyHtml: true,
+          trajectoryStatus: resolvedTrajStatus,
+          isTerminal: isTerminalEmptyReplyStatus(resolvedTrajStatus)
+        });
         if (enableTail && allSteps.length >= 600) {
           const anchorStep = pickTurnAnchorInSteps(allSteps, 200, 0);
           if (anchorStep >= 200 && anchorStep < allSteps.length) {
@@ -5564,7 +5653,8 @@ function createConversationHistoryManager(managerOptions = {}) {
             const prefixMessages = extractMessagesFromTrajectorySteps(prefixSlice, {
               lazyHtml: true,
               stepOffset: 0,
-              endFlushTag: String(anchorStep)
+              endFlushTag: String(anchorStep),
+              isTerminal: false
             });
             const prefixSubTasks = extractSubagentsAndTasksFromSteps(prefixSlice, { nowMs: Date.now() });
             setIncrementalTailMeta(sid, {

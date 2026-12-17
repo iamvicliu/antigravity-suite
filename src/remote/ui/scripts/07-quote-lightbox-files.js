@@ -523,12 +523,19 @@
               }
             } catch {}
           }
-          scheduleMessageRailSync();
+          if (typeof syncFloatingScrollBtns === 'function') syncFloatingScrollBtns();
         }
         return;
       }
       if (e.target?.closest?.('#empty-open-drawer-btn')) {
         $('btn-drawer')?.click?.();
+        return;
+      }
+      if (e.target?.closest?.('#empty-retry-snap-btn')) {
+        if (typeof fetchSnapshot === 'function') {
+          showToast('正在重新读取对话…');
+          void fetchSnapshot({ manualRetry: true });
+        }
         return;
       }
       const img = e.target?.closest?.('.msg-att-img, .md-inline-img');

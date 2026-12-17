@@ -15,6 +15,7 @@ const {
   saveConversationFolders,
   resolveSidebarOrgFlags
 } = require('../../shared/sidebar-organization');
+const { getDefaultZhTranslator } = require('../../shared/zh-translator');
 const {
   computeCompletedUnreadCount,
   sanitizeNotificationPreview,
@@ -88,6 +89,9 @@ function createHttpServerDomain({
     remoteClientSessions,
     extractRequestClientId,
     getOrCreateClientSession,
+    normalizeDraftStateDir,
+    persistClientDraftSession,
+    purgeMismatchedPersistedDraftSessions,
     extractModelSelectionFromSnapshot,
     buildIsolatedDraftSnapshot,
     parseDeviceLabel,
@@ -140,6 +144,7 @@ function createHttpServerDomain({
     extractTrajectoryWorkspacePaths,
     matchWorkspaceToProjectId,
     loadProjectsMetaFromDisk,
+    isConversationNotFoundError,
     runRpcCallDetailed,
     callLocalLanguageServerDetailed,
     callLocalLanguageServer,
@@ -581,6 +586,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
   const performAction = typeof options.performAction === 'function' ? options.performAction : performActionInTarget;
   const callLsRpc = typeof options.callLanguageServer === 'function' ? options.callLanguageServer : callLocalLanguageServer;
   const historyManager = options.historyManager || defaultHistoryManager;
+  const zhTranslator = options.zhTranslator || getDefaultZhTranslator();
   const rpcTimeoutMs = Number(options.rpcTimeoutMs) > 0 ? Number(options.rpcTimeoutMs) : 4500;
   const callLsRpcDetailed = async (method, body, timeoutMs = rpcTimeoutMs, callOpts = {}) => {
     if (typeof options.callLanguageServer === 'function') {
@@ -1231,38 +1237,92 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     return '';
   };
 
+  const resolveThoughtPreviewFallback = (thoughtCandidates) => {
+    const candidates = Array.isArray(thoughtCandidates)
+      ? thoughtCandidates.map((t) => String(t || '').trim()).filter(Boolean)
+      : [];
+    if (!candidates.length) return '';
+    const lastSeg = candidates[candidates.length - 1];
+    const firstSeg = candidates[0];
+    const cachedLast = typeof zhTranslator.getCachedTranslation === 'function'
+      ? zhTranslator.getCachedTranslation(lastSeg, { checkDisk: false })
+      : '';
+    if (cachedLast) return sanitizeNotificationPreview(`思考：${cachedLast}`, 150, 420);
+    const cachedFirst = (firstSeg !== lastSeg && typeof zhTranslator.getCachedTranslation === 'function')
+      ? zhTranslator.getCachedTranslation(firstSeg, { checkDisk: false })
+      : '';
+    if (cachedFirst) return sanitizeNotificationPreview(`思考：${cachedFirst}`, 150, 420);
+    return sanitizeNotificationPreview(`思考：${lastSeg}`, 150, 420);
+  };
+
   const extractReplyPreviewFromMessages = (messages) => {
     if (!Array.isArray(messages) || !messages.length) return '';
+    let startIdx = 0;
     for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (!m) continue;
-      if (m.role === 'user') break;
-      if (m.role === 'assistant' && String(m.text || '').trim()) {
-        return sanitizeNotificationPreview(m.text, 150, 420);
+      if (messages[i]?.role === 'user') {
+        startIdx = i + 1;
+        break;
       }
     }
-    return '';
+    let thoughtFallback = '';
+    for (let i = messages.length - 1; i >= startIdx; i--) {
+      const m = messages[i];
+      if (!m || m.role !== 'assistant') continue;
+      const bodyText = String(m.text || '').trim();
+      if (bodyText) {
+        if (thoughtFallback) return thoughtFallback;
+        return sanitizeNotificationPreview(m.text, 150, 420);
+      }
+      if (!thoughtFallback) {
+        const list = Array.isArray(m.thoughts) && m.thoughts.length
+          ? m.thoughts
+          : (String(m.thoughtText || '').trim() ? [String(m.thoughtText).trim()] : []);
+        if (list.length) {
+          thoughtFallback = resolveThoughtPreviewFallback(list);
+        }
+      }
+    }
+    return thoughtFallback;
   };
 
   const extractReplyPreviewFromStepList = (steps) => {
     if (!Array.isArray(steps) || !steps.length) return '';
-    const msgs = extractMessagesFromTrajectorySteps(steps, { lazyHtml: true });
-    const fromMsgs = extractReplyPreviewFromMessages(msgs);
-    if (fromMsgs) return fromMsgs;
+    let lastUserStepIdx = -1;
     for (let i = steps.length - 1; i >= 0; i--) {
       const st = steps[i];
       if (!st || typeof st !== 'object') continue;
-      if (st.userInput || String(st.type || '').toUpperCase().includes('USER_INPUT')) break;
+      const isUserStep = Boolean(st.userInput || String(st.type || '').toUpperCase().includes('USER_INPUT'));
+      if (isUserStep && !st.userInput?.isQueued) {
+        lastUserStepIdx = i;
+        break;
+      }
+    }
+    const currentTurnSteps = lastUserStepIdx >= 0 ? steps.slice(lastUserStepIdx + 1) : steps;
+    if (!currentTurnSteps.length) return '';
+    const msgs = extractMessagesFromTrajectorySteps(currentTurnSteps, { lazyHtml: true });
+    const fromMsgs = extractReplyPreviewFromMessages(msgs);
+    if (fromMsgs) return fromMsgs;
+    let thoughtFallback = '';
+    for (let i = currentTurnSteps.length - 1; i >= 0; i--) {
+      const st = currentTurnSteps[i];
+      if (!st || typeof st !== 'object') continue;
       const pr = st.plannerResponse;
       if (pr && typeof pr === 'object') {
         if (String(st.status || '').trim() === 'CORTEX_STEP_STATUS_ERROR') continue;
         const raw = String(pr.modifiedResponse ?? pr.response ?? '').trim();
         if (raw) {
+          if (thoughtFallback) return thoughtFallback;
           return sanitizeNotificationPreview(raw, 150, 420);
+        }
+        if (!thoughtFallback) {
+          const rawThought = String(pr.thinking || pr.thought || '').trim();
+          if (rawThought) {
+            thoughtFallback = resolveThoughtPreviewFallback([rawThought]);
+          }
         }
       }
     }
-    return '';
+    return thoughtFallback;
   };
 
   const rememberConvNotifyPreview = (cid, entry) => {
@@ -1869,6 +1929,33 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     options.stateDir || options.configDir || getStateDir()
   );
 
+  const resolveNormStateDir = () => normalizeDraftStateDir(resolveSidebarOrgStateDir());
+
+  if (activeConfig?.token) {
+    try {
+      purgeMismatchedPersistedDraftSessions(resolveSidebarOrgStateDir(), activeConfig.token);
+    } catch {}
+  }
+
+  const resolveCatalogStateOpts = (baseOpts = options.catalogOptions) => {
+    const merged = (baseOpts && typeof baseOpts === 'object') ? { ...baseOpts } : {};
+    if (!merged.stateDir && !merged.dataDir) {
+      merged.stateDir = resolveSidebarOrgStateDir();
+    }
+    return merged;
+  };
+
+  const resolveClientSession = (cid, activeToken) => (
+    cid ? getOrCreateClientSession(cid, activeToken || getActiveConfig()?.token || '', Date.now(), { stateDir: resolveSidebarOrgStateDir() }) : null
+  );
+
+  const syncPersistedDraftState = (sess, activeToken) => {
+    if (!sess || !sess.clientId) return;
+    try {
+      persistClientDraftSession(sess, activeToken || getActiveConfig()?.token || '', { stateDir: resolveSidebarOrgStateDir() });
+    } catch {}
+  };
+
   const readRemoteExtendedUiPrefs = () => {
     const orgStateDir = resolveSidebarOrgStateDir();
     if (typeof options.getRemoteSettings === 'function') {
@@ -1901,6 +1988,8 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       const orgFlags = resolveSidebarOrgFlags(rawUi, orgStateDir);
       return {
         ...basePrefs,
+        newChatModelPolicy: normalizeNewChatModelPolicy(rawUi.newChatModelPolicy),
+        newChatDefaultModel: sanitizeNewChatDefaultModel(rawUi.newChatDefaultModel),
         enableProjectGroups: orgFlags.enableProjectGroups,
         enableConversationFolders: orgFlags.enableConversationFolders
       };
@@ -2024,34 +2113,293 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
     return activeConfig;
   };
 
-  // 按客户端 IP 统计失败 Token 次数（60 秒窗口内失败 12 次触发限流 429）
+  // 按客户端 IP 统计不同错误 Token 摘要（60 秒窗口内出现 12 个不同错误口令触发限流 429；空口令返回 401 但不计入暴力破解）
   const failedAuthMap = new Map();
+  const recentAuthFailures = [];
   const RATE_LIMIT_WINDOW_MS = 60000;
   const RATE_LIMIT_MAX_FAILS = 12;
+  const AUTH_DIAG_MAX_ENTRIES = 20;
 
-  const isRateLimited = (clientKey) => {
-    const rec = failedAuthMap.get(clientKey);
-    if (!rec) return false;
-    if (Date.now() - rec.windowStart > RATE_LIMIT_WINDOW_MS) {
-      failedAuthMap.delete(clientKey);
-      return false;
+  const hashAuthDiagValue = (val, hexLen = 8) => (
+    crypto.createHash('sha256').update(String(val || '')).digest('hex').slice(0, hexLen)
+  );
+
+  const recordAuthDiagEvent = ({ kind, req, pathname, channel, clientKey, token, distinctInvalidCount }) => {
+    recentAuthFailures.push({
+      ts: new Date().toISOString(),
+      kind: String(kind || 'unknown'),
+      method: String(req?.method || 'GET').toUpperCase(),
+      pathname: String(pathname || '/').slice(0, 120),
+      channel: String(channel || 'unknown'),
+      clientKeyHash: hashAuthDiagValue(clientKey, 8),
+      tokenHash: token ? hashAuthDiagValue(token, 8) : '',
+      distinctInvalidCount: Number(distinctInvalidCount) || 0
+    });
+    if (recentAuthFailures.length > AUTH_DIAG_MAX_ENTRIES) {
+      recentAuthFailures.splice(0, recentAuthFailures.length - AUTH_DIAG_MAX_ENTRIES);
     }
-    return rec.count >= RATE_LIMIT_MAX_FAILS;
   };
 
-  const recordAuthFailure = (clientKey) => {
+  const getRateLimitInfo = (clientKey) => {
+    const rec = failedAuthMap.get(clientKey);
+    if (!rec) return { limited: false, retryAfterSec: 0, distinctInvalidCount: 0 };
+    const elapsed = Date.now() - rec.windowStart;
+    if (elapsed > RATE_LIMIT_WINDOW_MS) {
+      failedAuthMap.delete(clientKey);
+      return { limited: false, retryAfterSec: 0, distinctInvalidCount: 0 };
+    }
+    const distinctInvalidCount = rec.distinctTokens.size;
+    const limited = distinctInvalidCount >= RATE_LIMIT_MAX_FAILS;
+    const retryAfterSec = limited ? Math.max(1, Math.ceil((RATE_LIMIT_WINDOW_MS - elapsed) / 1000)) : 0;
+    return { limited, retryAfterSec, distinctInvalidCount };
+  };
+
+  const recordAuthFailure = (clientKey, invalidToken) => {
+    const cleanToken = String(invalidToken || '').trim();
+    if (!cleanToken) {
+      const existing = getRateLimitInfo(clientKey);
+      return existing.distinctInvalidCount;
+    }
     const now = Date.now();
     if (failedAuthMap.size > 512) {
       for (const [k, v] of failedAuthMap.entries()) {
         if (now - v.windowStart > RATE_LIMIT_WINDOW_MS) failedAuthMap.delete(k);
       }
+      if (failedAuthMap.size > 512) {
+        const oldestKey = failedAuthMap.keys().next().value;
+        if (oldestKey !== undefined) failedAuthMap.delete(oldestKey);
+      }
     }
+    const tokenDigest = hashAuthDiagValue(cleanToken, 16);
     const prev = failedAuthMap.get(clientKey);
     if (!prev || now - prev.windowStart > RATE_LIMIT_WINDOW_MS) {
-      failedAuthMap.set(clientKey, { count: 1, windowStart: now });
-    } else {
-      prev.count += 1;
+      const set = new Set([tokenDigest]);
+      failedAuthMap.set(clientKey, { windowStart: now, distinctTokens: set, totalFails: 1 });
+      return set.size;
     }
+    prev.totalFails += 1;
+    if (prev.distinctTokens.size < RATE_LIMIT_MAX_FAILS + 8) {
+      prev.distinctTokens.add(tokenDigest);
+    }
+    return prev.distinctTokens.size;
+  };
+
+  const buildRateLimitedHtml = (retryAfterSec) => {
+    const sec = Math.max(1, Math.min(300, Math.round(Number(retryAfterSec) || 60)));
+    return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#09090b">
+  <title>Antigravity 远程暂时限流</title>
+  <script>
+  (function(){
+    var docEl = document.documentElement;
+    var saved = '';
+    try { saved = localStorage.getItem('ag_remote_theme') || ''; } catch (e) {}
+    var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+    function resolveTheme() {
+      if (saved === 'light' || saved === 'dark') return saved;
+      return (mq && mq.matches) ? 'light' : 'dark';
+    }
+    function syncTopTheme(theme, withProbe) {
+      var isLight = theme === 'light';
+      var bg = isLight ? '#f8fafc' : '#09090b';
+      docEl.dataset.theme = theme;
+      docEl.style.colorScheme = theme;
+      var boot = document.getElementById('boot-bg-style');
+      if (!boot) {
+        boot = document.createElement('style');
+        boot.id = 'boot-bg-style';
+        document.head.appendChild(boot);
+      }
+      boot.textContent = 'html,body{background:' + bg + '!important;}';
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', bg);
+      if (withProbe && document.body) {
+        var probe = document.createElement('div');
+        probe.style.cssText = 'position:fixed;top:0;left:0;right:0;height:12px;z-index:2147483647;pointer-events:none;background:' + bg + ';';
+        document.body.appendChild(probe);
+        requestAnimationFrame(function(){ requestAnimationFrame(function(){ if (probe.parentNode) probe.parentNode.removeChild(probe); }); });
+      }
+    }
+    var isStandalone = Boolean(
+      window.navigator.standalone === true ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    );
+    var isAppleTouch = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
+      (navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints || 0) > 1);
+    if (isStandalone && isAppleTouch) docEl.classList.add('apple-standalone');
+    syncTopTheme(resolveTheme(), false);
+    if (mq && typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', function(){
+        if (saved !== 'light' && saved !== 'dark') syncTopTheme(resolveTheme(), true);
+      });
+    }
+  })();
+  </script>
+  <style>
+    :root{
+      color-scheme:dark;
+      --rl-bg:#09090b;--rl-card:#18181b;--rl-card-border:rgba(255,255,255,.12);
+      --rl-text:#f4f4f5;--rl-muted:#a1a1aa;--rl-subcard:rgba(255,255,255,.04);
+      --rl-accent:#a78bfa;--rl-accent-bg:rgba(167,139,250,.14);--rl-accent-border:rgba(167,139,250,.34);
+      --rl-accent-btn-text:#0f0b1f;--rl-shadow:0 20px 56px rgba(0,0,0,.45);
+      --ease-out:cubic-bezier(.22,1,.36,1)
+    }
+    html[data-theme="light"]{
+      color-scheme:light;
+      --rl-bg:#f8fafc;--rl-card:#ffffff;--rl-card-border:rgba(15,23,42,.12);
+      --rl-text:#18181b;--rl-muted:#52525b;--rl-subcard:#f1f5f9;
+      --rl-accent:#7c3aed;--rl-accent-bg:rgba(124,58,237,.10);--rl-accent-border:rgba(124,58,237,.28);
+      --rl-accent-btn-text:#ffffff;--rl-shadow:0 12px 32px rgba(15,23,42,.08)
+    }
+    *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+    html{height:100dvh;overflow:hidden;overscroll-behavior:none;background:var(--rl-bg)}
+    body{
+      position:fixed;inset:0;margin:0;overflow:hidden;overscroll-behavior:none;
+      background:var(--rl-bg);color:var(--rl-text);
+      font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;line-height:1.55
+    }
+    .ios-top-shield{
+      position:fixed;top:0;left:0;right:0;height:0;z-index:15;pointer-events:none;background:var(--rl-bg)
+    }
+    @media (display-mode: standalone){.ios-top-shield{height:max(env(safe-area-inset-top,0px),12px)}}
+    html.apple-standalone .ios-top-shield{height:max(env(safe-area-inset-top,0px),12px)}
+    .rl-scroll{
+      position:relative;z-index:16;height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch;
+      display:flex;align-items:center;justify-content:center;
+      padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left))
+    }
+    .card{
+      max-width:430px;width:100%;padding:24px;border-radius:18px;background:var(--rl-card);
+      border:1px solid var(--rl-card-border);box-shadow:var(--rl-shadow);
+      animation:ag-rl-in .22s var(--ease-out)
+    }
+    @keyframes ag-rl-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+    .head-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+    .icon-badge{
+      width:42px;height:42px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;
+      background:var(--rl-accent-bg);border:1px solid var(--rl-accent-border);color:var(--rl-accent)
+    }
+    .countdown-pill{
+      display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;
+      font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums;
+      background:var(--rl-accent-bg);border:1px solid var(--rl-accent-border);color:var(--rl-accent)
+    }
+    h1{margin:0 0 8px;font-size:18px;font-weight:700;text-wrap:balance}
+    p{margin:0 0 14px;color:var(--rl-muted);font-size:14px;text-wrap:pretty}
+    .progress-track{
+      width:100%;height:6px;border-radius:999px;background:var(--rl-subcard);
+      border:1px solid var(--rl-card-border);overflow:hidden;margin-bottom:14px
+    }
+    .progress-fill{
+      height:100%;width:100%;border-radius:999px;background:var(--rl-accent);
+      transition:width .95s linear
+    }
+    .hint-box{
+      padding:11px 12px;border-radius:10px;background:var(--rl-subcard);
+      border:1px solid var(--rl-card-border);font-size:12.5px;color:var(--rl-muted);margin-bottom:14px
+    }
+    .hint-box code{
+      display:inline-block;margin-top:4px;color:var(--rl-accent);
+      font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px
+    }
+    .actions{display:flex;gap:8px;flex-wrap:wrap}
+    .btn{
+      appearance:none;flex:1 1 130px;min-height:40px;padding:0 14px;border-radius:10px;
+      font-size:13.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+      transition:transform .12s var(--ease-out),opacity .15s ease,background-color .15s ease
+    }
+    .btn:active:not(:disabled){transform:scale(.975)}
+    .btn:focus-visible{outline:2px solid var(--rl-accent);outline-offset:2px}
+    .btn.primary{border:none;background:var(--rl-accent);color:var(--rl-accent-btn-text)}
+    .btn.secondary{border:1px solid var(--rl-card-border);background:var(--rl-subcard);color:var(--rl-text)}
+    .status{margin-top:10px;min-height:18px;font-size:12px;color:var(--rl-accent)}
+    @media (prefers-reduced-motion:reduce){
+      *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+    }
+  </style>
+</head>
+<body>
+  <div class="ios-top-shield" aria-hidden="true"></div>
+  <main class="rl-scroll">
+    <section class="card" role="alert" aria-live="polite">
+      <div class="head-row">
+        <div class="icon-badge" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+        </div>
+        <span class="countdown-pill" id="rl-pill">倒计时 ${sec} 秒</span>
+      </div>
+      <h1>配对口令暂时限流</h1>
+      <p id="rl-desc">当前网络出口在短时间内出现了多次不同无效配对口令尝试。为保护设备安全，访问已临时暂停，将在 <strong id="rl-sec">${sec}</strong> 秒后自动重试。</p>
+      <div class="progress-track" aria-hidden="true"><div class="progress-fill" id="rl-bar"></div></div>
+      <div class="hint-box">
+        <div>若刚重置过远程口令，可在电脑终端重新获取配对链接：</div>
+        <code id="rl-cmd">ag-context-meter remote</code>
+      </div>
+      <div class="actions">
+        <button id="btn-retry-now" class="btn primary" type="button">立即重试</button>
+        <button id="btn-copy-cmd" class="btn secondary" type="button">复制终端命令</button>
+      </div>
+      <div id="rl-status" class="status" role="status" aria-live="polite"></div>
+    </section>
+  </main>
+  <script>
+  (function(){
+    var total = ${sec};
+    var remain = total;
+    var secEl = document.getElementById('rl-sec');
+    var pillEl = document.getElementById('rl-pill');
+    var barEl = document.getElementById('rl-bar');
+    var statusEl = document.getElementById('rl-status');
+    var retryBtn = document.getElementById('btn-retry-now');
+    var copyBtn = document.getElementById('btn-copy-cmd');
+    var cmd = 'ag-context-meter remote';
+    function render() {
+      var s = Math.max(0, remain);
+      if (secEl) secEl.textContent = String(s);
+      if (pillEl) pillEl.textContent = s > 0 ? ('倒计时 ' + s + ' 秒') : '正在重试…';
+      if (barEl) barEl.style.width = (total > 0 ? Math.max(0, Math.min(100, (s / total) * 100)) : 0) + '%';
+    }
+    render();
+    var timer = setInterval(function(){
+      remain -= 1;
+      render();
+      if (remain <= 0) {
+        clearInterval(timer);
+        if (statusEl) statusEl.textContent = '冷却窗口已结束，正在自动刷新…';
+        location.reload();
+      }
+    }, 1000);
+    if (retryBtn) {
+      retryBtn.onclick = function(){
+        clearInterval(timer);
+        retryBtn.disabled = true;
+        retryBtn.textContent = '正在重试…';
+        if (statusEl) statusEl.textContent = '正在重新连接…';
+        location.reload();
+      };
+    }
+    if (copyBtn) {
+      copyBtn.onclick = function(){
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(cmd).then(function(){
+            if (statusEl) statusEl.textContent = '已复制命令，可粘贴到电脑终端运行';
+          }, function(){
+            if (statusEl) statusEl.textContent = '请长按上方命令手动复制';
+          });
+        } else {
+          if (statusEl) statusEl.textContent = '请长按上方命令手动复制';
+        }
+      };
+    }
+  })();
+  </script>
+</body>
+</html>`;
   };
 
   const cachedHtml = buildMobileAppHtml();
@@ -2273,7 +2621,12 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           stagedEditCount: stagedEditUploadsByKey.size,
           convNotifyPreviewCount: convNotifyPreviewCache.size,
           convConfirmedTurnCount: convConfirmedTurnCache.size,
-          convNotifyNegCount: convNotifyNegCache.size
+          convNotifyNegCount: convNotifyNegCache.size,
+          authRateLimit: {
+            activeClientCount: failedAuthMap.size,
+            recentFailureCount: recentAuthFailures.length,
+            recentFailures: recentAuthFailures.slice(-AUTH_DIAG_MAX_ENTRIES)
+          }
         }
       }
     };
@@ -2391,24 +2744,103 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       res.end(PING_GIF_BUFFER);
       return;
     }
-
-    const fromLoopback = !remoteIp || isLoopbackIp(remoteIp);
-    const clientKey = String((fromLoopback && req.headers['cf-connecting-ip']) || normalizeRemoteIp(remoteIp) || 'unknown');
-    if (isRateLimited(clientKey)) {
-      res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '60' });
-      res.end(JSON.stringify({ ok: false, error: '配对口令尝试失败次数过多，请等待 60 秒后再试。' }));
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/favicon.ico') {
+      const pngBuf = buildPwaIconPng(32);
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': String(pngBuf.length),
+        'Cache-Control': 'public, max-age=86400'
+      });
+      res.end(req.method === 'HEAD' ? undefined : pngBuf);
+      return;
+    }
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      /^\/apple-touch-icon(?:-\d+x\d+)?(?:-precomposed)?\.png$/i.test(pathname)
+    ) {
+      const pngBuf = buildPwaIconPng(180);
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': String(pngBuf.length),
+        'Cache-Control': 'public, max-age=86400'
+      });
+      res.end(req.method === 'HEAD' ? undefined : pngBuf);
+      return;
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/robots.txt') {
+      const robotsBody = 'User-agent: *\nDisallow: /\n';
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Length': String(Buffer.byteLength(robotsBody, 'utf8')),
+        'Cache-Control': 'public, max-age=86400'
+      });
+      res.end(req.method === 'HEAD' ? undefined : robotsBody);
       return;
     }
 
-    const { token, fromQuery, fromCookie, uiVersion } = extractRequestToken(req, urlObj);
+    const fromLoopback = !remoteIp || isLoopbackIp(remoteIp);
+    const clientKey = String((fromLoopback && req.headers['cf-connecting-ip']) || normalizeRemoteIp(remoteIp) || 'unknown');
+    const rateLimitInfo = getRateLimitInfo(clientKey);
+    if (rateLimitInfo.limited) {
+      const retryAfterSec = rateLimitInfo.retryAfterSec || 60;
+      recordAuthDiagEvent({
+        kind: 'rate_limited',
+        req,
+        pathname,
+        channel: reqChannel,
+        clientKey,
+        token: '',
+        distinctInvalidCount: rateLimitInfo.distinctInvalidCount
+      });
+      const acceptHeader = String(req.headers.accept || '').toLowerCase();
+      const wantsHtml = !pathname.startsWith('/api/') && (
+        !acceptHeader || acceptHeader.includes('text/html') || acceptHeader.includes('*/*')
+      );
+      if (wantsHtml) {
+        res.writeHead(429, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Retry-After': String(retryAfterSec),
+          'Content-Security-Policy': HTML_CSP
+        });
+        res.end(buildRateLimitedHtml(retryAfterSec));
+      } else {
+        res.writeHead(429, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Retry-After': String(retryAfterSec)
+        });
+        res.end(JSON.stringify({
+          ok: false,
+          rateLimited: true,
+          retryAfterSec,
+          error: `配对口令尝试失败次数过多，请等待 ${retryAfterSec} 秒后再试。`
+        }));
+      }
+      return;
+    }
+
+    const { token, fromQuery, fromHeader, fromCookie, cookieToken, uiVersion } = extractRequestToken(req, urlObj);
     const authed = timingSafeTokenMatch(token, config.token);
     if (!authed) {
-      recordAuthFailure(clientKey);
+      const hasToken = Boolean(String(token || '').trim());
+      const distinctInvalidCount = hasToken
+        ? recordAuthFailure(clientKey, token)
+        : getRateLimitInfo(clientKey).distinctInvalidCount;
+      recordAuthDiagEvent({
+        kind: hasToken ? 'invalid_token' : 'missing_token',
+        req,
+        pathname,
+        channel: reqChannel,
+        clientKey,
+        token: hasToken ? token : '',
+        distinctInvalidCount
+      });
       if (pathname.startsWith('/api/')) {
-        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ ok: false, error: '未授权，请在终端运行 ag-context-meter remote 重新扫码' }));
       } else {
-        res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': HTML_CSP });
+        res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': HTML_CSP });
         res.end(cached401);
       }
       return;
@@ -2475,9 +2907,10 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       }
     }
 
-    const secureAttr = isHttpsForwarded ? '; Secure' : '';
+    const secureAttr = (isHttpsForwarded || Boolean(req.socket?.encrypted)) ? '; Secure' : '';
     const cookiesToSet = [];
-    if (fromQuery) {
+    const hasMatchingCookie = Boolean(cookieToken && timingSafeTokenMatch(cookieToken, config.token));
+    if (fromQuery || (fromHeader && !hasMatchingCookie)) {
       cookiesToSet.push(`ag_remote_token=${encodeURIComponent(config.token)}; Path=/; HttpOnly; SameSite=Lax${secureAttr}; Max-Age=31536000`);
     }
 
@@ -2945,7 +3378,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             ...(options.homeDir ? { homeDir: options.homeDir } : {})
           });
         }
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const hasActiveDraftPromotion = (sess) => Boolean(
           sess &&
           !sess.draftNewIsolated &&
@@ -3000,6 +3433,176 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       return;
     }
 
+    const pruneStaleConversationFromSnapshot = (rawSnap, removedCid) => {
+      if (!rawSnap || typeof rawSnap !== 'object' || !removedCid) return rawSnap;
+      const prevConvs = Array.isArray(rawSnap.conversations) ? rawSnap.conversations : null;
+      if (!prevConvs || !prevConvs.length) return rawSnap;
+      let removedConv = null;
+      const nextConvs = [];
+      for (const item of prevConvs) {
+        if (item && item.id === removedCid) {
+          removedConv = item;
+        } else {
+          nextConvs.push(item);
+        }
+      }
+      if (!removedConv) return rawSnap;
+      let nextProjects = rawSnap.projects;
+      if (Array.isArray(rawSnap.projects) && removedConv.projectId) {
+        nextProjects = rawSnap.projects.map((proj) => {
+          if (!proj || proj.id !== removedConv.projectId) return proj;
+          const nextCnt = Math.max(0, (Number(proj.conversationCount) || 0) - 1);
+          const nextUnread = removedConv.unread
+            ? Math.max(0, (Number(proj.unreadCount) || 0) - 1)
+            : Number(proj.unreadCount || 0);
+          return {
+            ...proj,
+            conversationCount: nextCnt,
+            unreadCount: nextUnread,
+            isEmpty: nextCnt === 0
+          };
+        });
+      }
+      const nextTotal = Number.isFinite(Number(rawSnap.totalConversations))
+        ? Math.max(nextConvs.length, Number(rawSnap.totalConversations) - 1)
+        : nextConvs.length;
+      return {
+        ...rawSnap,
+        conversations: nextConvs,
+        ...(nextProjects !== rawSnap.projects ? { projects: nextProjects } : {}),
+        totalConversations: nextTotal
+      };
+    };
+
+    const reconcileIsolatedMissingSnapshot = async (rawSnap, targetConvId, sessionObj, timeoutBudgetMs) => {
+      let curSnap = rawSnap;
+      if (
+        !targetConvId ||
+        targetConvId === '__new__' ||
+        targetConvId === 'new' ||
+        !curSnap ||
+        curSnap.ok === false ||
+        curSnap.isolatedError !== true
+      ) {
+        return curSnap;
+      }
+      const warnMsg = String(curSnap.isolationWarning || '');
+      const isTransientErr = /timeout|timed?\s*out|busy|offline|econn|aborted|unavailable|not\s+ready|network(?:\s+error)?|net[_\s-]?error|socket(?:\s+hang\s+up)?|hang\s*up|disconnect(?:ed)?|fetch\s+failed|connection\s+(?:lost|reset|refused|closed|error)|etimedout|enotfound|ehostunreach|epipe|eai_again|未就绪|连接|暂未|超时|网络|断连|重启/i.test(warnMsg);
+      if (isTransientErr) return curSnap;
+
+      let isExplicitConvNotFound = Boolean(
+        curSnap.cascadeNotFound === true ||
+        curSnap.conversationNotFound === true ||
+        isConversationNotFoundError(warnMsg)
+      );
+      let confirmedExistsViaGetConv = false;
+      let missingInCatalog = false;
+
+      if (!isExplicitConvNotFound) {
+        const convOutcome = await callLsRpcDetailed(
+          'product.v1.ConversationService/GetConversation',
+          { conversationId: targetConvId },
+          Math.min(2000, Number(timeoutBudgetMs) || 2000),
+          { idempotent: true }
+        );
+        if (convOutcome && convOutcome.ok && convOutcome.result && typeof convOutcome.result === 'object') {
+          const resObj = convOutcome.result;
+          if (String(resObj.id || '').trim() || String(resObj.conversation?.id || '').trim()) {
+            confirmedExistsViaGetConv = true;
+          }
+        } else if (convOutcome && !convOutcome.ok && isConversationNotFoundError(convOutcome)) {
+          isExplicitConvNotFound = true;
+        }
+      }
+
+      if (!isExplicitConvNotFound && !confirmedExistsViaGetConv && Array.isArray(curSnap.conversations) && curSnap.conversations.length > 0) {
+        const inActiveList = curSnap.conversations.some((c) => c && c.id === targetConvId);
+        if (!inActiveList) {
+          let liveTrajChecked = false;
+          const liveOutcome = await callLsRpcDetailed('GetAllCascadeTrajectories', {}, Math.min(2000, Number(timeoutBudgetMs) || 2000), { idempotent: true });
+          if (liveOutcome && liveOutcome.ok && liveOutcome.result && typeof liveOutcome.result === 'object') {
+            liveTrajChecked = true;
+            if (isAuthoritativeTrajectoryResponse(liveOutcome.result)) {
+              const liveSummaries = liveOutcome.result.trajectorySummaries || liveOutcome.result.trajectories;
+              if (!Object.prototype.hasOwnProperty.call(liveSummaries, targetConvId)) {
+                missingInCatalog = true;
+              }
+            }
+          } else if (liveOutcome && (liveOutcome.kind !== 'empty' || typeof options.callLanguageServer !== 'function')) {
+            liveTrajChecked = true;
+          }
+          if (!liveTrajChecked) {
+            const activeCatStore = options.catalogStore || defaultCatalogStore;
+            if (typeof activeCatStore?.listConversations === 'function') {
+              let fullCat = null;
+              try {
+                fullCat = activeCatStore.listConversations({ ...(options.catalogOptions || {}), limit: 0, includeArchived: true });
+              } catch {
+                fullCat = null;
+              }
+              const AUTHORITATIVE_CATALOG_MAX_AGE_MS = 30000;
+              const nowCheckMs = Date.now();
+              const authAt = Number(fullCat?.authoritativeAt || 0);
+              const catalogQueryAuthoritative = Boolean(
+                fullCat &&
+                fullCat.ok === true &&
+                fullCat.complete === true &&
+                fullCat.filtered !== true &&
+                fullCat.partial !== true &&
+                fullCat.hasMore !== true &&
+                fullCat.stale !== true &&
+                !fullCat.projectId &&
+                Number(fullCat.offset || 0) === 0 &&
+                Number.isFinite(authAt) &&
+                authAt > 0 &&
+                (nowCheckMs - authAt) >= 0 &&
+                (nowCheckMs - authAt) <= AUTHORITATIVE_CATALOG_MAX_AGE_MS &&
+                Array.isArray(fullCat.conversations) &&
+                fullCat.conversations.length > 0 &&
+                (fullCat.total === undefined || Number(fullCat.total) === fullCat.conversations.length) &&
+                fullCat.conversations.every((c) => c && typeof c === 'object' && typeof c.id === 'string' && c.id.trim().length > 0)
+              );
+              if (catalogQueryAuthoritative) {
+                const inCatalog = fullCat.conversations.some((c) => c.id === targetConvId);
+                if (!inCatalog) missingInCatalog = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (isExplicitConvNotFound || missingInCatalog) {
+        if (isExplicitConvNotFound) {
+          const activeCatStore = options.catalogStore || defaultCatalogStore;
+          activeCatStore.removeConversationFromCatalog?.(targetConvId, resolveCatalogStateOpts());
+          historyManager.invalidateSession?.(targetConvId);
+          const curNormDir = resolveNormStateDir();
+          for (const s of remoteClientSessions.values()) {
+            if (s && s.conversationId === targetConvId && (!s.stateDir || s.stateDir === curNormDir)) {
+              s.conversationId = '';
+              s.navEpoch = (s.navEpoch || 0) + 1;
+            }
+          }
+        }
+        curSnap = pruneStaleConversationFromSnapshot(curSnap, targetConvId);
+        curSnap = {
+          ...curSnap,
+          conversationMissing: true,
+          ...(isExplicitConvNotFound ? {
+            cascadeNotFound: true,
+            conversationNotFound: true,
+            staleRemoved: true,
+            isolationWarning: '该对话的本地记录已移出或不存在'
+          } : {})
+        };
+        if (sessionObj && sessionObj.conversationId === targetConvId) {
+          sessionObj.conversationId = '';
+          sessionObj.navEpoch = (sessionObj.navEpoch || 0) + 1;
+        }
+      }
+      return curSnap;
+    };
+
     if (req.method === 'GET' && pathname === '/api/snapshot') {
       if ((fromCookie || uiVersion) && uiVersion !== MOBILE_UI_VERSION) {
         res.setHeader('Set-Cookie', `ag_ui_ver=${MOBILE_UI_VERSION}; Path=/; SameSite=Lax${secureAttr}; Max-Age=31536000`);
@@ -3018,7 +3621,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             ...(options.homeDir ? { homeDir: options.homeDir } : {})
           });
         }
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const hasActiveDraftPromotion = (sess) => Boolean(
           sess &&
           !sess.draftNewIsolated &&
@@ -3084,6 +3687,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftPendingUploads = [];
               session.draftModelSelection = null;
               session.draftModelExplicit = false;
+              syncPersistedDraftState(session, config.token);
               if (!redirectedFromPromotedNew && session.draftPromotedConvId && reqConvId === session.draftPromotedConvId) {
                 session.draftPromotedConvId = '';
                 session.draftPromotedAt = 0;
@@ -3146,6 +3750,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             session.draftPendingUploads = [];
             session.draftModelSelection = null;
             session.draftModelExplicit = false;
+            syncPersistedDraftState(session, config.token);
             session.conversationId = reconciledId;
             session.draftPromotedConvId = reconciledId;
             session.draftPromotedAt = Date.now();
@@ -3189,86 +3794,12 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             conversations: await hydrateConversationsForNotifications(snap.conversations, snap, { maxWaitMs: 450 })
           };
         }
-        if (
-          reqConvId &&
-          reqConvId !== '__new__' &&
-          reqConvId !== 'new' &&
-          snap &&
-          snap.ok !== false &&
-          snap.isolatedError === true
-        ) {
-          const warnMsg = String(snap.isolationWarning || '');
-          const isTransientErr = /timeout|timed?\s*out|busy|offline|econn|aborted|unavailable|not\s+ready|network(?:\s+error)?|net[_\s-]?error|socket(?:\s+hang\s+up)?|hang\s*up|disconnect(?:ed)?|fetch\s+failed|connection\s+(?:lost|reset|refused|closed|error)|etimedout|enotfound|ehostunreach|epipe|eai_again|未就绪|连接|暂未|超时|网络|断连|重启/i.test(warnMsg);
-          if (!isTransientErr) {
-            const isExplicitConvNotFound = Boolean(
-              snap.cascadeNotFound === true ||
-              snap.conversationNotFound === true ||
-              /(?:\b(?:cascade|conversation|session|trajectory)\b[^.\n]{0,36}\b(?:not[_\s-]?found|does\s+not\s+exist|deleted)\b|(?:未找到|不存在|已删除)(?:目标|该)?(?:对话|会话)|(?:目标|该)?(?:对话|会话)(?:不存在|已删除|未找到))/i.test(warnMsg)
-            );
-            let missingInCatalog = false;
-            if (!isExplicitConvNotFound && Array.isArray(snap.conversations) && snap.conversations.length > 0) {
-              const inActiveList = snap.conversations.some((c) => c && c.id === reqConvId);
-              if (!inActiveList) {
-                let liveTrajChecked = false;
-                const liveOutcome = await callLsRpcDetailed('GetAllCascadeTrajectories', {}, Math.min(2000, rpcTimeoutMs), { idempotent: true });
-                if (liveOutcome && liveOutcome.ok && liveOutcome.result && typeof liveOutcome.result === 'object') {
-                  liveTrajChecked = true;
-                  if (isAuthoritativeTrajectoryResponse(liveOutcome.result)) {
-                    const liveSummaries = liveOutcome.result.trajectorySummaries || liveOutcome.result.trajectories;
-                    if (!Object.prototype.hasOwnProperty.call(liveSummaries, reqConvId)) {
-                      missingInCatalog = true;
-                    }
-                  }
-                } else if (liveOutcome && (liveOutcome.kind !== 'empty' || typeof options.callLanguageServer !== 'function')) {
-                  liveTrajChecked = true;
-                }
-                if (!liveTrajChecked) {
-                  const activeCatStore = options.catalogStore || defaultCatalogStore;
-                  if (typeof activeCatStore?.listConversations === 'function') {
-                    let fullCat = null;
-                    try {
-                      fullCat = activeCatStore.listConversations({ ...(options.catalogOptions || {}), limit: 0, includeArchived: true });
-                    } catch {
-                      fullCat = null;
-                    }
-                    const AUTHORITATIVE_CATALOG_MAX_AGE_MS = 30000;
-                    const nowCheckMs = Date.now();
-                    const authAt = Number(fullCat?.authoritativeAt || 0);
-                    const catalogQueryAuthoritative = Boolean(
-                      fullCat &&
-                      fullCat.ok === true &&
-                      fullCat.complete === true &&
-                      fullCat.filtered !== true &&
-                      fullCat.partial !== true &&
-                      fullCat.hasMore !== true &&
-                      fullCat.stale !== true &&
-                      !fullCat.projectId &&
-                      Number(fullCat.offset || 0) === 0 &&
-                      Number.isFinite(authAt) &&
-                      authAt > 0 &&
-                      (nowCheckMs - authAt) >= 0 &&
-                      (nowCheckMs - authAt) <= AUTHORITATIVE_CATALOG_MAX_AGE_MS &&
-                      Array.isArray(fullCat.conversations) &&
-                      fullCat.conversations.length > 0 &&
-                      (fullCat.total === undefined || Number(fullCat.total) === fullCat.conversations.length) &&
-                      fullCat.conversations.every((c) => c && typeof c === 'object' && typeof c.id === 'string' && c.id.trim().length > 0)
-                    );
-                    if (catalogQueryAuthoritative) {
-                      const inCatalog = fullCat.conversations.some((c) => c.id === reqConvId);
-                      if (!inCatalog) missingInCatalog = true;
-                    }
-                  }
-                }
-              }
-            }
-            if (isExplicitConvNotFound || missingInCatalog) {
-              snap = { ...snap, conversationMissing: true };
+        snap = await reconcileIsolatedMissingSnapshot(snap, reqConvId, session, rpcTimeoutMs);
+        if (snap && snap.ok !== false && snap.conversationMissing === true) {
               if (session && session.conversationId === reqConvId) {
                 session.conversationId = '';
                 session.navEpoch = (session.navEpoch || 0) + 1;
               }
-            }
-          }
         }
         const usageSummary = (snap && snap.ok !== false && !snap.usageSummary)
           ? await getCachedUsageSummary()
@@ -3400,7 +3931,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       try {
         const payload = await readJsonBody(req);
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const activeCatStore = options.catalogStore || defaultCatalogStore;
         const catOpts = options.catalogOptions || {};
         const rawTargetCid = String(payload?.conversationId || payload?.id || '').trim();
@@ -3410,10 +3941,63 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         if (rawTargetCid && activeCatStore.isSubagentId?.(rawTargetCid, catOpts)) {
           throw Object.assign(new Error('子任务会话不支持从主会话列表单独修改或归档'), { status: 400 });
         }
-        const result = await updateRemoteConversation(payload, {
-          ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
-          ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
-        });
+        let result;
+        try {
+          result = await updateRemoteConversation(payload, {
+            ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
+            ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
+          });
+        } catch (updateErr) {
+          if (rawTargetCid && (updateErr?.notFound === true || isConversationNotFoundError(updateErr))) {
+            activeCatStore.removeConversationFromCatalog?.(rawTargetCid, resolveCatalogStateOpts(catOpts));
+            historyManager.invalidateSession?.(rawTargetCid);
+            const curNormDir = resolveNormStateDir();
+            for (const s of remoteClientSessions.values()) {
+              if (s && s.conversationId === rawTargetCid && (!s.stateDir || s.stateDir === curNormDir)) {
+                s.conversationId = '';
+                s.navEpoch = (s.navEpoch || 0) + 1;
+              }
+            }
+            const doFetchSnapshot = typeof options.fetchSnapshot === 'function' ? options.fetchSnapshot : fetchSnapshot;
+            const nextSnapConvId = (session && session.conversationId) ? session.conversationId : '';
+            let snapshot = await doFetchSnapshot(payload?.targetId || session?.targetId || '', {
+              ...(nextSnapConvId ? { conversationId: nextSnapConvId } : {}),
+              convLimit: 100,
+              msgLimit: 30,
+              bypassCache: true,
+              bypassCatalogCache: true,
+              clientId
+            }).catch(() => null);
+            if (snapshot && snapshot.ok !== false) {
+              snapshot = pruneStaleConversationFromSnapshot(snapshot, rawTargetCid);
+              const usageSummary = !snapshot.usageSummary ? await getCachedUsageSummary() : null;
+              snapshot = enrichSnapshotPayload(snapshot, config, activeTunnelUrl, clientId, usageSummary);
+            }
+            const isPureArchive = payload?.archived === true && payload?.title === undefined && payload?.pinned === undefined;
+            if (isPureArchive) {
+              sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
+                ok: true,
+                conversationId: rawTargetCid,
+                annotations: { archived: true },
+                via: 'catalog_prune_not_found',
+                staleRemoved: true,
+                notice: '该对话本地记录已移出或不存在，已从列表移除',
+                snapshot
+              }));
+              return;
+            }
+            res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({
+              ok: false,
+              notFound: true,
+              staleRemoved: true,
+              error: '该对话本地记录已移出或不存在，已从列表清理',
+              snapshot
+            }));
+            return;
+          }
+          throw updateErr;
+        }
         const cid = result.conversationId;
         let safeSeedItem = null;
         if (payload?.seedItem && typeof payload.seedItem === 'object') {
@@ -3471,7 +4055,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       try {
         const payload = await readJsonBody(req);
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const activeCatStore = options.catalogStore || defaultCatalogStore;
         const catOpts = options.catalogOptions || {};
         const rawTargetCid = String(payload?.conversationId || payload?.id || '').trim();
@@ -3481,15 +4065,32 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
         if (rawTargetCid && activeCatStore.isSubagentId?.(rawTargetCid, catOpts)) {
           throw Object.assign(new Error('子任务会话不支持从主会话列表单独删除'), { status: 400 });
         }
-        const result = await deleteRemoteConversation(payload, {
-          ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
-          ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
-        });
+        let result;
+        try {
+          result = await deleteRemoteConversation(payload, {
+            ...(options.localApiConnect ? { localApiConnect: options.localApiConnect } : {}),
+            ...(typeof options.callLanguageServer === 'function' ? { callLanguageServer: options.callLanguageServer } : {})
+          });
+        } catch (delErr) {
+          if (rawTargetCid && (delErr?.notFound === true || isConversationNotFoundError(delErr))) {
+            result = {
+              ok: true,
+              conversationId: rawTargetCid,
+              deleted: true,
+              via: 'catalog_prune_not_found',
+              staleRemoved: true,
+              notice: '该对话本地记录已不存在，已从列表清理'
+            };
+          } else {
+            throw delErr;
+          }
+        }
         const cid = result.conversationId;
-        activeCatStore.removeConversationFromCatalog?.(cid, options.catalogOptions || {});
+        activeCatStore.removeConversationFromCatalog?.(cid, resolveCatalogStateOpts());
         historyManager.invalidateSession?.(cid);
+        const curNormDir = resolveNormStateDir();
         for (const s of remoteClientSessions.values()) {
-          if (s && s.conversationId === cid) {
+          if (s && s.conversationId === cid && (!s.stateDir || s.stateDir === curNormDir)) {
             s.conversationId = '';
             s.navEpoch = (s.navEpoch || 0) + 1;
           }
@@ -3505,6 +4106,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           clientId
         }).catch(() => null);
         if (snapshot && snapshot.ok !== false) {
+          snapshot = pruneStaleConversationFromSnapshot(snapshot, cid);
           const usageSummary = !snapshot.usageSummary ? await getCachedUsageSummary() : null;
           snapshot = enrichSnapshotPayload(snapshot, config, activeTunnelUrl, clientId, usageSummary);
         }
@@ -3536,7 +4138,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           throw Object.assign(new Error('unread 参数必须为布尔值'), { status: 400 });
         }
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const activeCatStore = options.catalogStore || defaultCatalogStore;
         const resUnread = activeCatStore.setConversationUnread(cid, payload.unread, {
           ...(options.catalogOptions || {}),
@@ -3793,6 +4395,43 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       } catch (err) {
         res.writeHead(err?.status || 400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ ok: false, error: err?.message || '读取子代理消息失败' }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/translate-thoughts') {
+      try {
+        const payload = await readJsonBody(req);
+        if (!payload || !Array.isArray(payload.texts)) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: false, error: '缺少 texts 数组参数' }));
+          return;
+        }
+        const texts = payload.texts
+          .filter((item) => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter((item) => item.length >= 2);
+        const result = await zhTranslator.translateBatchToZh(texts, { maxBatch: 40, maxItemChars: 4000 });
+        if (result.stats.total === 0 && result.stats.rejected > 0) {
+          sendPayload(
+            req,
+            res,
+            400,
+            { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+            JSON.stringify({ ok: false, error: '单段思考文本超过 4000 字符上限，无法整段翻译', stats: result.stats })
+          );
+          return;
+        }
+        sendPayload(
+          req,
+          res,
+          200,
+          { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+          JSON.stringify({ ok: true, translations: result.translations, stats: result.stats })
+        );
+      } catch (err) {
+        res.writeHead(err?.status || 500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: err?.message || '翻译思考过程失败' }));
       }
       return;
     }
@@ -4255,7 +4894,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       try {
         const payload = await readJsonBody(req);
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const activeCatStore = options.catalogStore || defaultCatalogStore;
         const catOrderOpts = {
           ...(options.catalogOptions || {}),
@@ -4338,12 +4977,14 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               session.draftModelExplicit = false;
               session.draftPromotedConvId = '';
               session.draftPromotedAt = 0;
+              syncPersistedDraftState(session, config.token);
             } else {
               session.conversationId = createdSnapSid;
               session.draftNewIsolated = false;
               session.draftNewIsolatedAt = 0;
               session.draftPromotedConvId = '';
               session.draftPromotedAt = 0;
+              syncPersistedDraftState(session, config.token);
             }
             if (snapshot?.currentTargetId) session.targetId = snapshot.currentTargetId;
           }
@@ -4372,7 +5013,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
       try {
         const payload = await readJsonBody(req);
         const clientId = extractRequestClientId(req, urlObj, payload);
-        const session = clientId ? getOrCreateClientSession(clientId, config.token) : null;
+        const session = resolveClientSession(clientId, config.token);
         const effectiveTargetId = String(payload?.targetId || session?.targetId || '').trim();
         const actionName = String(payload?.action || '').trim();
 
@@ -5757,6 +6398,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           sess.draftModelExplicit = false;
           sess.draftPromotedConvId = '';
           sess.draftPromotedAt = 0;
+          syncPersistedDraftState(sess, config.token);
         };
         const hasActiveDraftPromotion = (sess) => Boolean(
           sess &&
@@ -5808,8 +6450,12 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               sanitizeNewChatDefaultModel(payload?.prevModelSelection) ||
               extractModelSelectionFromSnapshot(baseSnap) ||
               null;
-            if (session) session.draftModelSelection = initialDraftModel;
+            if (session) {
+              session.draftModelSelection = initialDraftModel;
+              syncPersistedDraftState(session, config.token);
+            }
           } else {
+            if (session) syncPersistedDraftState(session, config.token);
             fallbackDefaultModel = resolveEffectivePresetFallbackModel(uiPrefs);
           }
           const draftSnap = buildIsolatedDraftSnapshot(
@@ -5841,7 +6487,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               clearDraftNew(session);
               bumpNavEpoch(session);
             }
-            const snap = await fetchSnapshot(effectiveTargetId, { clientId, convLimit: 100, msgLimit: 30 });
+            const snap = await fetchSnapshot(effectiveTargetId, { clientId, convLimit: 100, msgLimit: 30, bypassCatalogCache: true });
             if (session && snap && snap.ok !== false && (snap.activeConversationId || snap.sessionId)) {
               session.conversationId = String(snap.activeConversationId || snap.sessionId || '');
               recordLastConvModelFromSnapshot(session, snap);
@@ -5864,18 +6510,19 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             }
             const activeCatStore = options.catalogStore || defaultCatalogStore;
             activeCatStore.markViewed(nextId, Date.now(), { ...(options.catalogOptions || {}), deferPersist: true });
-            const snap = await fetchSnapshot(effectiveTargetId, {
+            let snap = await fetchSnapshot(effectiveTargetId, {
               conversationId: nextId,
               clientId,
               convLimit: 100,
               msgLimit: 30
             });
-            if (session) recordLastConvModelFromSnapshot(session, snap);
+            snap = await reconcileIsolatedMissingSnapshot(snap, nextId, session, 2000);
+            if (session && snap && !snap.conversationMissing) recordLastConvModelFromSnapshot(session, snap);
             const usageSummary = (snap && snap.ok !== false && !snap.usageSummary) ? await getCachedUsageSummary() : null;
             const enriched = enrichSnapshotPayload(snap, config, activeTunnelUrl, clientId, usageSummary);
             sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
               ok: Boolean(snap && snap.ok !== false),
-              actionResult: { ok: Boolean(snap && snap.ok !== false), id: nextId, isolated: true },
+              actionResult: { ok: Boolean(snap && snap.ok !== false), id: nextId, isolated: true, ...(enriched?.conversationMissing ? { conversationMissing: true, staleRemoved: Boolean(enriched?.staleRemoved) } : {}) },
               snapshot: enriched
             }));
             return;
@@ -6012,6 +6659,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             ...(isOrchDraft && reqEffortKey ? { effortKey: reqEffortKey } : {})
           };
           session.draftModelExplicit = true;
+          syncPersistedDraftState(session, config.token);
           const baseSnap = await fetchSnapshot(effectiveTargetId, {
             conversationId: '__new__',
             clientId,
@@ -6086,6 +6734,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               base64: rawB64,
               _navEpoch: session.navEpoch || 0
             });
+            syncPersistedDraftState(session, config.token);
             sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
               ok: true,
               deferredDraftUpload: true,
@@ -6101,6 +6750,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
           if (payload?.clearAll === true) {
             const removed = session.draftPendingUploads.length;
             session.draftPendingUploads = [];
+            syncPersistedDraftState(session, config.token);
             sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
               ok: true,
               deferredDraftUpload: true,
@@ -6128,6 +6778,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
             return;
           }
           session.draftPendingUploads.splice(rmIdx, 1);
+          syncPersistedDraftState(session, config.token);
           sendPayload(req, res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({
             ok: true,
             deferredDraftUpload: true,
@@ -6368,6 +7019,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
               if (!isStillSameNav()) {
                 if (session && Array.isArray(session.draftPendingUploads)) {
                   session.draftPendingUploads = session.draftPendingUploads.filter((x) => x?._navEpoch !== sendStartNavEpoch);
+                  syncPersistedDraftState(session, config.token);
                 }
                 result.snapshot = null;
                 result.staleNavigation = true;
@@ -6380,6 +7032,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                 // 发送期间用户已切换会话/窗口/草稿：仅清理本次发起代次的草稿附件并丢弃旧快照防止覆盖前端当前视图
                 if (session && Array.isArray(session.draftPendingUploads)) {
                   session.draftPendingUploads = session.draftPendingUploads.filter((x) => x?._navEpoch !== sendStartNavEpoch);
+                  syncPersistedDraftState(session, config.token);
                 }
                 result.snapshot = null;
                 result.staleNavigation = true;
@@ -6404,6 +7057,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                   // 补拉快照期间用户切走：仅清理本次发起代次的草稿附件且不改写 session，并清空 snapshot 防止覆盖
                   if (session && Array.isArray(session.draftPendingUploads)) {
                     session.draftPendingUploads = session.draftPendingUploads.filter((x) => x?._navEpoch !== sendStartNavEpoch);
+                    syncPersistedDraftState(session, config.token);
                   }
                   result.snapshot = null;
                   result.staleNavigation = true;
@@ -6423,6 +7077,7 @@ function createRemoteHttpHandler(initialConfig, options = {}) {
                   session.draftPendingUploads = [];
                   session.draftSendPending = true;
                   session.draftSendPendingAt = Date.now();
+                  syncPersistedDraftState(session, config.token);
                 }
                 if (result.actionResult && typeof result.actionResult === 'object') {
                   result.actionResult.pendingConfirmation = true;
@@ -6808,6 +7463,9 @@ function buildRemoteInfo({ resetToken = false, tunnelStatus = null, addresses = 
     pairedDevicesMap.clear();
     remoteClientSessions.clear();
     setTrackedDeviceToken(cfg.token);
+    try {
+      purgeMismatchedPersistedDraftSessions(getStateDir(), cfg.token);
+    } catch {}
   }
   const devSummary = getPairedDevicesSummary(cfg.token);
   const persisted = readPersistedTunnelStatus();
