@@ -1500,22 +1500,59 @@
           white-space: nowrap;
         }
         .ag-qp-bar {
+          position: relative;
           width: 100%;
           height: 5px;
           border-radius: 9999px;
           background: rgba(127, 127, 127, 0.22);
-          overflow: hidden;
+          overflow: visible;
           margin-bottom: 5px;
+        }
+        .ag-qp-bar-track {
+          width: 100%;
+          height: 100%;
+          border-radius: 9999px;
+          overflow: hidden;
         }
         .ag-qp-bar-fill {
           height: 100%;
           border-radius: 9999px;
           transition: width 0.25s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
         }
+        .ag-qp-pace-marker {
+          position: absolute;
+          top: -2.5px;
+          bottom: -2.5px;
+          width: 2px;
+          border-radius: 1.5px;
+          transform: translateX(-50%);
+          background: var(--ag-text-primary, #1f2937);
+          box-shadow: 0 0 0 1px var(--ag-bg-card, #ffffff);
+          pointer-events: none;
+          opacity: 0.85;
+        }
+        .ag-qp-pace-marker.is-warn { background: #d97706; }
+        .ag-qp-pace-marker.is-over { background: #dc2626; }
+        .ag-qp-reset-row {
+          display: flex;
+          align-items: baseline;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
         .ag-qp-reset {
           font-size: 11.5px;
           color: var(--ag-text-muted, #a1a1aa);
         }
+        .ag-qp-pace-tag {
+          font-size: 11px;
+          font-weight: 600;
+          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
+        }
+        .ag-qp-pace-tag.is-ok { color: #16a34a; }
+        .ag-qp-pace-tag.is-warn { color: #d97706; }
+        .ag-qp-pace-tag.is-over { color: #dc2626; }
         .ag-qp-subrows {
           display: flex;
           flex-direction: column;
@@ -2846,7 +2883,43 @@
     const activeKey = quotaState.activePoolKey;
     const modelName = quotaState.activeModelText || tr('未检测到模型', 'No model detected');
 
-    const renderWindowRow = (label, bucket) => {
+    const computeWindowPaceStatus = (bucket, windowMs, windowNameZh, windowNameEn) => {
+      if (!bucket || bucket.disabled || typeof bucket.remainingFraction !== 'number' || !Number.isFinite(bucket.remainingFraction)) return null;
+      if (!bucket.resetTime || !(windowMs > 0)) return null;
+      const resetMs = new Date(bucket.resetTime).getTime();
+      if (!Number.isFinite(resetMs)) return null;
+      const remainingMs = resetMs - Date.now();
+      if (remainingMs <= 0 || remainingMs > windowMs + 60000) return null;
+      const expectedRemaining = Math.max(0, Math.min(1, remainingMs / windowMs));
+      const actualRemaining = Math.max(0, Math.min(1, bucket.remainingFraction));
+      const expectedPct = expectedRemaining * 100;
+      const actualPct = actualRemaining * 100;
+      const elapsedPct = Math.max(0, Math.min(100, (1 - expectedRemaining) * 100));
+      const deltaPct = actualPct - expectedPct;
+      const expRound = Math.round(expectedPct);
+      const absRound = Math.round(Math.abs(deltaPct));
+      let level = 'ok';
+      let labelText = '';
+      if (deltaPct >= -0.05) {
+        level = 'ok';
+        labelText = absRound === 0
+          ? tr(`应剩 ${expRound}% · 同步`, `Target ${expRound}% · On pace`)
+          : tr(`应剩 ${expRound}% · 富余 ${absRound}%`, `Target ${expRound}% · +${absRound}%`);
+      } else if (deltaPct > -10) {
+        level = 'warn';
+        labelText = tr(`应剩 ${expRound}% · 偏快 ${Math.max(1, absRound)}%`, `Target ${expRound}% · -${Math.max(1, absRound)}%`);
+      } else {
+        level = 'over';
+        labelText = tr(`应剩 ${expRound}% · 超标 ${absRound}%`, `Target ${expRound}% · Over ${absRound}%`);
+      }
+      const tooltip = tr(
+        `按 ${windowNameZh}匀速：周期已过 ${elapsedPct.toFixed(1)}%，此刻应剩 ${expectedPct.toFixed(1)}%；当前剩 ${actualPct.toFixed(1)}%，${deltaPct >= 0 ? '富余' : '超标'} ${Math.abs(deltaPct).toFixed(1)}%`,
+        `${windowNameEn} pace: ${elapsedPct.toFixed(1)}% elapsed, target ${expectedPct.toFixed(1)}% left; actual ${actualPct.toFixed(1)}% (${deltaPct >= 0 ? '+' : '-'}${Math.abs(deltaPct).toFixed(1)}%)`
+      );
+      return { expectedPct, deltaPct, level, labelText, tooltip };
+    };
+
+    const renderWindowRow = (label, bucket, opts = {}) => {
       if (!bucket) return '';
       if (bucket.disabled) {
         return `
@@ -2863,16 +2936,23 @@
       const bColor = getQuotaColor(bFrac);
       const bPctText = formatPctOne(bFrac);
       const bResetText = bucket.resetTime ? formatResetCountdownZh(bucket.resetTime) : tr('暂无重置时间信息', 'Reset time unknown');
+      const pace = opts.windowMs > 0
+        ? computeWindowPaceStatus(bucket, opts.windowMs, opts.windowNameZh || '', opts.windowNameEn || '')
+        : null;
       return `
-        <div class="ag-qp-subrow">
+        <div class="ag-qp-subrow"${pace ? ` title="${escapeHtml(pace.tooltip)}"` : ''}>
           <div class="ag-qp-subhead">
             <span class="ag-qp-sublabel">${escapeHtml(label)}</span>
             <span class="ag-qp-subpct" style="color:${bColor}">${escapeHtml(bPctText)}</span>
           </div>
           <div class="ag-qp-bar">
-            <div class="ag-qp-bar-fill" style="width:${bPctInt.toFixed(1)}%;background:${bColor}"></div>
+            <div class="ag-qp-bar-track"><div class="ag-qp-bar-fill" style="width:${bPctInt.toFixed(1)}%;background:${bColor}"></div></div>
+            ${pace ? `<div class="ag-qp-pace-marker is-${pace.level}" style="left:${pace.expectedPct.toFixed(1)}%"></div>` : ''}
           </div>
-          <div class="ag-qp-reset">${escapeHtml(bResetText)}</div>
+          <div class="ag-qp-reset-row">
+            <span class="ag-qp-reset">${escapeHtml(bResetText)}</span>
+            ${pace ? `<span class="ag-qp-pace-tag is-${pace.level}">${escapeHtml(pace.labelText)}</span>` : ''}
+          </div>
         </div>
       `;
     };
@@ -2887,13 +2967,13 @@
       const bodyHtml = hasDualWindows
         ? `
           <div class="ag-qp-subrows">
-            ${pool?.fiveHour ? renderWindowRow(tr('5 小时限额', '5h Limit'), pool.fiveHour) : ''}
-            ${pool?.weekly ? renderWindowRow(tr('每周限额', 'Weekly Limit'), pool.weekly) : ''}
+            ${pool?.fiveHour ? renderWindowRow(tr('5 小时限额', '5h Limit'), pool.fiveHour, { windowMs: 5 * 60 * 60 * 1000, windowNameZh: '5 小时', windowNameEn: '5h' }) : ''}
+            ${pool?.weekly ? renderWindowRow(tr('每周限额', 'Weekly Limit'), pool.weekly, { windowMs: 7 * 24 * 60 * 60 * 1000, windowNameZh: '7 天', windowNameEn: '7-day' }) : ''}
           </div>
         `
         : `
           <div class="ag-qp-bar">
-            <div class="ag-qp-bar-fill" style="width:${pctInt.toFixed(1)}%;background:${color}"></div>
+            <div class="ag-qp-bar-track"><div class="ag-qp-bar-fill" style="width:${pctInt.toFixed(1)}%;background:${color}"></div></div>
           </div>
           <div class="ag-qp-reset">${escapeHtml(resetText)}</div>
         `;
@@ -2904,7 +2984,7 @@
               <span>${escapeHtml(title)}</span>
               ${isActive ? `<span class="ag-qp-active-tag">${tr('当前', 'Active')}</span>` : ''}
             </span>
-            <span class="ag-qp-pct" style="color:${color}">${escapeHtml(hasDualWindows ? `${tr('最紧', 'Min')} ${pctText}` : pctText)}</span>
+            ${hasDualWindows ? '' : `<span class="ag-qp-pct" style="color:${color}">${escapeHtml(pctText)}</span>`}
           </div>
           ${bodyHtml}
         </div>
@@ -5457,20 +5537,42 @@
     const isCollapsed = el.getAttribute?.('data-ag-fold-state') === 'collapsed';
     const rectH = Number(el.getBoundingClientRect?.().height || 0);
     const scrollH = Number(el.scrollHeight || 0);
-    let cachedH = Number(foldNaturalHeightMap.get(el) || 0);
-    const liveH = isCollapsed ? scrollH : Math.max(scrollH, rectH);
-    if (liveH > 0) {
-      cachedH = liveH;
-      foldNaturalHeightMap.set(el, liveH);
-    }
     const rawText = String(el.textContent || '');
     const trimmed = rawText.trim();
+    const textLen = trimmed.length;
     const lineCount = trimmed ? trimmed.split(/\r?\n/).length : 0;
+    const prevRec = foldNaturalHeightMap.get(el);
+    let cachedH = typeof prevRec === 'number' ? prevRec : Number(prevRec?.height || 0);
+    const prevTextLen = typeof prevRec === 'object' && prevRec ? Number(prevRec.textLen || 0) : 0;
+    // 仅当文本本身大幅缩短（例如原地编辑删减内容）时才允许重置自然高度缓存，
+    // 防止内层 <pre> 折叠或 hover 工具栏显隐把外层缓存覆写成矮值导致反复拆装抖动
+    if (prevTextLen > 0 && textLen < prevTextLen * 0.7) {
+      cachedH = 0;
+    }
+    const liveH = isCollapsed ? scrollH : Math.max(scrollH, rectH);
+    if (liveH > cachedH) {
+      cachedH = liveH;
+    }
+    if (cachedH > 0) {
+      foldNaturalHeightMap.set(el, { height: cachedH, textLen });
+    }
     return {
       height: Math.max(liveH, cachedH),
-      textLen: trimmed.length,
+      textLen,
       lineCount
     };
+  }
+
+  function isHoveringFoldTarget(el) {
+    if (!el) return false;
+    try {
+      if (el.matches?.(':hover')) return true;
+      const next = el.nextElementSibling;
+      if (next && (next.getAttribute?.('data-ag-fold-ui') === '1' || next.classList?.contains?.('ag-fold-bar')) && next.matches?.(':hover')) {
+        return true;
+      }
+    } catch {}
+    return false;
   }
 
   const foldAutoInitStateMap = new WeakMap();
@@ -5576,8 +5678,10 @@
         continue;
       }
       const { height, lineCount } = measureFoldableMetrics(pre);
-      if (!(lineCount > 18 || height > 320)) {
-        if (pre.hasAttribute('data-ag-fold-kind')) clearSingleLongFold(pre);
+      const alreadyFolded = pre.hasAttribute('data-ag-fold-kind');
+      const hit = alreadyFolded ? (lineCount > 14 || height > 240) : (lineCount > 18 || height > 320);
+      if (!hit) {
+        if (alreadyFolded && !isHoveringFoldTarget(pre)) clearSingleLongFold(pre);
         continue;
       }
       const inStreamingLatest = Boolean(busy && latestAgentResponse && latestAgentResponse.contains(pre));
@@ -5597,9 +5701,12 @@
       const hostTurn = md.closest('[data-testid="agent-response"]');
       if (!hostTurn) continue;
       const { height, textLen, lineCount } = measureFoldableMetrics(md);
-      const hit = height > 480 || (height === 0 && textLen > 900 && lineCount > 14);
+      const alreadyFolded = md.hasAttribute('data-ag-fold-kind');
+      const hit = alreadyFolded
+        ? (height > 340 || (textLen > 650 && lineCount > 10))
+        : (height > 480 || (height === 0 && textLen > 900 && lineCount > 14));
       if (!hit) {
-        if (md.hasAttribute('data-ag-fold-kind')) clearSingleLongFold(md);
+        if (alreadyFolded && !isHoveringFoldTarget(md)) clearSingleLongFold(md);
         continue;
       }
       const isLatest = Boolean(latestAgentResponse && latestAgentResponse.contains(md));
@@ -5619,9 +5726,12 @@
         continue;
       }
       const { height, textLen, lineCount } = measureFoldableMetrics(contentEl);
-      const hit = height > 260 || (height === 0 && textLen > 420 && lineCount > 8);
+      const alreadyFolded = contentEl.hasAttribute('data-ag-fold-kind');
+      const hit = alreadyFolded
+        ? (height > 190 || (textLen > 300 && lineCount > 6))
+        : (height > 260 || (height === 0 && textLen > 420 && lineCount > 8));
       if (!hit) {
-        if (contentEl.hasAttribute('data-ag-fold-kind')) clearSingleLongFold(contentEl);
+        if (alreadyFolded && !isHoveringFoldTarget(contentEl)) clearSingleLongFold(contentEl);
         continue;
       }
       if (upsertLongFoldControl(contentEl, 'user', 'expanded', theme, lineCount)) count++;
@@ -18828,10 +18938,12 @@
       #${SIDEBAR_PGRP_SECTION_ID} .ag-pg-prow:hover .ag-pg-pnew,#${SIDEBAR_PGRP_SECTION_ID} .ag-pg-pnew:focus-visible{display:inline-flex}
       #${SIDEBAR_PGRP_SECTION_ID} .ag-pg-pnew:hover{opacity:1;background:var(--ag-accent-bg,rgba(167,139,250,.14));color:var(--ag-effective-accent,#a78bfa)}
       #${SIDEBAR_PGRP_SECTION_ID} .ag-pg-convs{display:flex;flex-direction:column;gap:1px;padding:1px 0 3px 0}
-      #${SIDEBAR_PGRP_SECTION_ID} .ag-pg-crow{position:relative;display:flex;flex-direction:column;justify-content:center;align-items:stretch;gap:3px;min-height:32px;margin:1px 0 1px 18px;padding:5px 8px 5px 10px;border-radius:8px;cursor:pointer;font-size:14px;line-height:20px;font-weight:400;transition:background-color .12s ease}
-      #${SIDEBAR_PGRP_SECTION_ID} .ag-pg-crow-main{display:flex;align-items:center;gap:6px;min-width:0;width:100%}
-      #${SIDEBAR_PGRP_SECTION_ID} .ag-sf-ftags{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;max-width:100%;pointer-events:none}
-      #${SIDEBAR_PGRP_SECTION_ID} .ag-sf-ftag{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:120px;padding:1px 6px;border-radius:999px;font-size:10.5px;line-height:14px;font-weight:500;background:var(--ag-accent-bg,rgba(167,139,250,.14));border:1px solid var(--ag-accent-border,rgba(167,139,250,.34));color:var(--ag-effective-accent,#a78bfa)}
+      #${SIDEBAR_PGRP_SECTION_ID} .ag-pg-crow{position:relative;display:flex;flex-direction:row;align-items:center;gap:5px;min-height:32px;margin:1px 0 1px 18px;padding:5px 8px 5px 10px;border-radius:8px;cursor:pointer;font-size:14px;line-height:20px;font-weight:400;transition:background-color .12s ease}
+      #${SIDEBAR_PGRP_SECTION_ID} .ag-pg-crow-main{display:flex;align-items:center;gap:5px;min-width:0;width:100%}
+      #${SIDEBAR_PGRP_SECTION_ID} .ag-pg-crow-main > .ag-sf-ctitle{flex:0 1 auto;min-width:0}
+      #${SIDEBAR_PGRP_SECTION_ID} .ag-pg-crow-main > .ag-sf-cstatus{margin-left:auto}
+      #${SIDEBAR_PGRP_SECTION_ID} .ag-sf-ftags{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:3px;min-width:0;max-width:44%;flex-shrink:0;overflow:hidden;pointer-events:none}
+      #${SIDEBAR_PGRP_SECTION_ID} .ag-sf-ftag{display:inline-flex;align-items:center;gap:2.5px;min-width:0;max-width:74px;height:16px;padding:0 5px;border-radius:999px;font-size:10px;line-height:14px;font-weight:500;flex-shrink:0;background:var(--ag-accent-bg,rgba(167,139,250,.14));border:1px solid var(--ag-accent-border,rgba(167,139,250,.32));color:var(--ag-effective-accent,#a78bfa)}
       #${SIDEBAR_PGRP_SECTION_ID} .ag-sf-ftag-ico{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:.85}
       #${SIDEBAR_PGRP_SECTION_ID} .ag-sf-ftag-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       #${SIDEBAR_PGRP_SECTION_ID}[data-ag-theme="light"] .ag-sf-ftag{color:var(--ag-effective-accent,#7c3aed)}
@@ -19290,9 +19402,9 @@
               return `<div class="ag-pg-crow" data-pg-act="switch-conv" data-cid="${escapeHtml(c.id)}" data-pid="${escapeHtml(pid)}" data-active="${isActive ? 'true' : 'false'}" data-status="${escapeHtml(st.state)}" data-unread="${isUnread ? 'true' : 'false'}" title="${escapeHtml(title)}">`
                 + `<div class="ag-pg-crow-main">`
                 + `<span class="ag-sf-ctitle">${escapeHtml(title)}</span>`
+                + folderTagsHtml
                 + renderConvStatusHtml(st)
                 + `</div>`
-                + folderTagsHtml
                 + `</div>`;
             }).join('') + moreBtnHtml)
       }</div>` : '';
@@ -20123,11 +20235,10 @@
       [data-ag-folder-row-btn]{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;border:none;background:transparent;color:inherit;opacity:.7;cursor:pointer;padding:0;transition:background-color .12s ease,color .12s ease,opacity .12s ease}
       [data-ag-folder-row-btn]:hover{opacity:1;background:rgba(128,128,128,.16)}
       [data-ag-folder-row-btn][data-in-folder="true"]{opacity:1;color:var(--ag-effective-accent,#a78bfa)}
-      [data-testid="conversation-row-sidebar"] [data-ag-ftags-host="col"]{flex-direction:column!important;align-items:flex-start!important;gap:3px!important}
-      [data-testid="conversation-row-sidebar"] [data-ag-ftags-host="wrap"]{flex-wrap:wrap!important;row-gap:3px!important}
-      [data-testid="conversation-row-sidebar"] [data-ag-ftags-host="wrap"] > [data-ag-folder-tags="1"]{flex-basis:100%}
-      [data-testid="conversation-row-sidebar"] .ag-sf-ftags{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;max-width:100%;pointer-events:none}
-      [data-testid="conversation-row-sidebar"] .ag-sf-ftag{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:120px;padding:1px 6px;border-radius:999px;font-size:10.5px;line-height:14px;font-weight:500;background:var(--ag-accent-bg,rgba(167,139,250,.14));border:1px solid var(--ag-accent-border,rgba(167,139,250,.34));color:var(--ag-effective-accent,#a78bfa)}
+      [data-testid="conversation-row-sidebar"] [data-ag-ftags-host="inline"]{display:flex!important;flex-direction:row!important;flex-wrap:nowrap!important;align-items:center!important;gap:5px!important;min-width:0!important}
+      [data-testid="conversation-row-sidebar"] [data-ag-ftags-host="inline"] > span.truncate{width:auto!important;flex:0 1 auto!important;min-width:0!important;max-width:100%}
+      [data-testid="conversation-row-sidebar"] .ag-sf-ftags{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:3px;min-width:0;max-width:44%;flex-shrink:0;overflow:hidden;pointer-events:none}
+      [data-testid="conversation-row-sidebar"] .ag-sf-ftag{display:inline-flex;align-items:center;gap:2.5px;min-width:0;max-width:74px;height:16px;padding:0 5px;border-radius:999px;font-size:10px;line-height:14px;font-weight:500;flex-shrink:0;background:var(--ag-accent-bg,rgba(167,139,250,.14));border:1px solid var(--ag-accent-border,rgba(167,139,250,.32));color:var(--ag-effective-accent,#a78bfa)}
       [data-testid="conversation-row-sidebar"] .ag-sf-ftag-ico{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:.85}
       [data-testid="conversation-row-sidebar"] .ag-sf-ftag-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       html.light [data-testid="conversation-row-sidebar"] .ag-sf-ftag,
@@ -20581,7 +20692,7 @@
     const inner = renderDesktopFolderTagsInnerHtml(matched);
     if (!inner) return '';
     const aria = tr(`所属文件夹：${matched.map((f) => f.name).join('、')}`, `Folders: ${matched.map((f) => f.name).join(', ')}`);
-    return `<div class="ag-sf-ftags" data-ag-folder-tags="1" aria-label="${escapeHtml(aria)}">${inner}</div>`;
+    return `<span class="ag-sf-ftags" data-ag-folder-tags="1" aria-label="${escapeHtml(aria)}">${inner}</span>`;
   }
 
   function clearNativeRowFolderTags(row) {
@@ -20601,22 +20712,8 @@
       clearNativeRowFolderTags(row);
       return;
     }
-    const spanParent = span.parentElement;
-    const outerWrap = (spanParent && spanParent.parentElement && spanParent.parentElement !== row)
-      ? spanParent.parentElement
-      : null;
-    const nonTagChildren = outerWrap
-      ? Array.from(outerWrap.children || []).filter((ch) => ch?.getAttribute?.('data-ag-folder-tags') !== '1')
-      : [];
-    let hostEl = null;
-    let hostMode = 'wrap';
-    if (outerWrap && nonTagChildren.length === 1 && nonTagChildren[0] === spanParent) {
-      hostEl = outerWrap;
-      hostMode = 'col';
-    } else if (spanParent && spanParent !== row) {
-      hostEl = spanParent;
-      hostMode = 'wrap';
-    }
+    // 紧跟在标题 span.truncate 同一行右侧展示，不单独起行、不撑高行高
+    const hostEl = (span.parentElement && span.parentElement !== row) ? span.parentElement : null;
     if (!hostEl) {
       clearNativeRowFolderTags(row);
       return;
@@ -20635,15 +20732,19 @@
       if (el !== hostEl) el.removeAttribute?.('data-ag-ftags-host');
     }
     if (row !== hostEl && row.hasAttribute?.('data-ag-ftags-host')) row.removeAttribute('data-ag-ftags-host');
-    if (hostEl.getAttribute?.('data-ag-ftags-host') !== hostMode) {
-      hostEl.setAttribute('data-ag-ftags-host', hostMode);
+    if (hostEl.getAttribute?.('data-ag-ftags-host') !== 'inline') {
+      hostEl.setAttribute('data-ag-ftags-host', 'inline');
     }
     let tagsEl = existingInHost;
     if (!tagsEl) {
-      tagsEl = document.createElement('div');
+      tagsEl = document.createElement('span');
       tagsEl.className = 'ag-sf-ftags';
       tagsEl.setAttribute('data-ag-folder-tags', '1');
-      hostEl.appendChild(tagsEl);
+      if (span.nextSibling) {
+        hostEl.insertBefore(tagsEl, span.nextSibling);
+      } else {
+        hostEl.appendChild(tagsEl);
+      }
     }
     if (tagsEl.getAttribute('data-sig') !== tagSig) {
       tagsEl.setAttribute('data-sig', tagSig);

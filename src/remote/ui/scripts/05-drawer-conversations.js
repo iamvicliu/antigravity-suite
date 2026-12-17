@@ -778,7 +778,7 @@
           '<span class="c-folder-tag-name">' + esc(f.name) + '</span>' +
         '</span>'
       ).join('');
-      return '<div class="c-folder-tags" aria-label="所属文件夹：' + esc(matched.map((f) => f.name).join('、')) + '">' + tagsHtml + '</div>';
+      return '<span class="c-folder-tags" aria-label="所属文件夹：' + esc(matched.map((f) => f.name).join('、')) + '">' + tagsHtml + '</span>';
     }
 
     function renderConvItemHtml(c, showProjectName, opts) {
@@ -826,8 +826,7 @@
       const cidAttr = esc(c.id);
       return '<div class="' + rowCls + '" data-row-cid="' + cidAttr + '">' +
         '<button class="' + cls + '" data-cid="' + cidAttr + '" title="' + esc(btnTitle) + '" type="button">' +
-          '<div class="c-row">' + pinHtml + '<span class="c-title">' + esc(rawTitle) + '</span>' + (stateHtml ? ('<span class="c-state-slot">' + stateHtml + '</span>') : '') + '</div>' +
-          folderTagsHtml +
+          '<div class="c-row">' + pinHtml + '<span class="c-title">' + esc(rawTitle) + '</span>' + folderTagsHtml + (stateHtml ? ('<span class="c-state-slot">' + stateHtml + '</span>') : '') + '</div>' +
           archMetaHtml +
         '</button>' +
         '<button class="conv-more-trigger" data-conv-more-menu="' + cidAttr + '" type="button" title="对话操作" aria-label="对话操作 · ' + esc(rawTitle) + '">' + CONV_DOTS_SVG + '</button>' +

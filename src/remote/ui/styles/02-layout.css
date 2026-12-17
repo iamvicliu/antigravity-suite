@@ -139,9 +139,19 @@
     .qsub{margin-top:5px}
     .qsub-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;margin-bottom:3px;font-variant-numeric:tabular-nums}
     .qsub-row>strong,.qsub-row>span:last-child{flex-shrink:0;white-space:nowrap}
-    .qbar{height:5px;border-radius:99px;background:var(--qbar-bg);overflow:hidden}
+    .qbar{position:relative;height:5px;border-radius:99px;background:var(--qbar-bg);overflow:visible}
+    .qbar-track{width:100%;height:100%;border-radius:99px;overflow:hidden}
     .qfill{height:100%;border-radius:99px}
+    .qpace-marker{position:absolute;top:-2.5px;bottom:-2.5px;width:2px;border-radius:1.5px;transform:translateX(-50%);background:var(--text);box-shadow:0 0 0 1px var(--card);pointer-events:none;opacity:.85}
+    .qpace-marker.is-warn{background:#d97706}
+    .qpace-marker.is-over{background:#dc2626}
+    .qreset-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:2px}
     .qreset{font-size:11.5px;color:var(--muted);margin-top:2px;font-variant-numeric:tabular-nums}
+    .qreset-row .qreset{margin-top:0}
+    .qpace-tag{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .qpace-tag.is-ok{color:#16a34a}
+    .qpace-tag.is-warn{color:#d97706}
+    .qpace-tag.is-over{color:#dc2626}
     .messages-stage{
       position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden;
     }

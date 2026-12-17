@@ -129,12 +129,12 @@
     .c-pin-ico{display:inline-flex;align-items:center;justify-content:center;color:var(--accent);flex-shrink:0}
     .c-arch-meta{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);min-width:0}
     .c-proj-pill{padding:0 6px;border-radius:999px;background:var(--surface-soft);border:1px solid var(--border-subtle);color:var(--fg-sub);font-size:10.5px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .c-folder-tags{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;margin-top:1px}
+    .c-folder-tags{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:3px;min-width:0;max-width:44%;flex-shrink:0;overflow:hidden}
     .c-folder-tag{
-      display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:126px;
-      padding:1px 6px;border-radius:999px;
+      display:inline-flex;align-items:center;gap:2.5px;min-width:0;max-width:74px;height:16px;
+      padding:0 5px;border-radius:999px;flex-shrink:0;
       background:var(--accent-bg);border:1px solid var(--accent-border);color:var(--accent-strong-fg);
-      font-size:10.5px;font-weight:500;line-height:1.35;
+      font-size:10px;font-weight:500;line-height:14px;
     }
     .c-folder-tag svg{flex-shrink:0;opacity:.85}
     .c-folder-tag-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -216,7 +216,7 @@
     .c-dot.error{background:var(--red)}
     .c-dot.unknown{background:transparent;border:1.5px solid var(--placeholder)}
     .c-dot.unread{background:var(--accent)}
-    .c-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}
+    .c-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}
     .c-badge{
       flex-shrink:0;font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:999px;line-height:1.4;white-space:nowrap;
     }
@@ -259,7 +259,7 @@
       width:4.5px;height:4.5px;border-radius:999px;background:var(--accent);flex-shrink:0;
       animation:pulse 1.2s infinite ease-in-out;
     }
-    .c-state-slot{display:inline-flex;align-items:center;justify-content:flex-end;flex-shrink:0;min-width:20px}
+    .c-state-slot{display:inline-flex;align-items:center;justify-content:flex-end;flex-shrink:0;min-width:20px;margin-left:auto}
     .stop-hook-notice{
       align-self:flex-start;max-width:92%;border-radius:10px;border:1px solid var(--border);
       background:var(--surface-subtle);color:var(--muted);font-size:12px;line-height:1.45;

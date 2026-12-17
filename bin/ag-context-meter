@@ -83,6 +83,12 @@ LOG_FILE="$LOG_DIR/antigravity-hans.log"
 cmd="${1:-live}"
 
 is_inside_antigravity_agent() {
+  # 独立外部终端（Terminal.app / iTerm2 / Ghostty / Warp 等）即便因由 Antigravity 拉起而继承了环境变量，也属于外部终端，不应误判
+  case "${TERM_PROGRAM:-}" in
+    Apple_Terminal|iTerm.app|WarpTerminal|ghostty|WezTerm|Alacritty|kitty|Hyper|Tabby|Rio)
+      return 1
+      ;;
+  esac
   [ "${ANTIGRAVITY_AGENT:-}" = "1" ] || [ "${__CFBundleIdentifier:-}" = "com.google.antigravity" ]
 }
 
@@ -123,13 +129,14 @@ is_shipit_running() {
   pgrep_bin="$(command -v pgrep 2>/dev/null || echo /usr/bin/pgrep)"
   if [ "$pgrep_bin" = "/usr/bin/pgrep" ] && { [ -n "${AG_MOCK_PS_FILE:-}" ] || [ -n "${AG_MOCK_PS_OUTPUT+x}" ]; }; then
     if [ -n "${AG_MOCK_PS_FILE:-}" ] && [ -f "$AG_MOCK_PS_FILE" ]; then
-      grep -qE '(^|[[:space:]/])ShipIt([[:space:]]|$)' "$AG_MOCK_PS_FILE" 2>/dev/null
+      grep -qiE '(Antigravity\.app/.*ShipIt|com\.google\.antigravity\.ShipIt)' "$AG_MOCK_PS_FILE" 2>/dev/null
       return $?
     fi
-    printf '%s\n' "${AG_MOCK_PS_OUTPUT:-}" | grep -qE '(^|[[:space:]/])ShipIt([[:space:]]|$)'
+    printf '%s\n' "${AG_MOCK_PS_OUTPUT:-}" | grep -qiE '(Antigravity\.app/.*ShipIt|com\.google\.antigravity\.ShipIt)'
     return $?
   fi
-  pgrep -x ShipIt >/dev/null 2>&1
+  # 仅避让 Antigravity 自身的 Squirrel ShipIt 更新进程，避免误判 Grok Bot / ElevenAI 等其他 Electron 应用常驻 ShipIt
+  pgrep -f -i '(Antigravity\.app/.*ShipIt|com\.google\.antigravity\.ShipIt)' >/dev/null 2>&1
 }
 
 find_antigravity_app() {
