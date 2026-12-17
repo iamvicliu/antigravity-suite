@@ -955,9 +955,9 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
       sandbox
     );
 
-    // 1. 单元级校验：多标签、单标签、无标签、hideFolderTags、开关关闭
+    // 1. 单元级校验：多标签、单标签、无标签、hideFolderTags（同行紧跟标题渲染，不单独换行）
     const htmlMulti = sandbox.renderConvItemHtml({ id: 'conv-1', title: '任务A', updatedAt: 100, active: true }, false);
-    assert.match(htmlMulti, /<div class="c-folder-tags"/);
+    assert.match(htmlMulti, /<div class="c-row">[\s\S]*<span class="c-title">任务A<\/span><span class="c-folder-tags"/, '文件夹标签应位于 .c-row 内紧跟标题同行');
     const matchesMulti = [...htmlMulti.matchAll(/class="c-folder-tag-name">([^<]+)</g)].map((m) => m[1]);
     assert.deepEqual(matchesMulti, ['重要跟进', '待复查'], '多文件夹对话应按文件夹顺序渲染多枚标签');
     assert.doesNotMatch(htmlMulti, /<button[^>]*class="conv-item"[\s\S]*<button/, '微胶囊不得在 .conv-item 按钮内嵌套 button');
@@ -972,7 +972,7 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
     const htmlHidden = sandbox.renderConvItemHtml({ id: 'conv-1', title: '任务A', updatedAt: 100 }, false, { hideFolderTags: true });
     assert.doesNotMatch(htmlHidden, /c-folder-tags/);
 
-    // 2. 视图级校验：projects / recent / archived 展示标签，folders 不重复贴标签
+    // 2. 视图级校验：projects / recent 同行展示标签，folders 不重复贴标签
     const snap = {
       sessionId: 'conv-1',
       projects: [{ id: 'proj-a', name: 'proj-a', conversationCount: 3 }],
@@ -1004,7 +1004,7 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
     assert.doesNotMatch(els.get('conv-list').innerHTML, /c-folder-tags/);
   });
 
-  it('桌面端已归入文件夹的对话在项目分组视图与原生侧栏行标题下方均渲染微胶囊标签，支持多标签同步更新与无损清理', async () => {
+  it('桌面端已归入文件夹的对话在项目分组视图与原生侧栏行标题右侧同行跟随渲染微胶囊标签，支持同步更新与无损清理', async () => {
     const cid1 = 'aaaa1111-2222-3333-4444-555566667771';
     const cid2 = 'aaaa1111-2222-3333-4444-555566667772';
     const cid3 = 'aaaa1111-2222-3333-4444-555566667773';
@@ -1042,32 +1042,33 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
       const pgRow3 = pgSec.querySelector(`.ag-pg-crow[data-cid="${cid3}"]`);
       assert.ok(pgRow1 && pgRow2);
       assert.deepEqual(
-        pgRow1.querySelectorAll('.ag-sf-ftag-name').map((n) => n.textContent.trim()),
+        pgRow1.querySelectorAll('.ag-pg-crow-main [data-ag-folder-tags="1"] .ag-sf-ftag-name').map((n) => n.textContent.trim()),
         ['重要跟进', '待复查'],
-        '项目分组视图多文件夹对话应渲染对应顺序多枚标签'
+        '项目分组视图多文件夹对话应在主标题同行渲染对应顺序多枚标签'
       );
       assert.deepEqual(
-        pgRow2.querySelectorAll('.ag-sf-ftag-name').map((n) => n.textContent.trim()),
+        pgRow2.querySelectorAll('.ag-pg-crow-main [data-ag-folder-tags="1"] .ag-sf-ftag-name').map((n) => n.textContent.trim()),
         ['重要跟进']
       );
       if (pgRow3) {
         assert.equal(pgRow3.querySelectorAll('.ag-sf-ftag-name').length, 0);
       }
 
-      // 原生行验证（row1 为 wrap 模式，row2 为 col 模式）
+      // 原生行验证（统一为 inline 同行跟随模式，挂载于 span.truncate 所在父容器内紧随其后）
       const nativeTags1 = h.row1.querySelectorAll('[data-ag-folder-tags="1"] .ag-sf-ftag-name').map((n) => n.textContent.trim());
       assert.deepEqual(nativeTags1, ['重要跟进', '待复查']);
-      assert.equal(h.row1.querySelector('[data-ag-ftags-host]')?.getAttribute('data-ag-ftags-host'), 'wrap');
+      assert.equal(h.sp1.parentElement.getAttribute('data-ag-ftags-host'), 'inline');
 
       const nativeTags2 = row2.querySelectorAll('[data-ag-folder-tags="1"] .ag-sf-ftag-name').map((n) => n.textContent.trim());
       assert.deepEqual(nativeTags2, ['重要跟进']);
-      assert.equal(grow2.getAttribute('data-ag-ftags-host'), 'col');
+      assert.equal(flex2.getAttribute('data-ag-ftags-host'), 'inline');
+      assert.equal(grow2.hasAttribute('data-ag-ftags-host'), false);
 
       // 标题读取不被标签污染
       assert.equal(h.sp1.textContent.trim(), '实现分组接管');
       assert.equal(sp2.textContent.trim(), '修复样式层级');
 
-      // 重命名文件夹后，双视图标签应同步刷新
+      // 重命名文件夹后，双视图同行标签应同步刷新
       const renRes = h.enh.renameSidebarFolder('fld_2', '待确认');
       assert.equal(renRes.ok, true);
       assert.deepEqual(
@@ -1083,6 +1084,7 @@ describe('侧栏项目分组与对话文件夹双独立开关（双端同步）'
       h.enh.dispose();
       assert.equal(h.row1.querySelector('[data-ag-folder-tags]'), null);
       assert.equal(row2.querySelector('[data-ag-folder-tags]'), null);
+      assert.equal(flex2.hasAttribute('data-ag-ftags-host'), false);
       assert.equal(grow2.hasAttribute('data-ag-ftags-host'), false);
     } finally {
       try { h.enh.dispose(); } catch {}
